@@ -374,6 +374,8 @@ def test_every_session_key_is_classified():
 def test_refused_workspace_write_does_not_change_active_organization(two_orgs, client):
     user, org_a, ws_a, org_b, ws_b = two_orgs
     WorkspaceMembership.objects.filter(user=user, workspace=ws_a).update(workspace_role="viewer")
+    # P2-B30: an organization owner/admin works as owner everywhere; the workspace role binds a member.
+    OrgMembership.objects.filter(user=user, organization=org_a).update(org_role="member")
     _switch_in_tab_b(client, ws_b)
     for method in ("get", "post"):
         response = getattr(client, method)(reverse("workspaces:settings", args=[ws_a.pk]), {"name": "Forbidden"})
@@ -522,6 +524,9 @@ def test_account_picker_rechecks_access_before_writing(two_orgs, client, change)
 
     user, org_a, ws_a, org_b, ws_b = two_orgs
     _pending_flows(client, ws_a, ws_b)
+    if change in ("membership_removed", "role_lowered"):
+        # P2-B30: as organization owner the user would keep full access; the workspace row decides for a member.
+        OrgMembership.objects.filter(user=user, organization=org_a).update(org_role="member")
     if change == "membership_removed":
         WorkspaceMembership.objects.filter(user=user, workspace=ws_a).delete()
     elif change == "role_lowered":

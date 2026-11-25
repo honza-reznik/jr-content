@@ -179,9 +179,13 @@ def _is_client(workspace, user):
 
 def _still_has_access(workspace, user):
     """May ``user`` still open this client (an active account with a membership or organization access)?"""
-    if workspace.is_archived or not user.is_active:
+    from django.contrib.auth import get_user_model
+
+    if workspace.is_archived:
         return False
-    return effective_workspace_membership(user, workspace) is not None
+    # Fresh from the database: the post's author object may predate a deactivation.
+    current = get_user_model().objects.filter(pk=user.pk, is_active=True).first()
+    return current is not None and effective_workspace_membership(current, workspace) is not None
 
 
 def _decision_recipients(post, workspace, actor, *, for_client=False):

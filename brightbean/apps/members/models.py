@@ -108,7 +108,7 @@ class OrgAccessMembership(WorkspaceMembership):
         proxy = True
 
     @classmethod
-    def build(cls, user, workspace, org_membership, real_membership=None):
+    def build(cls, user, workspace, org_role, real_membership=None):
         access = cls(
             id=real_membership.pk if real_membership is not None else None,
             user=user,
@@ -118,7 +118,7 @@ class OrgAccessMembership(WorkspaceMembership):
         )
         access.added_at = real_membership.added_at if real_membership is not None else None
         access.real_membership = real_membership
-        access.org_role = org_membership.org_role
+        access.org_role = org_role
         return access
 
     def __hash__(self):

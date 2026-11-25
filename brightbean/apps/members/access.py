@@ -18,7 +18,7 @@ Lists of members (settings, invitations, the last-owner rule, notification audie
 stored rows: the organization access is not a membership and is never offered for removal.
 """
 
-from django.db.models import Q
+from django.db.models import OuterRef, Q, Subquery
 
 from apps.workspaces.models import Workspace
 
@@ -53,13 +53,25 @@ def _real_memberships(user):
     return WorkspaceMembership.objects.filter(user=user, workspace__organization__deleted_at__isnull=True)
 
 
+def _org_role_of(user, organization_ref):
+    """Subquery: the user's owner/admin role in the organization ``organization_ref`` points at, or NULL."""
+    return Subquery(
+        OrgMembership.objects.filter(
+            user=user,
+            organization=organization_ref,
+            org_role__in=FULL_ACCESS_ORG_ROLES,
+            organization__deleted_at__isnull=True,
+        ).values("org_role")[:1]
+    )
+
+
 def effective_workspace_membership(user, workspace):
     """The membership ``user`` works in ``workspace`` with, or None when they have no access.
 
     ``workspace`` is a ``Workspace`` or its id. An organization owner/admin gets an
     ``OrgAccessMembership`` (owner rights) also where a stored row with a lower role exists; that row
     stays available as ``real_membership``. Archived workspaces are returned too, as for stored
-    members: callers decide what an archived client still allows.
+    members: callers decide what an archived client still allows. One query (two without a row).
     """
     if not _signed_in(user) or workspace is None:
         return None
@@ -68,21 +80,23 @@ def effective_workspace_membership(user, workspace):
         _real_memberships(user)
         .filter(workspace_id=workspace_id)
         .select_related("workspace__organization", "custom_role", "user")
+        .annotate(jrc_org_role=_org_role_of(user, OuterRef("workspace__organization")))
         .first()
     )
     if real is not None:
-        target = real.workspace
+        target, org_role = real.workspace, real.jrc_org_role
     else:
         target = (
             Workspace.objects.select_related("organization")
             .filter(pk=workspace_id, organization__deleted_at__isnull=True)
+            .annotate(jrc_org_role=_org_role_of(user, OuterRef("organization")))
             .first()
         )
-        if target is None:
+        if target is None or target.jrc_org_role is None:
             return None
-    org_membership = full_access_org_memberships(user).filter(organization_id=target.organization_id).first()
-    if org_membership is not None:
-        return OrgAccessMembership.build(user, target, org_membership, real)
+        org_role = target.jrc_org_role
+    if org_role is not None:
+        return OrgAccessMembership.build(user, target, org_role, real)
     return real
 
 
@@ -103,7 +117,7 @@ def effective_memberships(user, workspace_ids):
             pk__in=workspace_ids, organization_id__in=list(org_memberships)
         ):
             result[workspace.pk] = OrgAccessMembership.build(
-                user, workspace, org_memberships[workspace.organization_id], result.get(workspace.pk)
+                user, workspace, org_memberships[workspace.organization_id].org_role, result.get(workspace.pk)
             )
     return result
 
@@ -143,6 +157,6 @@ def workspace_access_memberships(workspace):
         organization__deleted_at__isnull=True,
     ).select_related("user", "organization"):
         memberships[org_membership.user_id] = OrgAccessMembership.build(
-            org_membership.user, workspace, org_membership, memberships.get(org_membership.user_id)
+            org_membership.user, workspace, org_membership.org_role, memberships.get(org_membership.user_id)
         )
     return [memberships[user_id] for user_id in sorted(memberships, key=str)]
