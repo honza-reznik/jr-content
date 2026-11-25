@@ -93,14 +93,18 @@ def test_accept_invite_form_and_error_keep_script_prefix(prefix, invalid):
 
 def test_dynamic_composer_and_delete_urls_use_named_routes(prefix):
     root = Path(__file__).resolve().parents[3] / "templates"
-    for relative in ["composer/compose.html", "calendar/partials/_delete_post_modal.html"]:
+    zero = "00000000-0000-0000-0000-000000000000"
+    # The delete modal moves one output to Trash through the calendar action (P2-B26), not a post URL.
+    for relative, namespace in [
+        ("composer/compose.html", "composer"),
+        ("calendar/partials/_delete_post_modal.html", "calendar"),
+    ]:
         text = (root / relative).read_text()
         assert "/workspace/{{" not in text
-        tags = re.findall(r"{% url \'composer:[^%]+%}", text)
+        tags = re.findall(r"{% url '" + namespace + r":[^%]+%}", text)
         assert tags
         # Render every URL used by the dynamic replacements with valid UUIDs.
-        zero = "00000000-0000-0000-0000-000000000000"
-        dynamic = [tag for tag in tags if zero in tag]
+        dynamic = [tag for tag in tags if zero in tag] if namespace == "composer" else tags
         assert dynamic
         for tag in dynamic:
             url = Template(tag).render(Context({"workspace": SimpleNamespace(id=zero)}))

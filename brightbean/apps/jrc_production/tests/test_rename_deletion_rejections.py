@@ -254,7 +254,7 @@ def test_calendar_bulk_delete_names_the_result(make):
     url = reverse("calendar:bulk_platform_action", args=[workspace.pk])
     response = client.post(url, {"action": "delete", "platform_post_ids": [str(copy.pk)]})
     assert response.status_code == 200
-    assert response.json()["message"] == "1 content items moved to Trash."
+    assert response.json()["message"] == "Output moved to Trash."
 
 
 def test_detail_delete_button_uses_the_server_landing(make):

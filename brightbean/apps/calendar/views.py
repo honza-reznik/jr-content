@@ -1542,9 +1542,8 @@ def bulk_platform_action(request, workspace_id):
         except (PermissionDenied, ValidationError) as exc:
             reason = " ".join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
             return JsonResponse({"error": f"Nothing was moved to Trash. {reason}"}, status=403)
-        return JsonResponse(
-            {"action": action, "count": len(eligible), "message": f"{len(eligible)} outputs moved to Trash."}
-        )
+        message = "Output moved to Trash." if len(eligible) == 1 else f"{len(eligible)} outputs moved to Trash."
+        return JsonResponse({"action": action, "count": len(eligible), "message": message})
 
     if action == "publish":
         # Refuse the whole batch rather than skip the rows that can't publish:

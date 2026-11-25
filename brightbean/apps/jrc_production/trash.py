@@ -96,8 +96,18 @@ def manage_output_trash(output_id, user, *, permanently=False):
             transaction.on_commit(lambda asset_id=asset_id: delete_remote_video(asset_id))
         output.delete()
     else:
+        # Content without active outputs wrote its list unformatted; the restored first output adopts it.
+        first_output = not PlatformPost.objects.filter(post=post).exists()
         output.trashed_at = None
         output.save(update_fields=["trashed_at", "updated_at"])
+        if first_output:
+            from .models import ShotlistItem
+            from .shotlist import adopt_unformatted_versions
+
+            adopt_unformatted_versions(post, output.output_format)
+            ShotlistItem.objects.filter(post=post, kind=ShotlistItem.Kind.ITEM, output_format="").update(
+                output_format=output.output_format
+            )
     sync_post_scheduled_at(post)
     return post
 
