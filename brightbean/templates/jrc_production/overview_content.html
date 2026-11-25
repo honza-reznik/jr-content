@@ -54,8 +54,8 @@
       <div><dt>Created:</dt> <dd>{{ post.created_at|date:"M j, Y" }}{% if post.author %} by {{ post.author.name|default:post.author.email }}{% endif %}</dd></div>
     </dl>
     <div class="ovc-actions">
-      {% if is_member %}<a class="ovc-open" href="{% url 'jrc_production:content_detail' workspace_id=workspace.id post_id=post.id %}">Open in {{ workspace.name|truncatechars:30 }}</a>{% endif %}
-      <span class="ovc-readonly">{% if is_member %}This summary is read only; the content page switches to this client.{% else %}Read only. You are not a member of this client; to work on the content, add yourself to it in Settings → Workspaces.{% endif %}</span>
+      <a class="ovc-open" href="{% url 'jrc_production:content_detail' workspace_id=workspace.id post_id=post.id %}">Open in {{ workspace.name|truncatechars:30 }}</a>
+      <span class="ovc-readonly">This summary is read only; the content page switches to this client.</span>
     </div>
   </div>
 

@@ -12,7 +12,7 @@ from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_GET, require_POST
 
 from apps.composer.models import Post
-from apps.members.models import WorkspaceMembership
+from apps.members.access import effective_workspace_membership
 from apps.members.permissions import can_publish_directly
 from apps.workspaces.models import Workspace
 
@@ -25,7 +25,7 @@ MAX_BODY_BYTES = 8192
 
 def _context(request, workspace_id, post_id):
     workspace = get_object_or_404(Workspace, pk=workspace_id)
-    membership = WorkspaceMembership.objects.filter(user=request.user, workspace=workspace).first()
+    membership = effective_workspace_membership(request.user, workspace)
     if membership is None:
         # The same answer RBACMiddleware gives a stranger on every jrc_* URL (P2-FABLE).
         raise Http404

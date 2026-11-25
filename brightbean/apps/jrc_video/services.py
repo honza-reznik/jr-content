@@ -4,7 +4,7 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.utils import timezone
 
-from apps.members.models import WorkspaceMembership
+from apps.members.access import workspace_access_memberships
 from apps.workspaces.models import Workspace
 
 from .client import FreeFrameClient, FreeFrameError
@@ -126,12 +126,9 @@ def sync_workspace(workspace_id, *, api=None):
     api = api or FreeFrameClient()
     errors = []
     failed_users = set()
-    user_ids = (
-        WorkspaceMembership.objects.filter(workspace_id=workspace_id)
-        .order_by("user_id")
-        .values_list("user_id", flat=True)
-        .distinct()
-    )
+    # P2-B30: everyone with access, members and the organization's owners/admins (``access``).
+    target = Workspace.objects.select_related("organization").filter(pk=workspace_id).first()
+    user_ids = [m.user_id for m in workspace_access_memberships(target)] if target is not None else []
     for user_id in user_ids:
         try:
             sync_account(user_id, api)
@@ -152,9 +149,7 @@ def sync_workspace(workspace_id, *, api=None):
         service_id = remote["service_user_id"]
         members = api.request("GET", f"/projects/{project_id}/members")
         existing = {member["user_id"]: member["role"] for member in members}
-        memberships = list(
-            WorkspaceMembership.objects.filter(workspace=workspace).select_related("user").order_by("user_id")
-        )
+        memberships = workspace_access_memberships(workspace)
         accounts = {
             account.user_id: account
             for account in VideoAccount.objects.filter(user_id__in=[m.user_id for m in memberships])

@@ -51,6 +51,8 @@ class ApprovalAction(models.Model):
     note_visibility = models.CharField(
         max_length=10, choices=[("internal", "Internal"), ("external", "External")], default="internal"
     )
+    # P2-B30 (JRC-52): an organization owner/admin approved the client's step in the client's place.
+    on_behalf_of_client = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -62,6 +64,14 @@ class ApprovalAction(models.Model):
 
     def __str__(self):
         return f"{self.get_action_display()} by {self.user} on {self.post_id}"
+
+    def summary(self):
+        """One line for history and notifications: "Approved by Jana on behalf of the client" (P2-B30)."""
+        actor = (self.user.display_name or self.user.email) if self.user else "System"
+        text = f"{self.get_action_display()} by {actor}"
+        if self.on_behalf_of_client:
+            text += " on behalf of the client"
+        return text
 
 
 class PostComment(models.Model):

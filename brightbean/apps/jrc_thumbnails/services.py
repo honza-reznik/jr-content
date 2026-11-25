@@ -15,7 +15,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 from apps.jrc_texts.services import can_edit_text
 from apps.jrc_video.downloads import channel_caption, downloadable_final, missing_for_publication
-from apps.members.models import WorkspaceMembership
+from apps.members.access import effective_workspace_membership
 
 from .models import ChannelThumbnail
 
@@ -38,13 +38,7 @@ def member(workspace, user):
     """The active membership, or None: callers answer 404 so other workspaces stay invisible."""
     if not user.is_authenticated or not user.is_active or workspace.is_archived:
         return None
-    return (
-        WorkspaceMembership.objects.filter(
-            user=user, workspace=workspace, workspace__organization__deleted_at__isnull=True
-        )
-        .select_related("custom_role")
-        .first()
-    )
+    return effective_workspace_membership(user, workspace)
 
 
 def can_upload(post, membership):

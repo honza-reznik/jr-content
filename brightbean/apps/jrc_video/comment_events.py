@@ -13,7 +13,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from apps.jrc_production.notifications import notify_client_comment
-from apps.members.models import WorkspaceMembership
+from apps.members.access import effective_workspace_membership
 
 from .models import VideoAccount, VideoAsset, VideoCommentReceipt
 
@@ -41,7 +41,7 @@ def comment_event(request):
     if video is None or account is None:
         return HttpResponse(status=404)
     post = video.platform_post.post
-    membership = WorkspaceMembership.objects.filter(workspace=post.workspace, user=account.user).first()
+    membership = effective_workspace_membership(account.user, post.workspace)
     if (
         membership is None
         or membership.workspace_role != "client"

@@ -2,10 +2,11 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
+from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_http_methods, require_POST
 
-from apps.members.models import WorkspaceMembership
+from apps.members.access import effective_workspace_membership
 from apps.social_accounts.models import SocialAccount
 from apps.workspaces.colors import PALETTE
 
@@ -17,13 +18,9 @@ from .tasks import schedule_website_icon
 
 
 def _membership(request, workspace_id, *, editing=False):
-    membership = get_object_or_404(
-        WorkspaceMembership.objects.select_related("workspace", "custom_role"),
-        user=request.user,
-        workspace_id=workspace_id,
-        workspace__is_archived=False,
-        workspace__organization__deleted_at__isnull=True,
-    )
+    membership = effective_workspace_membership(request.user, workspace_id)
+    if membership is None or membership.workspace.is_archived:
+        raise Http404
     if membership.workspace_role not in {"owner", "manager"}:
         raise PermissionDenied("You do not have permission to manage workspace settings.")
     if editing and not membership.effective_permissions.get("manage_social_accounts"):
