@@ -68,7 +68,9 @@ def _make_user_with_workspace(email: str, role: str):
     )
     org = Organization.objects.create(name=f"Org {email}")
     ws = Workspace.objects.create(name=f"WS {email}", organization=org)
-    OrgMembership.objects.create(user=user, organization=org, org_role=OrgMembership.OrgRole.OWNER)
+    # P2-B30: an organization owner works as owner in every workspace; the workspace role binds a member.
+    org_role = OrgMembership.OrgRole.OWNER if role == "owner" else OrgMembership.OrgRole.MEMBER
+    OrgMembership.objects.create(user=user, organization=org, org_role=org_role)
     WorkspaceMembership.objects.create(user=user, workspace=ws, workspace_role=role)
     user.last_workspace_id = ws.id
     user.save(update_fields=["last_workspace_id"])

@@ -69,9 +69,15 @@ def make_key(workspace, user, accounts=None, permissions=None):
     if accounts is None:
         accounts = [pp.social_account for pp in PlatformPost.objects.filter(post__workspace=workspace)]
         accounts = accounts or list(workspace.social_accounts.all())
-    return issue_api_key(
+    # P2-B30: the org owner/admin role is needed only to issue a key; kept, it would make the issuer owner
+    # of every workspace. These tests follow the issuer's workspace role: owner while issuing, then a member.
+    org_membership = OrgMembership.objects.get(user=user, organization=workspace.organization)
+    OrgMembership.objects.filter(pk=org_membership.pk).update(org_role="owner")
+    issued = issue_api_key(
         workspace=workspace, social_accounts=accounts, issued_by=user, name="t", permissions=permissions
     )
+    OrgMembership.objects.filter(pk=org_membership.pk).update(org_role="member")
+    return issued
 
 
 def api(key, method, path, data=None):

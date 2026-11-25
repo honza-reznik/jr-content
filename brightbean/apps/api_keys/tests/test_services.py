@@ -109,6 +109,22 @@ def org_member_with_workspace_owner_role(db, organization, workspace):
 
 
 @pytest.fixture
+def stored_rows_only(monkeypatch):
+    """Resolve the workspace role from the stored row only, as for a regular organization member.
+
+    Since P2-B30 (JRC-55) everyone who passes the org gate (``manage_api_keys``: owner/admin) works as
+    owner in every workspace, so the workspace-permission intersection below that gate can only be
+    reached this way. The intersection stays as defense in depth and is tested in isolation here.
+    """
+    from apps.members import access
+
+    def stored(user, workspace):
+        return WorkspaceMembership.objects.filter(user=user, workspace_id=getattr(workspace, "pk", workspace)).first()
+
+    monkeypatch.setattr(access, "effective_workspace_membership", stored)
+
+
+@pytest.fixture
 def social_account(db, workspace):
     from apps.social_accounts.models import SocialAccount
 
@@ -270,8 +286,14 @@ class TestVerifyToken:
         # Confirm baseline — key is usable.
         assert services.verify_token(issued.plaintext_token) is not None
 
-        # Offboard the issuer by deleting their workspace membership.
+        # Deleting only the row: as organization owner the issuer keeps full access (P2-B30, JRC-55).
+        user = workspace_owner.user
         workspace_owner.delete()
+        _cache.delete(services._active_cache_key(issued.api_key.lookup_prefix))
+        assert services.verify_token(issued.plaintext_token) is not None
+
+        # Offboard the issuer: no row and only a regular member of the organization.
+        OrgMembership.objects.filter(user=user).update(org_role=OrgMembership.OrgRole.MEMBER)
         # Bust the row cache so we don't ride the 30s TTL — the auth-time
         # re-check would still catch it, but the test should be deterministic.
         _cache.delete(services._active_cache_key(issued.api_key.lookup_prefix))
@@ -352,7 +374,9 @@ class TestIssuanceGuards:
                 permissions=[],
             )
 
-    def test_rejects_user_with_no_workspace_membership(self, workspace, organization, social_account, db):
+    def test_rejects_user_with_no_workspace_membership(
+        self, stored_rows_only, workspace, organization, social_account, db
+    ):
         """Org admin (so the manage_api_keys gate passes) but no workspace
         membership in the target workspace — must still fail.
         """
@@ -378,7 +402,9 @@ class TestIssuanceGuards:
                 permissions=[],
             )
 
-    def test_rejects_permission_outside_issuer_grants(self, workspace, workspace_viewer, social_account):
+    def test_rejects_permission_outside_issuer_grants(
+        self, stored_rows_only, workspace, workspace_viewer, social_account
+    ):
         """A viewer cannot grant ``create_posts`` even via tampered form data."""
         with pytest.raises(ValueError, match="cannot grant permissions they don't hold"):
             services.issue_api_key(
@@ -388,6 +414,25 @@ class TestIssuanceGuards:
                 name="elevation",
                 permissions=["create_posts"],
             )
+
+    def test_org_admin_without_or_with_a_lower_row_issues_with_owner_rights(
+        self, workspace, workspace_viewer, organization, social_account, db
+    ):
+        """P2-B30 (JRC-55): the organization admin works as owner in every workspace of the organization."""
+        from apps.accounts.models import User
+
+        admin = User.objects.create_user(email="admin-norow@example.com", tos_accepted_at=timezone.now())
+        OrgMembership.objects.create(user=admin, organization=organization, org_role=OrgMembership.OrgRole.ADMIN)
+        for issuer in (admin, workspace_viewer.user):
+            issued = services.issue_api_key(
+                workspace=workspace,
+                social_accounts=[social_account],
+                issued_by=issuer,
+                name="org-access",
+                permissions=["create_posts", "publish_directly"],
+            )
+            assert services.verify_token(issued.plaintext_token) is not None
+        assert not WorkspaceMembership.objects.filter(user=admin).exists()
 
     def test_owner_can_grant_all_perms(self, workspace, workspace_owner, social_account):
         """An OWNER membership has the full PERMISSION_KEYS set; issuance must succeed."""
@@ -484,7 +529,7 @@ class TestUpdateApiKey:
         assert key.permissions == ["create_posts"]
 
     def test_editor_cannot_strip_ungrantable_permission(
-        self, workspace, workspace_owner, workspace_viewer, social_account
+        self, stored_rows_only, workspace, workspace_owner, workspace_viewer, social_account
     ):
         """A viewer (holds only ``view_analytics``) editing a key that an owner
         granted ``create_posts`` must NOT be able to strip ``create_posts`` —
@@ -504,7 +549,7 @@ class TestUpdateApiKey:
         assert key.permissions == ["create_posts"]
 
     def test_editor_can_toggle_within_their_grant_set(
-        self, workspace, workspace_owner, workspace_viewer, social_account
+        self, stored_rows_only, workspace, workspace_owner, workspace_viewer, social_account
     ):
         """The viewer can add a permission they hold (``view_analytics``) while
         a perm they can't grant (``create_posts``) rides through untouched.
@@ -520,7 +565,9 @@ class TestUpdateApiKey:
         key.refresh_from_db()
         assert key.permissions == ["create_posts", "view_analytics"]
 
-    def test_clamps_tampered_ungrantable_permission(self, workspace, workspace_viewer, workspace_owner, social_account):
+    def test_clamps_tampered_ungrantable_permission(
+        self, stored_rows_only, workspace, workspace_viewer, workspace_owner, social_account
+    ):
         """A tampered submit naming a perm the editor lacks is dropped, not
         raised — the modal never offers it, so this is a fail-closed clamp.
         """
@@ -615,7 +662,7 @@ class TestUpdateApiKey:
             )
 
     def test_rejects_editor_with_no_workspace_membership(
-        self, workspace, workspace_owner, organization, social_account, db
+        self, stored_rows_only, workspace, workspace_owner, organization, social_account, db
     ):
         from apps.accounts.models import User
 
