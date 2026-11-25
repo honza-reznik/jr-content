@@ -2859,12 +2859,12 @@ function composerApp() {
             const images = files.filter(f => f.type.startsWith('image/'));
 
             if (videos.length > 1) {
-                alert('Only one video file can be uploaded at a time.');
+                window.jrcUI.alert('Only one video file can be uploaded at a time.');
                 return;
             }
 
             if (videos.length === 1 && images.length > 0) {
-                alert('You cannot mix images and video. Please upload either images or a single video.');
+                window.jrcUI.alert('You cannot mix images and video. Please upload either images or a single video.');
                 return;
             }
 

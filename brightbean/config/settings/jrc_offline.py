@@ -25,6 +25,7 @@ os.environ["STORAGE_BACKEND"] = "local"
 
 # Zde budou přibývat aplikace z dalších bloků; stejné se načítají i v testech.
 JRC_APPS = [
+    "apps.jrc_ui",
     "apps.jrc_channels.apps.JrcChannelsConfig",
     "apps.jrc_production.apps.JrcProductionConfig",
     "apps.jrc_texts.apps.JrcTextsConfig",

@@ -30,16 +30,9 @@ async function submit(form) {
     return data;
 }
 const statusLine = document.querySelector("[data-detail-status]");
-let statusTimer;
-// A status message describes the last save, not the page: it goes away after a few seconds and
-// when another tab is opened (N-K20-p026rg1-03).
-function setStatus(text) {
-    clearTimeout(statusTimer);
-    if (!statusLine) return;
-    statusLine.textContent = text;
-    if (text) statusTimer = setTimeout(() => setStatus(""), 6000);
+function setStatus(text, error = false) {
+    window.jrcUI.message(statusLine, text, error ? "error" : "info");
 }
-document.addEventListener("jrc:panel-unload", () => setStatus(""));
 const rename = document.querySelector("[data-inline-rename]");
 if (rename) {
     const start = document.querySelector("[data-rename-start]");
@@ -60,7 +53,7 @@ if (rename) {
             const data = await submit(rename);
             saved = data.title; start.textContent = saved; close(); setStatus(data.message);
             document.title = `${saved} · ${rename.dataset.workspaceName}`;
-        } catch (error) { setStatus(error.message); }
+        } catch (error) { setStatus(error.message, true); }
         finally { pending = false; input.readOnly = false; }
     }
     rename.addEventListener("submit", event => { event.preventDefault(); save(); });
@@ -75,7 +68,7 @@ if (category) category.addEventListener("change", async () => {
     const request = submit(category);
     select.disabled = true;
     try { const data = await request; select.dataset.saved = data.category; setStatus("Category saved."); }
-    catch (error) { select.value = select.dataset.saved; setStatus(error.message); }
+    catch (error) { select.value = select.dataset.saved; setStatus(error.message, true); }
     finally { select.disabled = false; }
 });
 const proposal = document.querySelector("[data-proposal-form]");
@@ -91,7 +84,7 @@ if (proposal) {
             const data = await request;
             proposal.elements.proposed_publish_at.value = data.proposed_publish_at;
             setStatus(data.proposed_publish_at ? "Proposed date saved." : "Proposed date cleared.");
-        } catch (error) { setStatus(error.message); }
+        } catch (error) { setStatus(error.message, true); }
         finally {
             delete proposal.dataset.saving;
             controls.forEach(control => { control.disabled = false; });
@@ -129,7 +122,7 @@ document.addEventListener("submit", async event => {
         document.querySelectorAll("[data-version-label]").forEach(label => {
             if (label.dataset.versionLabel === form.dataset.version) label.textContent = `V${data.number}${data.name ? ' – ' + data.name : ''}`;
         });
-        message.textContent = "Name saved.";
-    } catch (error) { message.textContent = error.message; }
+        window.jrcUI.message(message, "Name saved.");
+    } catch (error) { window.jrcUI.message(message, error.message, "error"); }
     finally { button.disabled = false; }
 });

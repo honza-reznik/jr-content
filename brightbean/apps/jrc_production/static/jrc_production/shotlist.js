@@ -153,7 +153,7 @@
     }
     // Typed changes reach the server before the list is redrawn by another action.
     await Promise.all(inlineSavers.map((saver) => saver.flush()));
-    if (form.dataset.confirm && !window.confirm(form.dataset.confirm)) return;
+    if (form.dataset.confirm && !(await window.jrcUI.confirm(form.dataset.confirm))) return;
     if (root.getAttribute('aria-busy') === 'true') return;
     const data = new FormData(form);
     const action = data.get('action');

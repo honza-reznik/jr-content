@@ -50,7 +50,7 @@ Context: account (with prefetched posting_slots), workspace_id.
                                 <!-- Display mode -->
                                 <div x-show="!editing" class="flex items-center gap-0.5">
                                     <button type="button" @click="editing = true"
-                                            class="text-xs tabular-nums cursor-pointer hover:text-orange-600 transition-colors {% if not day.is_active %}text-stone-300 line-through{% else %}text-stone-700{% endif %}"
+                                            class="text-xs tabular-nums cursor-pointer hover:text-accent-600 transition-colors {% if not day.is_active %}text-stone-300 line-through{% else %}text-stone-700{% endif %}"
                                             title="Click to edit">
                                         {{ slot.time|time:"g:i A" }}
                                     </button>
@@ -75,7 +75,7 @@ Context: account (with prefetched posting_slots), workspace_id.
                                     {% csrf_token %}
                                     <input type="hidden" name="social_account_id" value="{{ account.id }}">
                                     <input type="time" name="time" value="{{ slot.time|time:'H:i' }}"
-                                           class="w-[90px] text-xs px-1.5 py-1 rounded border border-stone-200 outline-none focus:border-orange-400"
+                                           class="w-[90px] text-xs px-1.5 py-1 rounded border border-stone-200 outline-none focus:border-accent-400"
                                            @keydown.escape="editing = false">
                                     <button type="submit"
                                             class="w-5 h-5 flex items-center justify-center text-green-600 hover:text-green-700 cursor-pointer"
@@ -95,7 +95,7 @@ Context: account (with prefetched posting_slots), workspace_id.
                         <!-- Add slot -->
                         <div x-data="{ adding: false, newTime: '09:00' }" class="mt-2">
                             <button x-show="!adding" @click="adding = true; $nextTick(() => $refs.timeInput_{{ day.value }}.focus())"
-                                    class="inline-flex items-center justify-center w-6 h-6 rounded-full text-stone-300 hover:text-orange-500 hover:bg-orange-50 transition-colors cursor-pointer"
+                                    class="inline-flex items-center justify-center w-6 h-6 rounded-full text-stone-300 hover:text-accent-500 hover:bg-accent-50 transition-colors cursor-pointer"
                                     title="Add time slot">
                                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
                             </button>
@@ -110,7 +110,7 @@ Context: account (with prefetched posting_slots), workspace_id.
                                 <input type="time" name="time" x-model="newTime"
                                        x-ref="timeInput_{{ day.value }}"
                                        @keydown.escape="adding = false"
-                                       class="w-[90px] text-xs px-1.5 py-1 rounded border border-stone-200 outline-none focus:border-orange-400">
+                                       class="w-[90px] text-xs px-1.5 py-1 rounded border border-stone-200 outline-none focus:border-accent-400">
                                 <button type="submit"
                                         class="w-5 h-5 flex items-center justify-center text-green-600 hover:text-green-700 cursor-pointer"
                                         title="Add">

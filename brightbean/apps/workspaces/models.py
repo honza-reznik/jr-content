@@ -62,6 +62,12 @@ class Workspace(models.Model):
         return accent_text_color(self.accent_color)
 
     @property
+    def accent_hover_text_color(self):
+        from .colors import _mix, accent_text_color
+
+        return accent_text_color(_mix(self.accent_color, "#000000", 0.14))
+
+    @property
     def accent_link_color(self):
         from .colors import accent_link_color
 

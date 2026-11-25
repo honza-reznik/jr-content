@@ -70,7 +70,7 @@
     if (tag === "button") el.type = "button";
     return el;
   }
-  var actionClasses = "rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm text-stone-700 hover:bg-stone-50 focus:ring-2 focus:ring-orange-300";
+  var actionClasses = "rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm text-stone-700 hover:bg-stone-50 focus:ring-2 focus:ring-accent-300";
 
   function transcriptUrl(id) {
     return root.dataset.statusUrl.replace(/status\/$/, "versions/") + id + "/transcript/";
@@ -93,7 +93,7 @@
         row = element("li", "", "rounded-lg border border-stone-200 bg-stone-50");
         row.dataset.version = v.id;
         var details = element("details");
-        var summary = element("summary", "", "cursor-pointer rounded-lg px-3 py-3 text-sm text-stone-800 focus:outline-none focus:ring-2 focus:ring-orange-300");
+        var summary = element("summary", "", "cursor-pointer rounded-lg px-3 py-3 text-sm text-stone-800 focus:outline-none focus:ring-2 focus:ring-accent-300");
         summary.style.overflowWrap = "anywhere";
         summary.appendChild(element("span", "", "font-semibold", "data-version-title"));
         summary.appendChild(element("span", "", "ml-2 rounded-full bg-emerald-100 px-2 text-xs text-emerald-800", "data-video-final-mark"));
@@ -238,9 +238,9 @@
     tabs.forEach(function (t) {
       var on = t.dataset.videoTab === key;
       t.setAttribute("aria-selected", on ? "true" : "false");
-      t.classList.toggle("border-orange-500", on);
-      t.classList.toggle("bg-orange-50", on);
-      t.classList.toggle("text-orange-800", on);
+      t.classList.toggle("border-accent-500", on);
+      t.classList.toggle("bg-accent-50", on);
+      t.classList.toggle("text-accent-800", on);
       t.classList.toggle("border-stone-300", !on);
       t.classList.toggle("bg-white", !on);
       t.classList.toggle("text-stone-700", !on);
@@ -251,7 +251,7 @@
 
   function finalError(panel, text) {
     var box = panel.querySelector("[data-video-final-error]");
-    box.textContent = text || "";
+    window.jrcUI.message(box, text, box.hasAttribute("data-video-final-error") ? "error" : "info");
     show(box, !!text);
   }
 
@@ -259,7 +259,7 @@
   function finalNotice(panel, text) {
     var box = panel.querySelector("[data-video-final-notice]");
     if (!box) return;
-    box.textContent = text || "";
+    window.jrcUI.message(box, text, box.hasAttribute("data-video-final-error") ? "error" : "info");
     show(box, !!text);
   }
 

@@ -30,7 +30,7 @@
             {% if messages %}
             <div class="mb-5 space-y-2">
                 {% for message in messages %}
-                <div class="{% if message.tags == 'error' %}alert-error{% elif message.tags == 'success' %}alert-success{% else %}alert-info{% endif %}">
+                <div data-jrc-notice="{% if message.level >= 40 %}error{% else %}info{% endif %}" role="{% if message.level >= 40 %}alert{% else %}status{% endif %}" class="{% if message.tags == 'error' %}alert-error{% elif message.tags == 'success' %}alert-success{% else %}alert-info{% endif %}">
                     {{ message }}
                 </div>
                 {% endfor %}

@@ -5,10 +5,10 @@ Context: day_slots, target_date. JR Content P2-B13: admin overview, read only (n
 
 <div class="bg-white mx-auto" style="animation: slideUp 200ms cubic-bezier(0.16,1,0.3,1) both; max-height: calc(100vh - 260px); overflow-y: auto;">
     {% for hour, hour_posts in day_slots %}
-    <div class="flex border-b border-stone-100 min-h-[64px] cal-add-cell {% if is_today and hour == current_hour %}bg-orange-50/50{% endif %}" style="position: relative;">
+    <div class="flex border-b border-stone-100 min-h-[64px] cal-add-cell {% if is_today and hour == current_hour %}bg-accent-50/50{% endif %}" style="position: relative;">
         <!-- Time label -->
         <div class="w-20 flex-shrink-0 border-r border-stone-200 px-3 py-2 text-right">
-            <span class="text-xs font-medium tabular-nums {% if is_today and hour == current_hour %}text-orange-600 font-semibold{% else %}text-stone-400{% endif %}">
+            <span class="text-xs font-medium tabular-nums {% if is_today and hour == current_hour %}text-accent-600 font-semibold{% else %}text-stone-400{% endif %}">
                 {% if hour < 10 %}0{% endif %}{{ hour }}:00
             </span>
         </div>

@@ -16,20 +16,20 @@
   .content-board-page label { display:block; font-size:12px; font-weight:600; margin-bottom:6px; }
   .content-board-page input, .content-board-page select { background:white; border:1px solid #d6d3d1; border-radius:7px; padding:8px 10px; min-height:40px; max-width:100%; font-size:13px; color:#292524; }
   .content-board-page button, .board-reset { min-height:40px; display:inline-flex; align-items:center; justify-content:center; padding:8px 14px; border-radius:7px; font-weight:600; font-size:13px; cursor:pointer; }
-  .board-primary { background:#30584b; color:white; border:1px solid #30584b; }
+  .board-primary { background:var(--primary); color:var(--accent-text); border:1px solid var(--primary); }
   .board-secondary { background:white; border:1px solid #d6d3d1; }
   .board-reset { color:#57534e; text-decoration:underline; }
   /* Quick idea: one line, Enter saves, the field stays for the next idea. */
   .board-create { margin-left:auto; display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; }
   .board-create a { text-decoration:none; min-height:40px; display:inline-flex; align-items:center; justify-content:center; padding:8px 14px; border-radius:7px; font-weight:600; font-size:13px; }
-  .board-create a:focus-visible, .board-create button:focus-visible { outline:2px solid #30584b; outline-offset:2px; }
+  .board-create a:focus-visible, .board-create button:focus-visible { outline:2px solid var(--primary-text); outline-offset:2px; }
   .quick-idea { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px; background:#f3f7f5; border:1px solid #d5e3dd; border-radius:10px; margin-bottom:10px; }
   .quick-idea select { flex:0 1 200px; }
   .quick-idea input[name=title] { flex:1 1 260px; font-size:14px; }
-  .quick-idea-status { flex-basis:100%; margin:0; font-size:12px; color:#30584b; }
+  .quick-idea-status { flex-basis:100%; margin:0; font-size:12px; color:var(--primary-text); }
   .quick-idea-status:empty { display:none; }
   .quick-idea-status[data-state="error"] { color:#991b1b; }
-  .quick-idea-status .quick-idea-open { font-weight:600; text-decoration:underline; color:#30584b; }
+  .quick-idea-status .quick-idea-open { font-weight:600; text-decoration:underline; color:var(--primary-text); }
   .board-tools { display:flex; flex-wrap:wrap; align-items:flex-start; gap:10px; margin-bottom:10px; }
   .board-toolbar { display:flex; align-items:end; flex-wrap:wrap; gap:10px; padding:10px 12px; background:#fafaf9; border:1px solid #e7e5e4; border-radius:10px; }
   .board-help { color:#78716c; font-size:12px; margin:0 0 10px; line-height:1.5; }
@@ -37,7 +37,7 @@
   .board-waiting h2 { font-size:15px; font-weight:700; margin:0 0 8px; }
   .board-waiting ul { list-style:none; margin:0; padding:0; display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:8px; }
   .board-waiting li { background:white; border:1px solid #e7e5e4; border-radius:8px; padding:10px 12px; overflow-wrap:anywhere; }
-  .board-waiting a { display:inline-flex; align-items:center; min-height:40px; font-weight:600; color:#30584b; text-decoration:underline; }
+  .board-waiting a { display:inline-flex; align-items:center; min-height:40px; font-weight:600; color:var(--primary-text); text-decoration:underline; }
   .board-waiting .board-client { display:inline; }
   /* Columns scroll on their own; the header with the count stays visible. */
   .board-grid { display:flex; gap:8px; align-items:stretch; overflow-x:auto; flex:1 1 0; min-height:380px; padding-bottom:6px; }
@@ -46,14 +46,14 @@
   .board-column[data-stage="review"] { border-top-color:#d6a04e; }
   .board-column[data-stage="approved"] { border-top-color:#76a796; }
   .board-column[data-stage="ready"] { border-top-color:#809dbc; }
-  .board-column[data-stage="published"] { border-top-color:#30584b; }
+  .board-column[data-stage="published"] { border-top-color:var(--primary-text); }
   .board-column h2 { position:sticky; top:0; z-index:2; display:flex; gap:5px; align-items:center; justify-content:space-between; margin:0 -7px 4px; padding:9px 9px 7px; font-size:12px; font-weight:700; line-height:1.3; background:inherit; }
   .board-column.is-empty h2 { color:#a8a29e; }
   .stage-count { color:#78716c; font-weight:600; background:white; border-radius:10px; padding:1px 7px; font-size:11px; }
   .board-empty { font-size:11px; color:#a8a29e; text-align:center; margin:12px 0; }
   .board-card { position:relative; background:white; border:1px solid #e7e5e4; border-radius:7px; padding:7px 9px; margin-bottom:6px; box-shadow:0 1px 2px #00000005; }
   .board-card:hover { border-color:#a8a29e; box-shadow:0 1px 4px #0000000f; }
-  .board-card:has(.board-card-link:focus-visible) { outline:2px solid #30584b; outline-offset:1px; }
+  .board-card:has(.board-card-link:focus-visible) { outline:2px solid var(--primary-text); outline-offset:1px; }
   .board-card h3 { margin:0; font-size:13px; line-height:1.35; font-weight:600; overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; line-clamp:3; overflow:hidden; }
   .board-card-link { color:inherit; text-decoration:none; }
   .board-card-link:focus-visible { outline:none; }
@@ -71,9 +71,9 @@
   .board-comments > span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .board-status { color:#a16207; }
   .board-move { margin-left:auto; position:relative; z-index:1; }
-  .board-move summary { list-style:none; cursor:pointer; font-size:11px; color:#30584b; background:white; border:1px solid #e7e5e4; border-radius:5px; padding:0 7px; line-height:18px; }
+  .board-move summary { list-style:none; cursor:pointer; font-size:11px; color:var(--primary-text); background:white; border:1px solid #e7e5e4; border-radius:5px; padding:0 7px; line-height:18px; }
   .board-move summary::-webkit-details-marker { display:none; }
-  .board-move summary:hover { border-color:#30584b; }
+  .board-move summary:hover { border-color:var(--primary-text); }
   .board-move[open] { flex-basis:100%; }
   .board-move[open] summary { width:max-content; margin-left:auto; }
   .board-move form { padding-top:8px; color:#292524; }
@@ -187,6 +187,7 @@
       status.append(' ', open);
     }
     if (isError) status.dataset.state = 'error'; else delete status.dataset.state;
+    window.jrcUI.notice(status, { tone: isError ? 'error' : 'info' });
   }
   function increment(element) {
     const count = Number(element.textContent) + 1;

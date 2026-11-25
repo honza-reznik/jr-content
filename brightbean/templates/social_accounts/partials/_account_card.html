@@ -41,7 +41,7 @@ Usage: {% include "social_accounts/partials/_account_card.html" with account=acc
             {% if jrc_features.connections and account.needs_reconnect %}
             <form method="post" action="{% url 'social_accounts:reconnect' workspace_id=workspace_id account_id=account.id %}">
                 {% csrf_token %}
-                <button type="submit" class="inline-flex items-center px-3 py-1.5 text-xs font-semibold text-orange-700 bg-orange-50 rounded-full hover:bg-orange-100 transition-colors">
+                <button type="submit" class="inline-flex items-center px-3 py-1.5 text-xs font-semibold text-accent-700 bg-accent-50 rounded-full hover:bg-accent-100 transition-colors">
                     Reconnect
                 </button>
             </form>

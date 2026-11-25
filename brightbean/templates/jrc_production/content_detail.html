@@ -38,7 +38,7 @@
                 {% endif %}
             </div>
             <div class="flex flex-wrap gap-2">
-                <span class="rounded-full bg-orange-50 px-3 py-1.5 text-sm font-medium text-orange-800">{{ pipeline_stage|title }}</span>
+                <span class="rounded-full bg-accent-50 px-3 py-1.5 text-sm font-medium text-accent-800">{{ pipeline_stage|title }}</span>
                 <span class="rounded-full bg-stone-100 px-3 py-1.5 text-sm font-medium text-stone-700">{{ post.get_status_display }}</span>
             </div>
         </div>
@@ -67,7 +67,7 @@
     <nav aria-label="Content sections" class="overflow-x-auto" data-tabs-scroll>
         <div class="flex min-w-max border-b border-stone-200" role="tablist">
             {% for tab in tabs %}
-            <a role="tab" id="content-tab-{{ tab }}" data-tab-link="{{ tab }}" aria-controls="content-tabpanel" aria-selected="{% if active_tab == tab %}true{% else %}false{% endif %}" href="?tab={{ tab }}" class="jrc-tab border-b-2 px-3 py-3 text-sm font-medium capitalize sm:px-5 {% if active_tab == tab %}border-orange-500 text-orange-700{% else %}border-transparent text-stone-500 hover:text-stone-800{% endif %}">{{ tab }}</a>
+            <a role="tab" id="content-tab-{{ tab }}" data-tab-link="{{ tab }}" aria-controls="content-tabpanel" aria-selected="{% if active_tab == tab %}true{% else %}false{% endif %}" href="?tab={{ tab }}" class="jrc-tab border-b-2 px-3 py-3 text-sm font-medium capitalize sm:px-5 {% if active_tab == tab %}border-accent-500 text-accent-700{% else %}border-transparent text-stone-500 hover:text-stone-800{% endif %}">{{ tab }}</a>
             {% endfor %}
         </div>
     </nav>
@@ -90,7 +90,7 @@
 const deleteForm = document.getElementById('content-delete');
 if (deleteForm) deleteForm.addEventListener('submit', async (event) => {
   event.preventDefault();
-  if (!window.confirm(`Move “${deleteForm.dataset.title}” to Trash? Saved work is kept for restoration. Planned publications will be cancelled.`)) return;
+  if (!(await window.jrcUI.confirm(`Move “${deleteForm.dataset.title}” to Trash? Saved work is kept for restoration. Planned publications will be cancelled.`))) return;
   const error = deleteForm.querySelector('[data-delete-error]');
   const button = deleteForm.querySelector('button');
   button.disabled = true;

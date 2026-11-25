@@ -1638,7 +1638,7 @@ function kanbanBoard() {
                     this.closeCreateModal();
                 })
                 .catch((error) => {
-                    window.alert(error && error.message ? error.message : 'Could not save the idea. Please try again.');
+                    window.jrcUI.alert(error && error.message ? error.message : 'Could not save the idea. Please try again.');
                     this.refreshBoardHard().catch(function() {});
                 })
                 .finally(() => {
@@ -1661,7 +1661,7 @@ function kanbanBoard() {
                     this.editingIdea = null;
                 })
                 .catch((error) => {
-                    window.alert(error && error.message ? error.message : 'Could not save the idea. Please try again.');
+                    window.jrcUI.alert(error && error.message ? error.message : 'Could not save the idea. Please try again.');
                     this.refreshBoardHard().catch(function() {});
                 })
                 .finally(() => {
@@ -1709,7 +1709,7 @@ function kanbanBoard() {
                     window.location.href = payload.compose_url;
                 })
                 .catch((error) => {
-                    window.alert(error && error.message ? error.message : 'Could not create a post from this idea. Please try again.');
+                    window.jrcUI.alert(error && error.message ? error.message : 'Could not create a post from this idea. Please try again.');
                     this.refreshBoardHard().catch(function() {});
                 })
                 .finally(() => {
@@ -1752,7 +1752,7 @@ function kanbanBoard() {
                     this._refreshColumnMeta();
                 })
                 .catch((error) => {
-                    window.alert(error && error.message ? error.message : 'Could not delete the idea. Please try again.');
+                    window.jrcUI.alert(error && error.message ? error.message : 'Could not delete the idea. Please try again.');
                     this.refreshBoardHard().catch(function() {});
                 });
         },
@@ -1767,7 +1767,7 @@ function kanbanBoard() {
                     }
                 })
                 .catch((error) => {
-                    window.alert(error && error.message ? error.message : 'Could not create column. Please try again.');
+                    window.jrcUI.alert(error && error.message ? error.message : 'Could not create column. Please try again.');
                     this.refreshBoardHard().catch(function() {});
                 });
         },
@@ -1781,7 +1781,7 @@ function kanbanBoard() {
                     }
                 })
                 .catch((error) => {
-                    window.alert(error && error.message ? error.message : 'Could not delete column. Please try again.');
+                    window.jrcUI.alert(error && error.message ? error.message : 'Could not delete column. Please try again.');
                     this.refreshBoardHard().catch(function() {});
                 });
         },
@@ -1799,7 +1799,7 @@ function kanbanBoard() {
                     }
                 )
                 .catch(() => {
-                    window.alert('One of the files failed to upload. Please try again.');
+                    window.jrcUI.alert('One of the files failed to upload. Please try again.');
                 })
                 .finally(() => {
                     if (target === 'edit') this.editMediaUploadCount = Math.max(0, this.editMediaUploadCount - 1);

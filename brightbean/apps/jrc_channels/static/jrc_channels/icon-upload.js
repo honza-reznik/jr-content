@@ -11,12 +11,12 @@
       button.disabled = false;
       if (!file) { status.textContent = ""; return; }
       if (file.size > 1024 * 1024 || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
-        status.textContent = "Choose a PNG, JPG or WebP image up to 1 MB.";
+        window.jrcUI.message(status, "Choose a PNG, JPG or WebP image up to 1 MB.", "error");
         input.setCustomValidity(status.textContent);
         button.disabled = true;
         return;
       }
-      status.textContent = file.name + " selected. Click Upload icon to save it.";
+      window.jrcUI.message(status, file.name + " selected. Click Upload icon to save it.");
     });
     form.addEventListener("submit", function () {
       status.textContent = "Uploading icon…";

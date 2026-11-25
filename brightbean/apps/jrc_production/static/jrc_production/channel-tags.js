@@ -13,7 +13,7 @@
     function say(text, error) {
         const status = box.querySelector("[data-channel-status], [data-channel-error]");
         if (!status) return;
-        status.textContent = text;
+        window.jrcUI.message(status, text, error ? "error" : "info");
         status.className = error ? "channel-tags-error" : "channel-tags-status";
         status.setAttribute("role", error ? "alert" : "status");
     }
@@ -28,7 +28,7 @@
         if (removing) {
             // P2-B14: the output's name ("YouTube · Shorts · Ella"), as one channel may carry several outputs.
             const name = form.closest(".channel-tag")?.dataset.outputLabel;
-            if (!window.confirm(`Remove ${name || "this output"} from this content?`)) return;
+            if (!(await window.jrcUI.confirm(`Remove ${name || "this output"} from this content?`))) return;
         }
         const panel = document.querySelector("[data-content-panel] [data-tab]");
         data.set("tab", panel ? panel.dataset.tab : "");
