@@ -543,5 +543,6 @@ def test_detail_status_message_clears_itself_and_on_tab_change():
     script = (Path(__file__).resolve().parents[1] / "static/jrc_production/detail-edit.js").read_text()
     assert "status.textContent" not in script  # every message goes through setStatus
     assert 'document.addEventListener("jrc:panel-unload", () => setStatus(""))' in script
-    assert 'setTimeout(() => setStatus("")' in script
+    # P2-B22: the lifetime (60 s, errors until closed) is the shared one of jrcUI.message
+    assert 'window.jrcUI.message(statusLine, text, error ? "error" : "info")' in script
     assert 'setStatus(data.proposed_publish_at ? "Proposed date saved."' in script
