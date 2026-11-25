@@ -285,7 +285,7 @@ def _board_context(request):
         request.session[BOARD_QUERY_KEY] = board_query
     posts = Post.objects.filter(workspace_id__in=workspace_ids)
     if channel == "none":
-        posts = posts.filter(platform_posts__isnull=True)
+        posts = posts.exclude(pk__in=PlatformPost.objects.values("post_id"))
     elif channel:
         # A subquery, not a join: one channel may carry several outputs of a content (P2-B14).
         posts = posts.filter(pk__in=PlatformPost.objects.filter(social_account_id=channel).values("post_id"))
@@ -352,30 +352,6 @@ def board(request):
     return render(request, "jrc_production/board.html", context)
 
 
-@login_required
-@require_GET
-def trash(request):
-    """Trash of the current workspace (P2-B09, P2-B13): one client, like the board."""
-    membership = current_membership(request)
-    cards = []
-    if membership is not None:
-        posts = Post.all_objects.filter(workspace_id=membership.workspace_id, trashed_at__isnull=False).select_related(
-            "workspace"
-        )
-        for post in posts.order_by("-trashed_at", "pk"):
-            copies = list(PlatformPost.all_objects.filter(post=post))
-            cards.append({"post": post, "can_manage": can_delete_content(membership, post, copies)})
-    return render(
-        request,
-        "jrc_production/trash.html",
-        {
-            "cards": cards,
-            "can_empty": any(card["can_manage"] for card in cards),
-            "workspace": membership.workspace if membership else None,
-        },
-    )
-
-
 def creation_options(membership):
     """What may be created in the current workspace (P2-B03, P2-B13): New idea and New content.
 
@@ -395,6 +371,13 @@ def creation_options(membership):
         ),
         "stages": [(value, PipelineStage(value).label) for value in initial_stages(membership)],
     }
+    from apps.composer.output_formats import channel_formats
+
+    entry["outputs"] = [
+        {"account": account, "value": f"{account.pk}:{value}", "name": name}
+        for account in entry["channels"]
+        for value, name in channel_formats(account).items()
+    ]
     return {"clients": [entry], "fixed": entry}
 
 
@@ -447,18 +430,27 @@ def created_message(post, detail_url):
 
 
 def _new_content_page(request, *, values=None, error="", status=200):
+    from apps.composer.output_formats import channel_default
+
     options = creation_options(current_membership(request))
     if not options["clients"]:
         raise PermissionDenied("You cannot create content.")
     values = values or {}
     chosen = values.get("channels") or []
+    accounts = {str(account.pk): account for account in options["fixed"]["channels"]}
+    chosen_outputs = []
+    for value in chosen:
+        account_id, output_format = parse_output_choice(value)
+        if not output_format and account_id in accounts:
+            output_format = channel_default(accounts[account_id])
+        chosen_outputs.append(f"{account_id}:{output_format}")
     return render(
         request,
         "jrc_production/content_new.html",
         {
             **options,
             "values": values,
-            "chosen_channels": [str(value) for value in chosen],
+            "chosen_channels": chosen_outputs,
             "error": error,
             "board_url": _board_url(request),
         },
@@ -728,9 +720,9 @@ def _enabled_caption_accounts(post):
 
     Reading or saving a caption must never attach another client channel implicitly.
     """
-    accounts = SocialAccount.objects.filter(workspace_id=post.workspace_id, platform_posts__post=post).select_related(
-        "jrc_channel"
-    )
+    accounts = SocialAccount.objects.filter(
+        workspace_id=post.workspace_id, platform_posts__post=post, platform_posts__trashed_at__isnull=True
+    ).select_related("jrc_channel")
     return [
         account
         for account in accounts.order_by("account_name")
@@ -1274,7 +1266,10 @@ def content_detail(request, workspace_id, post_id):
 
 def _channel_tags_context(post, membership):
     """The channel tags in the detail header (P2-B08); the same rules as the services that change them."""
+    from .trash_views import content_trash_count
+
     return {
+        "trash_count": content_trash_count(post, membership),
         "can_manage_channels": can_manage_channels(post, membership),
         # ``_lock_channel_content``: channels change only while every copy is still in Editing.
         "channels_locked": post.platform_posts.exclude(status=PlatformPost.Status.DRAFT).exists(),
@@ -1295,7 +1290,7 @@ def _json_body(request):
 
 
 @login_required
-@require_POST
+@require_http_methods(["GET", "POST"])
 def channels(request, workspace_id, post_id):
     """Add or remove a channel of the content from its tags, without a page load (P2-B08).
 
@@ -1307,12 +1302,14 @@ def channels(request, workspace_id, post_id):
     if membership is None:
         raise Http404
     post = get_object_or_404(Post.objects.filter(workspace=workspace), pk=post_id)
-    if not can_manage_channels(post, membership):
+    if request.method == "POST" and not can_manage_channels(post, membership):
         return JsonResponse({"error": "You cannot change channels for this content."}, status=403)
     action = request.POST.get("action")
     status, message = 200, ""
     try:
-        if action == "add_channel":
+        if request.method == "GET":
+            pass
+        elif action == "add_channel":
             account_id, output_format = parse_output_choice(request.POST.get("channel"))
             account = SocialAccount.objects.filter(pk=account_id, workspace=workspace).first()
             if account is None:
@@ -1324,7 +1321,7 @@ def channels(request, workspace_id, post_id):
             if variant is None:
                 raise ValidationError("This channel is no longer part of the content. Reload the page.")
             remove_content_channel(post, variant.pk, request.user)
-            message = "Output removed."
+            message = "Output moved to Trash."
         else:
             return HttpResponseBadRequest("Unknown action.")
     except ValidationError as exc:

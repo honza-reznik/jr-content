@@ -69,7 +69,7 @@ def search_content(posts, user, query):
     # FreeFrame has no search over many assets: one request per video. Videos of content that already
     # matched are skipped and the number of requests is capped, newest videos first.
     videos = list(
-        VideoAsset.objects.filter(platform_post__post_id__in=ids)
+        VideoAsset.objects.filter(platform_post__post_id__in=ids, platform_post__trashed_at__isnull=True)
         .exclude(platform_post__post_id__in=matches)
         .order_by("-created_at")
         .values_list("ff_asset_id", "platform_post__post_id")[: MAX_VIDEO_REQUESTS + 1]

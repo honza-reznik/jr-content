@@ -38,6 +38,8 @@ def trash_content(post, user):
     if any(copy.status == "publishing" for copy in copies):
         raise ValidationError("This content is publishing. Wait until publishing finishes before moving it to Trash.")
     for copy in copies:
+        if copy.trashed_at:
+            continue
         # A restore never requeues a cancelled publication or a failed retry.
         if copy.status in {"scheduled", "failed"}:
             copy.transition_to("draft")
@@ -48,6 +50,55 @@ def trash_content(post, user):
     post.trashed_at = timezone.now()
     post.scheduled_at = None
     post.save(update_fields=["trashed_at", "scheduled_at", "updated_at"])
+    return post
+
+
+@transaction.atomic
+def trash_output(output, user):
+    """Keep the output and all its children, cancel delivery while retaining its saved date."""
+    from apps.composer.services import sync_post_scheduled_at
+
+    post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=output.post_id)
+    membership = content_membership(post.workspace, user)
+    output = PlatformPost.objects.select_for_update().get(pk=output.pk, post=post)
+    blocker = content_delete_blocker(membership, post, [output])
+    if blocker:
+        raise PermissionDenied(blocker)
+    if output.status == "publishing":
+        raise ValidationError("This output is publishing. Wait until publishing finishes before moving it to Trash.")
+    if output.status in {"scheduled", "failed"}:
+        output.transition_to("draft")
+    output.next_retry_at = None
+    output.trashed_at = timezone.now()
+    output.save(update_fields=[*PlatformPost.TRANSITION_FIELDS, "trashed_at", "updated_at"])
+    QueueEntry.objects.filter(post=post, queue__social_account_id=output.social_account_id).delete()
+    sync_post_scheduled_at(post)
+    post.save(update_fields=["updated_at"])
+    return output
+
+
+@transaction.atomic
+def manage_output_trash(output_id, user, *, permanently=False):
+    from apps.composer.services import sync_post_scheduled_at
+
+    parent_id = PlatformPost.all_objects.values_list("post_id", flat=True).get(pk=output_id, trashed_at__isnull=False)
+    post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=parent_id)
+    output = PlatformPost.all_objects.select_for_update().get(pk=output_id, post=post, trashed_at__isnull=False)
+    membership = content_membership(post.workspace, user)
+    blocker = content_delete_blocker(membership, post, [output])
+    if blocker:
+        raise PermissionDenied(blocker)
+    if permanently:
+        from apps.jrc_video.models import VideoAsset
+
+        for asset_id in VideoAsset.objects.filter(platform_post=output).values_list("ff_asset_id", flat=True):
+            VideoDeletionRequest.objects.get_or_create(ff_asset_id=asset_id)
+            transaction.on_commit(lambda asset_id=asset_id: delete_remote_video(asset_id))
+        output.delete()
+    else:
+        output.trashed_at = None
+        output.save(update_fields=["trashed_at", "updated_at"])
+    sync_post_scheduled_at(post)
     return post
 
 

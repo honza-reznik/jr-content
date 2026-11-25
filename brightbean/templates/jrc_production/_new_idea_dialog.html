@@ -51,7 +51,7 @@ Expects ``new_ctx`` from ``new_content_options``.{% endcomment %}
       <p class="idea-help">Saved as the first version of the Concept.</p></div>
     <fieldset class="idea-field"><legend>Channels <span style="font-weight:400;color:#78716c">(optional)</span></legend>
       <div class="idea-channels">
-        {% for account in new_ctx.fixed.channels %}<label class="idea-channel"><input type="checkbox" name="channels" value="{{ account.id }}">{% include "jrc_channels/icon.html" with account=account %} <span>{{ account.jrc_channel.display_name|default:account.account_name }}</span></label>{% endfor %}
+        {% for output in new_ctx.fixed.outputs %}<label class="idea-channel"><input type="checkbox" name="channels" value="{{ output.value }}">{% include "jrc_channels/icon.html" with account=output.account %} <span>{{ output.account.jrc_channel.display_name|default:output.account.account_name }} · {{ output.name }}</span></label>{% endfor %}
       </div>
       <p class="idea-help">{% if new_ctx.fixed.channels %}Leave empty for an idea without a channel.{% else %}This client has no enabled channels yet.{% endif %}</p>
     </fieldset>

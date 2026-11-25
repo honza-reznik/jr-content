@@ -45,6 +45,10 @@ def _serialize_utc_z(value: dt.datetime | None) -> str | None:
 
 
 class AccountSummary(Schema):
+    output_formats: list[dict] = Field(
+        default_factory=list,
+        description="Enabled channel formats in order; the first is the default. Each has format, name and allows_images.",
+    )
     id: uuid.UUID
     platform: str
     account_name: str
@@ -94,7 +98,11 @@ class AccountSummary(Schema):
 
     @classmethod
     def from_social_account(cls, sa) -> AccountSummary:
+        from apps.composer.output_formats import channel_formats, channel_settings
+
+        names = channel_formats(sa)
         return cls(
+            output_formats=[{**row, "name": names[row["format"]]} for row in channel_settings(sa)],
             id=sa.id,
             platform=sa.platform,
             account_name=sa.account_name,

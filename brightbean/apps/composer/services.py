@@ -320,6 +320,11 @@ def add_platform_post(post, account, *, status="draft", scheduled_at=None, overr
 
     if account.workspace_id != post.workspace_id:
         raise ValueError("Choose a channel of this client.")
+    from apps.composer.output_formats import channel_default, channel_formats
+
+    output_format = output_format or channel_default(account)
+    if output_format not in channel_formats(account):
+        raise ValueError("Choose a format this channel offers.")
     override = override or {}
     return PlatformPost.objects.create(
         post=post,

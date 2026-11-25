@@ -81,6 +81,36 @@ def formats_for(platform):
     return dict(PLATFORM_FORMATS.get(platform, _GENERIC))
 
 
+def initial_channel_formats(platform):
+    return [
+        {"format": value, "allows_images": value in {OutputFormat.POST, OutputFormat.STORY}}
+        for value in formats_for(platform)
+    ]
+
+
+def channel_settings(account):
+    """Ordered enabled formats; the first is the default. Non-JRC accounts keep upstream defaults."""
+    from django.core.exceptions import ObjectDoesNotExist
+
+    try:
+        return account.jrc_channel.output_formats
+    except ObjectDoesNotExist:
+        return initial_channel_formats(account.platform)
+
+
+def channel_formats(account):
+    names = formats_for(account.platform)
+    return {row["format"]: names[row["format"]] for row in channel_settings(account)}
+
+
+def channel_default(account):
+    return next(iter(channel_formats(account)))
+
+
+def channel_allows_images(account, output_format):
+    return any(row["format"] == output_format and row["allows_images"] for row in channel_settings(account))
+
+
 def default_format(platform):
     return next(iter(formats_for(platform)))
 
@@ -115,17 +145,17 @@ def format_from_post_type(platform, post_type):
 
 
 class OutputFormatField(models.CharField):
-    """The output's format; an empty value takes the platform default when the row is saved.
+    """The output's format; an empty value takes the configured channel default when saved.
 
     ``pre_save`` runs for ``save()`` and ``bulk_create()`` alike, so every upstream path that creates a
     copy without knowing about formats (duplicate, recurrence, idea conversion, the API) still stores
-    the platform default instead of an empty value that would sit outside the uniqueness rule.
+    the channel default instead of an empty value that would sit outside the uniqueness rule.
     """
 
     def pre_save(self, model_instance, add):
         value = getattr(model_instance, self.attname)
         if not value:
-            value = default_format(model_instance.social_account.platform)
+            value = channel_default(model_instance.social_account)
             setattr(model_instance, self.attname, value)
         return value
 

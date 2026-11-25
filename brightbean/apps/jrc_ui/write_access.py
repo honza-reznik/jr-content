@@ -101,7 +101,7 @@ _rules(
     "channels caption_autosave",
     domain="service",
 )
-_rules("jrc_production", "board_actions", domain="content_batch")
+_rules("jrc_production", "board_actions trash_action", domain="content_batch")
 _rules(
     "jrc_production",
     "add_content_comment reply_to_content_comment resolve_content_comment version_comments",
@@ -177,6 +177,7 @@ DELEGATED_WRITES = {
     "jrc_channels:favicon": "workspace owner/manager and manage_social_accounts; P2-B12",
     "jrc_channels:edit": "workspace owner/manager; P1-B23",
     "jrc_channels:toggle": "workspace owner/manager; P1-B23",
+    "jrc_channels:formats": "workspace owner/manager and manage_social_accounts; P2-B26",
     "apps.jrc_video.views.video_logout": "CSRF protected logout",
     "video_sso": "authenticated active workspace member; CSRF protected SSO ticket",
     "resend_webhook": "verified webhook signature",
