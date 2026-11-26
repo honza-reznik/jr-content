@@ -1,13 +1,13 @@
 {% comment %}
 Delete-post confirmation modal for the Publish list tabs.
-Listens for the `open-delete-modal` window event (detail: postId, accountId),
-POSTs to composer:post_delete, then dispatches `post-deleted` so that
+Listens for the `open-delete-modal` window event (detail: postId, outputId),
+POSTs to calendar:bulk_platform_action, then dispatches `post-deleted` so that
 publishList().reloadTab() in calendar.html refreshes the active tab (no full reload).
 Include once per tab partial that renders `_post_actions_menu.html`.
 Expects context: workspace, csrf_token.
 {% endcomment %}
-<div x-data="{ showDeleteModal: false, deletePostId: null, deleteAccountId: null, deleting: false }" style="display: contents;"
-     @open-delete-modal.window="showDeleteModal = true; deletePostId = $event.detail.postId; deleteAccountId = $event.detail.accountId || null">
+<div x-data="{ showDeleteModal: false, deletePostId: null, deleteOutputId: null, deleting: false }" style="display: contents;"
+     @open-delete-modal.window="showDeleteModal = true; deletePostId = $event.detail.postId; deleteOutputId = $event.detail.outputId || null">
     <template x-teleport="body">
         <div x-show="showDeleteModal" class="fixed inset-0 z-[60] flex items-center justify-center"
              @keydown.escape.window="showDeleteModal = false"
@@ -32,8 +32,8 @@ Expects context: workspace, csrf_token.
                     <div class="w-12 h-12 mx-auto rounded-full bg-red-50 flex items-center justify-center mb-4">
                         <svg class="w-6 h-6 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
                     </div>
-                    <h3 class="text-base font-semibold text-stone-900 mb-1">Move content to Trash?</h3>
-                    <p class="text-sm text-stone-500 mb-6">This moves the whole content to Trash, not just this channel: every channel of it, including the other channels' posts. You can restore it from Trash on the content board; planned publications are cancelled and restored posts come back as drafts.</p>
+                    <h3 class="text-base font-semibold text-stone-900 mb-1">Move output to Trash?</h3>
+                    <p class="text-sm text-stone-500 mb-6">Only this output (channel and format) moves to Trash. Its caption, video, thumbnail and date are kept. Other outputs stay here. Restore it from Trash on the content board; cancelled publications do not restart.</p>
                 </div>
                 <div class="flex gap-3">
                     <button @click="showDeleteModal = false"
@@ -43,16 +43,18 @@ Expects context: workspace, csrf_token.
                     <button :disabled="deleting"
                             @click="
                                 deleting = true;
-                                fetch(`{% url 'composer:post_delete' workspace_id=workspace.id post_id='00000000-0000-0000-0000-000000000000' %}`.replace('00000000-0000-0000-0000-000000000000', deletePostId), {
+                                fetch(`{% url 'calendar:bulk_platform_action' workspace_id=workspace.id %}`, {
                                     method: 'POST',
-                                    headers: { 'X-CSRFToken': '{{ csrf_token }}' }
-                                }).then(resp => {
+                                    headers: { 'X-CSRFToken': '{{ csrf_token }}', 'Content-Type': 'application/x-www-form-urlencoded' },
+                                    body: new URLSearchParams({ action: 'delete', platform_post_ids: deleteOutputId })
+                                }).then(async resp => {
                                     if (resp.ok) {
                                         showDeleteModal = false;
-                                        bbSuccessToast(resp.headers.get('X-JRC-Message') || 'Deleted.');
+                                        const data = await resp.json();
+                                        bbSuccessToast(data.message || 'Output moved to Trash.');
                                         window.dispatchEvent(new CustomEvent('post-deleted'));
                                     } else {
-                                        bbFailureToast(resp, 'Could not move this content to Trash.');
+                                        bbFailureToast(resp, 'Could not move this output to Trash.');
                                     }
                                     deleting = false;
                                 }).catch(() => { deleting = false; });

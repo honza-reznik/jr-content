@@ -981,3 +981,13 @@ Editor v rozhraní, porovnání verzí, kopie popisku do Brightbean a HTTP/MCP r
   „Same file as v2 · YouTube · Video · … · comments kept“. History: „Used video v2 · … for YouTube · Shorts · … as v1 ·
   comments kept / without comments“; upozornění o nové verzi říká, odkud video je. Schvalování podle `approvals.edits`
   (rozhoduje finální verze). Testy `apps/jrc_video/tests/test_reuse.py`, živý průchod `scripts/P2-B15/`.
+
+
+### P2-B26 — formáty kanálu a koš výstupů (25. 11. 2026)
+
+- `ChannelProfile.output_formats` (migrace `jrc_channels.0005`): uspořádaný seznam `{format, allows_images}`, první je výchozí. Počáteční hodnoty zachovávají `PLATFORM_FORMATS`; Post/Story povolují obrázky. Nastavení dovolí přidat, odebrat, přesunout, zvolit výchozí a změnit obrázky; poslední formát nelze odebrat. Odebrané používané formáty zůstávají na výstupech a mají upozornění s počtem. Společné funkce `channel_formats`, `channel_default`, `channel_allows_images` v `composer/output_formats.py` jsou vstup pro další bloky (B28). UI detailu, nové tvorby včetně kalendáře a API používají kanál; API `/accounts` vrací i jeho formáty.
+- `PlatformPost.trashed_at` (migrace `composer.0026`): aktivní správce vynechá výstupy v koši. Kalendář a křížek detailu přesunou jen vybraný výstup; rodič i poslední příspěvek bez kanálu zůstávají. Zachová se popisek, video, thumbnail i datum, ruší se fronta a automatická publikace; obnova nezapíná zrušené odeslání. Opakované pokusy publisheru znovu ověřují aktivní výstup pod zámkem.
+- `jrc_production/trash_views.py`: jeden koš klienta, typy Content/Output a filtr příspěvku/typu. Typový registr `TRASH_TYPES` umožňuje B24 připojit Version (název, načtení řádků, služba obnovy/mazání). Detail používá HTMX a nativní dialog, obnova aktualizuje štítky i aktuální záložku bez navigace. Registrace nových zápisů v `jrc_ui/write_access.py`. Zpětné migrace odmítnou zahodit vlastní nastavení nebo výstupy v koši; standardní přechod zpět a znovu vpřed zachová data.
+- Regrese `jrc_production/tests/test_channel_formats_trash.py`, aktualizovaná očekávání kalendáře/odebírání. Živě ověřeno v Chromiu (jen vlastní projekt, vymyšlená data), snímky `ops/screenshoty/kolo2/P2-B26/`.
+
+- Opravy po review: koš se vynechává i ve schvalovacích připomínkách, hromadných rozhodnutích, klientském portálu a přehledu videí. Publikované a právě publikované výstupy nelze přesunout do koše žádnou cestou. Fronta zůstává, má-li účet další aktivní výstup. Koš detailu nese klienta v adrese i při filtrování a akcích; neplatné uložené formáty se přeskočí a prázdné nastavení použije výchozí hodnoty platformy.

@@ -208,7 +208,9 @@ def overview_content(request, post_id):
             "captions": captions,
             "shotlists": shotlists,
             "videos": list(
-                VideoVersion.objects.filter(video__platform_post__post=post)
+                VideoVersion.objects.filter(
+                    video__platform_post__post=post, video__platform_post__trashed_at__isnull=True
+                )
                 .exclude(status=VideoVersion.Status.UPLOADING)
                 .select_related("video__platform_post__social_account__jrc_channel")
                 .order_by(

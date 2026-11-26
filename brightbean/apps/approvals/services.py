@@ -486,6 +486,7 @@ def bulk_approve(post_ids, user, workspace):
             id__in=post_ids,
             workspace=workspace,
             platform_posts__status__in=["pending_review", "pending_client"],
+            platform_posts__trashed_at__isnull=True,
         ).distinct()
     )
     _authorize_bulk(posts, user, workspace, _APPROVE_FROM)
@@ -512,6 +513,7 @@ def bulk_reject(post_ids, user, workspace, comment):
             id__in=post_ids,
             workspace=workspace,
             platform_posts__status__in=["pending_review", "pending_client"],
+            platform_posts__trashed_at__isnull=True,
         ).distinct()
     )
     _authorize_bulk(posts, user, workspace, _DECIDE_FROM)
