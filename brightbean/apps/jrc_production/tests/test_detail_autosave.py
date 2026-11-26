@@ -339,7 +339,8 @@ def test_caption_endpoint_answers_with_label_versions_and_notice(client, workspa
     assert response.status_code == 200
     data = response.json()
     assert data["created"] and data["version"]["number"] == 1 and data["version"]["label"].startswith("V1 · ")
-    assert "Saved versions (1)" in data["versions_html"]
+    assert "Saved versions" in data["versions_html"]
+    assert data["versions_html"].count("data-version-label=") == 1
     again = client.post(
         url,
         {
@@ -454,7 +455,8 @@ def test_tab_links_have_their_own_addresses_and_panel_scripts_come_with_the_frag
         assert f'href="?tab={tab}"' in page and f'id="content-tab-{tab}"' in page
     assert "jrc_production/autosave.js" in page and "jrc_production/channel-tags.js" in page
     assert "jrc_production/shotlist.js" in client.get(url, {"tab": "shotlist"}, HTTP_X_JRC_TAB="1").content.decode()
-    assert "caption-autosave.js" in client.get(url, {"tab": "caption"}, HTTP_X_JRC_TAB="1").content.decode()
+    caption = client.get(url, {"tab": "caption"}, HTTP_X_JRC_TAB="1").content.decode()
+    assert "jrc_texts/dist/script.js" in caption and "data-versions-url" in caption
     assert "jrc_texts/dist/script.js" in client.get(url, {"tab": "script"}, HTTP_X_JRC_TAB="1").content.decode()
 
 

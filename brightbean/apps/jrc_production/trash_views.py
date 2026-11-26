@@ -53,7 +53,44 @@ def output_items(membership, post_id=None):
         }
 
 
+def version_items(membership, post_id=None):
+    from apps.jrc_texts.models import TextVersion
+    from apps.jrc_texts.services import can_edit_text
+
+    versions = TextVersion.all_objects.filter(
+        document__post__workspace=membership.workspace,
+        document__post__trashed_at__isnull=True,
+        trashed_at__isnull=False,
+    ).select_related("document__post__workspace", "document__platform_post", "label")
+    if post_id:
+        versions = versions.filter(document__post_id=post_id)
+    for version in versions:
+        document = version.document
+        if document.platform_post_id and document.platform_post.trashed_at:
+            continue
+        output = f" · {document.platform_post.output_title}" if document.platform_post_id else ""
+        yield {
+            "id": version.pk,
+            "post": document.post,
+            "date": version.trashed_at,
+            "title": f"{document.post.title} · {document.get_kind_display()}{output} · V{version.number}"
+            + (f" – {version.name}" if version.name else ""),
+            "can_manage": can_edit_text(document.post, membership),
+        }
+
+
+def manage_version_trash(*args, **kwargs):
+    from apps.jrc_texts.services import ConflictError
+    from apps.jrc_texts.services import manage_version_trash as manage
+
+    try:
+        return manage(*args, **kwargs)
+    except ConflictError as exc:
+        raise ValidationError(str(exc)) from exc
+
+
 TRASH_TYPES = {
+    "version": ("Version", version_items, manage_version_trash),
     "content": ("Content", content_items, manage_trash),
     "output": ("Output", output_items, manage_output_trash),
 }

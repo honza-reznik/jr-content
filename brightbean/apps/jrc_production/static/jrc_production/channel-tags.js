@@ -74,14 +74,16 @@
         add.querySelector("select")?.focus();
     });
 
-    document.body.addEventListener("jrc:trash-changed", async () => {
+    document.body.addEventListener("jrc:trash-changed", async (event) => {
         try {
             const response = await fetch(box.dataset.url, {credentials: "same-origin", signal: AbortSignal.timeout(15000)});
             if (!response.ok || response.redirected) return;
             const result = await response.json();
             box.innerHTML = result.html;
             window.htmx?.process(box);
-            window.jrcTabs?.reload();
+            // A text version changes the Trash count, but its editor already has the fresh
+            // snapshot. Reloading that panel here would race Undo and discard its new state.
+            if (event.detail?.type !== "version") window.jrcTabs?.reload();
         } catch { say("Reload the detail to see the restored output.", true); }
     });
 })();

@@ -53,6 +53,16 @@
         const link = create('a', '', item.label); link.href = url.href; box.append(link);
       } catch { /* Invalid links are omitted. */ }
     }
+    for (const action of detail.actions || []) {
+      const control = create('button', 'jrc-toast-action', action.label); control.type = 'button';
+      control.addEventListener('click', async () => {
+        control.disabled = true;
+        try { await action.run(); dismiss(box); }
+        catch (error) { message(box, error.message || 'Could not complete the action.', 'error'); }
+        finally { control.disabled = false; }
+      });
+      box.append(control);
+    }
     host.append(box);
     notice(box, { tone: detail.tone || 'info' });
     // Toasts are disposable; inline surfaces stay in place for the next message.
@@ -73,7 +83,14 @@
       dialog.setAttribute('aria-describedby', 'jrc-dialog-text');
       const heading = create('h2', '', options.title || (options.alert ? 'Notice' : 'Confirm action'));
       heading.id = 'jrc-dialog-title';
-      const body = create('p', '', text); body.id = 'jrc-dialog-text';
+      const body = create(options.content ? 'div' : 'p', '', text); body.id = 'jrc-dialog-text';
+      let input = null;
+      if (options.input !== undefined) {
+        input = create('input', 'jrc-dialog-input'); input.type = 'text'; input.maxLength = 100;
+        input.value = options.input; input.setAttribute('aria-label', options.inputLabel || 'Name');
+        body.append(input);
+      }
+      if (options.content) body.append(options.content);
       const actions = create('div', 'jrc-dialog-actions');
       const cancel = create('button', 'jrc-dialog-cancel', 'Cancel'); cancel.type = 'button';
       const accept = create('button', options.danger === false || options.alert ? 'jrc-primary' : 'jrc-danger', options.confirmLabel || (options.alert ? 'OK' : 'Confirm'));
@@ -89,7 +106,7 @@
           else if (!event.target.closest('button')) { event.preventDefault(); dialog.close('confirm'); }
         }
         if (event.key === 'Tab') {
-          const first = options.alert ? accept : cancel;
+          const first = input || (options.content?.querySelector('button, input:not([aria-hidden=true]), select:not([aria-hidden=true]), [tabindex="0"]')) || (options.alert ? accept : cancel);
           if (event.shiftKey && document.activeElement === first) { event.preventDefault(); accept.focus(); }
           else if (!event.shiftKey && document.activeElement === accept) { event.preventDefault(); first.focus(); }
         }
@@ -97,10 +114,11 @@
       dialog.addEventListener('close', () => {
         const accepted = dialog.returnValue === 'confirm'; dialog.remove();
         if (previous?.isConnected) previous.focus({ preventScroll: true });
-        resolve(accepted);
+        resolve(input ? (accepted ? input.value : null) : accepted);
       }, { once: true });
       dialog.showModal();
-      (options.alert ? accept : cancel).focus();
+      (input || (options.alert ? accept : cancel)).focus();
+      input?.select();
     }));
     dialogQueue = task.catch(() => false);
     return task;
@@ -316,7 +334,7 @@
   }, true);
   window.addEventListener('htmx-error', event => toast({ title: event.detail.message, tone: 'error' }));
   document.addEventListener('showToast', event => toast(event.detail));
-  window.jrcUI = { confirm: ask, alert: text => ask(text, { alert: true }), message, notice, toast,
+  window.jrcUI = { confirm: ask, prompt: (text, value = "") => ask(text, { title: "Rename version", input: value, inputLabel: "Version name", confirmLabel: "Save", danger: false }), dialog: (title, content) => ask("", { title, content, alert: true, confirmLabel: "Close" }), alert: text => ask(text, { alert: true }), message, notice, toast,
     refresh: root => { scan(root || document); (root || document).querySelectorAll('select').forEach(select => selects.get(select)?.sync()); } };
   const start = () => {
     scan(document);

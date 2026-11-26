@@ -5,6 +5,16 @@ from . import views
 app_name = "jrc_texts"
 urlpatterns = [
     path(
+        "workspace/<uuid:workspace_id>/content/<uuid:post_id>/versions/<uuid:version_id>/action/",
+        views.version_action,
+        name="version_action",
+    ),
+    path(
+        "workspace/<uuid:workspace_id>/content/<uuid:post_id>/captions/<uuid:platform_post_id>/versions/",
+        views.caption_versions,
+        name="caption_versions",
+    ),
+    path(
         "workspace/<uuid:workspace_id>/content/<uuid:post_id>/versions/<uuid:version_id>/name/",
         views.version_name,
         name="version_name",

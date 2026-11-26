@@ -152,3 +152,46 @@ def test_plain_text_keeps_paragraph_breaks_and_hard_breaks():
 @pytest.mark.parametrize("content", [None, "", "text", [], {}, {"type": "paragraph"}, {"type": "doc", "content": "x"}])
 def test_plain_text_of_something_else_is_empty(content):
     assert content_to_plain_text(content) == ""
+
+
+@pytest.mark.parametrize(
+    "marks",
+    [
+        [{"type": "highlightColor", "attrs": {"color": "#fef08a"}}],
+        [
+            {"type": "textColor", "attrs": {"color": "#0369a1"}},
+            {"type": "highlightColor", "attrs": {"color": "#bbf7d0"}},
+        ],
+    ],
+)
+def test_highlight_and_text_color_roundtrip_and_copy(marks):
+    content = {
+        "type": "doc",
+        "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Safe text", "marks": marks}]}],
+    }
+    normalized, exported = normalize_content(content=content)
+    assert markdown_to_content(exported) == normalized
+    assert content_to_plain_text(normalized) == "Safe text"
+    assert "data-jrc-highlight=" in exported
+
+
+def test_unapproved_highlight_cannot_add_styles_or_urls():
+    content = {
+        "type": "doc",
+        "content": [
+            {
+                "type": "paragraph",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "Safe",
+                        "marks": [
+                            {"type": "highlightColor", "attrs": {"color": "red;background:url(https://invalid)"}}
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    exported = content_to_markdown(content)
+    assert "style=" not in exported and "url(" not in exported

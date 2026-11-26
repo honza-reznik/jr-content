@@ -52,6 +52,11 @@ class TextDocument(models.Model):
         ]
 
 
+class ActiveTextVersions(models.Manager):
+    def get_queryset(self):
+        return super().get_queryset().filter(trashed_at__isnull=True)
+
+
 class TextVersion(models.Model):
     class State(models.TextChoices):
         DRAFT = "draft", "Draft"
@@ -90,6 +95,10 @@ class TextVersion(models.Model):
     device = models.CharField(max_length=64, blank=True, default="")
     edited_at = models.DateTimeField(null=True, blank=True)
 
+    trashed_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    objects = ActiveTextVersions()
+    all_objects = models.Manager()
+
     @property
     def name(self):
         return getattr(getattr(self, "label", None), "name", "")
@@ -119,5 +128,19 @@ class TextVersionNameChange(models.Model):
     version = models.ForeignKey(TextVersion, on_delete=models.CASCADE, related_name="name_changes")
     old_name = models.CharField(max_length=100, blank=True)
     new_name = models.CharField(max_length=100, blank=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class TextVersionEvent(models.Model):
+    """Durable history, including after a version is permanently removed."""
+
+    post = models.ForeignKey("composer.Post", on_delete=models.CASCADE, related_name="text_version_events")
+    document = models.ForeignKey(TextDocument, on_delete=models.CASCADE, related_name="events")
+    version = models.ForeignKey(TextVersion, on_delete=models.SET_NULL, null=True)
+    number = models.PositiveIntegerField()
+    kind = models.CharField(max_length=10)
+    output_label = models.CharField(max_length=255, blank=True)
+    action = models.CharField(max_length=20)
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
     created_at = models.DateTimeField(auto_now_add=True)

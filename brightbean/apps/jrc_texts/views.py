@@ -13,7 +13,7 @@ from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.views.decorators.cache import never_cache
-from django.views.decorators.http import require_http_methods, require_POST
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from apps.composer.models import Post
 from apps.jrc_production.services import content_membership
@@ -40,12 +40,14 @@ def _version(version, *, content=False):
     return data
 
 
-def _snapshot(post, user, membership, selected=None, compare_old=None, compare_new=None, *, kind="script"):
+def _snapshot(
+    post, user, membership, selected=None, compare_old=None, compare_new=None, *, kind="script", platform_post=None
+):
     if bool(compare_old) != bool(compare_new):
         raise ValidationError("Choose both versions to compare.")
     can_edit = services.can_edit_text(post, membership)
     result = {"can_edit": can_edit, "versions": [], "latest": None, "shown": None}
-    document = TextDocument.objects.filter(post=post, kind=kind).first()
+    document = TextDocument.objects.filter(post=post, kind=kind, platform_post=platform_post).first()
     if document is None:
         if selected or compare_old or compare_new:
             get_object_or_404(
@@ -53,6 +55,7 @@ def _snapshot(post, user, membership, selected=None, compare_old=None, compare_n
                 pk=selected or compare_old or compare_new,
                 document__post=post,
                 document__kind=kind,
+                document__platform_post=platform_post,
                 state="final",
             )
         return result
@@ -213,3 +216,69 @@ def version_name(request, workspace_id, post_id, version_id):
     except ValidationError as exc:
         return JsonResponse({"error": " ".join(exc.messages)}, status=400)
     return JsonResponse({"name": name, "number": version.number})
+
+
+@login_required
+@never_cache
+@require_GET
+def caption_versions(request, workspace_id, post_id, platform_post_id):
+    from apps.composer.models import PlatformPost
+
+    post = get_object_or_404(Post.objects.select_related("workspace"), pk=post_id, workspace_id=workspace_id)
+    membership = content_membership(post.workspace, request.user)
+    output = get_object_or_404(PlatformPost, pk=platform_post_id, post=post)
+    try:
+        return JsonResponse(
+            _snapshot(
+                post,
+                request.user,
+                membership,
+                _uuid(request.GET["version"]) if request.GET.get("version") else None,
+                _uuid(request.GET["compare_old"]) if request.GET.get("compare_old") else None,
+                _uuid(request.GET["compare_new"]) if request.GET.get("compare_new") else None,
+                kind="caption",
+                platform_post=output,
+            )
+        )
+    except ValidationError as exc:
+        return JsonResponse({"error": " ".join(exc.messages)}, status=400)
+
+
+@login_required
+@require_POST
+def version_action(request, workspace_id, post_id, version_id):
+    from apps.approvals.edits import review_return_notice
+
+    post = get_object_or_404(Post.objects.select_related("workspace"), pk=post_id, workspace_id=workspace_id)
+    membership = content_membership(post.workspace, request.user)
+    if not services.can_edit_text(post, membership):
+        raise PermissionDenied("You cannot edit texts for this post.")
+    try:
+        data = json.loads(request.body) if len(request.body) <= 4096 else None
+        if not isinstance(data, dict):
+            raise ValidationError("Send a valid JSON object.")
+        query = TextVersion.all_objects if data.get("action") == "restore" else TextVersion.objects
+        version = get_object_or_404(
+            query.select_related("document__platform_post"), pk=version_id, document__post=post, state="final"
+        )
+        if data.get("action") == "rename":
+            services.name_version(version.pk, request.user, data.get("name", ""))
+            returned = []
+        elif data.get("action") == "restore":
+            services.manage_version_trash(version.pk, request.user)
+            returned = []
+        else:
+            version, returned = services.version_action(
+                version.pk, request.user, data.get("action"), device=data.get("device")
+            )
+        document = version.document
+        result = _snapshot(post, request.user, membership, kind=document.kind, platform_post=document.platform_post)
+        result["notice"] = review_return_notice(returned, "caption")
+        result["acted_version"] = str(version.pk)
+        return JsonResponse(result)
+    except services.ConflictError as exc:
+        return JsonResponse({"error": str(exc)}, status=409)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return JsonResponse({"error": "Send a valid JSON object."}, status=400)
+    except ValidationError as exc:
+        return JsonResponse({"error": " ".join(exc.messages)}, status=400)

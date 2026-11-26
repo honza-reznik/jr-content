@@ -4,14 +4,16 @@
 window.jrcCopyText = async function (text, button) {
     const focused = document.activeElement;
     try {
-        if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
-        else {
+        let copied = false;
+        if (navigator.clipboard && window.isSecureContext) {
+            try { await navigator.clipboard.writeText(text); copied = true; } catch { /* permission denied: use the local fallback */ }
+        }
+        if (!copied) {
             const area = document.createElement("textarea");
             area.value = text;
             area.style.cssText = "position:fixed;left:0;top:0;opacity:0";
             document.body.append(area);
             area.focus(); area.select(); area.setSelectionRange(0, area.value.length);
-            let copied;
             try { copied = document.execCommand("copy"); } finally { area.remove(); focused?.focus(); }
             if (!copied) throw new Error("Copy failed");
         }

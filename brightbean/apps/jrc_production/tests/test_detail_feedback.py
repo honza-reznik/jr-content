@@ -169,7 +169,8 @@ def test_caption_metadata_copy_and_removed_preview(data, user, client):
     assert "Saved versions" in page
     assert "Instagram preview" not in page
     assert "data-caption-count" in page
-    assert "data-version-name" in page
+    assert "data-version-list" in page
+    assert "data-versions-url" in page
     versions = list(variant.jrc_texts.get().versions.filter(state="final"))
     assert all(version.finalized_at.strftime("%Y") in page for version in versions)
 

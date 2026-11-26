@@ -1,7 +1,8 @@
 import { Editor } from '@tiptap/core'
 import { Placeholder } from '@tiptap/extensions'
 import { editorExtensions } from './extensions.mjs'
-import { compareDocs } from './diff.mjs'
+import { renderVersions as versionTiles, compareVersions, syncVersionComments, versionLabel, versionDate as date } from './version-controls.mjs'
+import { mountCaptions } from './captions.mjs'
 
 // Script and Concept tabs (P1-B08). P2-B08: the text is edited right in place and saves automatically
 // (window.jrcAutosave, jrc_production/autosave.js); the server applies the version rule: the first edit
@@ -10,8 +11,6 @@ import { compareDocs } from './diff.mjs'
 // whenever the tab's panel appears (the detail switches tabs without a page load).
 
 const empty = { type: 'doc', content: [{ type: 'paragraph' }] }
-const versionLabel = version => `V${version.number}${version.name ? ` – ${version.name}` : ''}`
-const date = value => new Date(value).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
 
 function mount(panel) {
   const noun = panel.dataset.noun || 'script'
@@ -21,9 +20,9 @@ function mount(panel) {
   const device = autosave.deviceId()
   let state = null, selected = null, comparisonChoice = null, busy = false, destroyed = false
   // The saved version this editor writes on top of (null before the first one) and its revision.
-  let base = null, revision = 0
+  let base = null, revision = 0, initialRead = true
 
-  const editable = () => !!state?.can_edit && !selected && !destroyed
+  const editable = () => !!state?.can_edit && !selected && !busy && !destroyed
   const sections = panel.querySelector('#script-sections')
   // Created before the editor: TipTap may report its first transaction while being constructed.
   const saver = autosave.create({
@@ -36,6 +35,7 @@ function mount(panel) {
       const saved = result.saved || {}
       if (saved.version) { base = saved.version.id; revision = saved.version.revision }
       state = result
+      window.jrcTabs?.invalidate()
       renderMeta()
       if (saved.concurrent) {
         notice(`${saved.concurrent.author} saved V${saved.concurrent.number} while you were editing. Your text is kept as its own version; compare the versions to combine them.`)
@@ -56,13 +56,16 @@ function mount(panel) {
         const command = button.dataset.command
         if (command === 'undo' || command === 'redo') continue
         button.setAttribute('aria-pressed', String(command === 'h2'
-          ? editor.isActive('heading', { level: 2 }) : editor.isActive(command)))
+          ? current.isActive('heading', { level: 2 }) : current.isActive(command)))
       }
-      for (const button of $('toolbar').querySelectorAll('[data-text-color]')) {
-        button.setAttribute('aria-pressed', String(editor.isActive('textColor', { color: button.dataset.textColor })))
+      for (const [type, mark] of [['text', 'textColor'], ['highlight', 'highlightColor']]) {
+        const trigger = $('toolbar').querySelector(`[data-palette="${type}"]`)
+        const color = current.getAttributes(mark).color
+        if (trigger) trigger.style.setProperty('--chosen-color', color || (type === 'text' ? '#292524' : 'transparent'))
+        for (const choice of $('toolbar').querySelectorAll(`[data-color-kind="${type}"]`)) {
+          choice.setAttribute('aria-pressed', String(color === choice.dataset.color || (!color && !choice.dataset.color)))
+        }
       }
-      const clearColor = $('toolbar').querySelector('[data-text-color-clear]')
-      if (clearColor) clearColor.setAttribute('aria-pressed', String(!editor.isActive('textColor')))
       renderSections(current)
     },
   })
@@ -87,8 +90,7 @@ function mount(panel) {
   }
 
   function message(text, error = false) {
-    $('message').textContent = text || ''
-    $('message').hidden = !text
+    window.jrcUI.message($('message'), text, error ? 'error' : 'info')
     $('message').classList.toggle('script-error', error)
   }
   function notice(text) {
@@ -102,6 +104,9 @@ function mount(panel) {
     if (comparison?.old) query.set('compare_old', comparison.old)
     if (comparison?.new) query.set('compare_new', comparison.new)
     const suffix = query.size ? `?${query}` : ''
+    const cached = initialRead && !suffix && window.jrcTabs?.readJSON(panel.dataset.url)
+    initialRead = false
+    if (cached) return cached
     let response
     try {
       response = await fetch(panel.dataset.url + suffix, { credentials: 'same-origin', cache: 'no-store' })
@@ -117,53 +122,6 @@ function mount(panel) {
     return result
   }
 
-  function renderComparison(result) {
-    const section = $('compare')
-    const versions = state?.versions || []
-    section.hidden = versions.length < 2
-    const oldSelect = $('compare-old'), newSelect = $('compare-new')
-    for (const select of [oldSelect, newSelect]) {
-      select.replaceChildren()
-      for (const version of versions) {
-        const option = document.createElement('option')
-        option.value = version.id
-        option.textContent = versionLabel(version)
-        select.append(option)
-      }
-    }
-    if (versions.length < 2) return
-    oldSelect.value = result?.old?.id || versions[1].id
-    newSelect.value = result?.new?.id || versions[0].id
-    $('compare-error').hidden = true
-    if (!result) {
-      $('diff').replaceChildren()
-      $('compare-meta').textContent = 'Choose two saved versions to see what changed.'
-      return
-    }
-    if (!result.old || !result.new) {
-      $('diff').replaceChildren()
-      $('compare-error').textContent = state.comparison_error || 'These versions could not be compared.'
-      $('compare-error').hidden = false
-      return
-    }
-    $('compare-meta').textContent = `Version ${result.old.number}: ${result.old.author}, ${date(result.old.saved_at)} → Version ${result.new.number}: ${result.new.author}, ${date(result.new.saved_at)}`
-    if (state.comparison_error) {
-      $('diff').replaceChildren()
-      $('compare-error').textContent = state.comparison_error
-      $('compare-error').hidden = false
-      return
-    }
-    try {
-      const rendered = compareDocs(result.old.content, result.new.content)
-      $('diff').innerHTML = rendered.html
-      $('diff').setAttribute('aria-label', `Added ${rendered.stats.added}, removed ${rendered.stats.removed}, changed ${rendered.stats.changed} blocks`)
-    } catch (error) {
-      $('diff').replaceChildren()
-      $('compare-error').textContent = error instanceof RangeError ? error.message : 'These versions could not be compared.'
-      $('compare-error').hidden = false
-    }
-  }
-
   function controls() {
     const on = editable()
     if (editor.isEditable !== on) editor.setEditable(on, false)
@@ -171,73 +129,54 @@ function mount(panel) {
     renderSections(editor)
     $('latest').hidden = !selected
     $('reload').disabled = busy
-    $('compare-old').disabled = $('compare-new').disabled = busy
-    for (const control of $('versions').querySelectorAll('button, input')) control.disabled = busy
+    for (const control of $('versions').querySelectorAll('button, input')) control.disabled = busy || control.dataset.unavailable === 'true'
   }
 
   // Version line, saved versions and comparison; never touches the text being typed.
   function renderMeta() {
+    syncVersionComments(panel.closest('[data-tab]') || panel, state.versions)
     const shown = selected ? state.shown : state.versions.find(version => version.id === state.latest)
     panel.dataset.commentVersion = shown?.id || ''
     panel.dataset.commentRevision = String(shown?.revision || 0)
     $('version').textContent = shown
       ? `${versionLabel(shown)} · ${shown.id === state.latest ? 'Latest' : 'Older version, read only'} · ${date(shown.saved_at)} · ${shown.author}`
       : (state.can_edit ? `No ${noun} yet. Start typing below; it saves automatically.` : (panel.dataset.empty || `No ${noun} yet.`))
-    if (!comparisonChoice) renderComparison(state.comparison)
     renderVersions()
     controls()
   }
 
   function renderVersions() {
-    $('versions').replaceChildren()
-    for (const version of state.versions) {
-      const button = document.createElement('button')
-      button.type = 'button'
-      button.textContent = `${versionLabel(version)}${version.id === state.latest ? ' · Latest' : ''}`
-      const meta = document.createElement('span')
-      meta.textContent = `${date(version.saved_at)} · ${version.author}`
-      button.append(meta)
-      button.setAttribute('aria-current', String(selected ? version.id === selected : version.id === state.latest))
-      button.addEventListener('click', () => openVersion(version.id === state.latest ? null : version.id))
-      const item = document.createElement('li')
-      item.append(button)
-      if (state.can_edit) item.append(nameForm(version))
-      $('versions').append(item)
-    }
+    versionTiles($('versions'), { state, selected, open: openVersion, act: actVersion, compare: async version => {
+      if (busy || !(await saver.flush())) return
+      if (version.latestAtMenu) version = state.versions.find(item => item.id === state.latest) || version
+      await compareVersions(version, state, choice => api(null, choice))
+    } })
   }
 
-  function nameForm(version) {
-    const form = document.createElement('form')
-    form.dataset.versionName = ''
-    form.dataset.richName = ''
-    const label = document.createElement('label')
-    label.textContent = 'Version name (optional)'
-    const input = document.createElement('input')
-    input.name = 'name'; input.maxLength = 100; input.value = version.name
-    input.setAttribute('aria-label', `Name of V${version.number}`)
-    label.append(input)
-    const save = document.createElement('button')
-    save.type = 'submit'; save.textContent = 'Save name'
-    form.append(label, save)
-    form.addEventListener('submit', async event => {
-      event.preventDefault()
-      if (busy) return
-      busy = true; controls()
-      try {
-        const data = new FormData()
-        data.set('name', input.value)
-        data.set('csrfmiddlewaretoken', panel.querySelector('[name=csrfmiddlewaretoken]').value)
-        const prefix = panel.querySelector('[data-version-name-base]').dataset.versionNameBase
-        const response = await fetch(`${prefix}versions/${version.id}/name/`, { method: 'POST', body: data, headers: { Accept: 'application/json' } })
-        const result = await response.json().catch(() => ({}))
-        if (!response.ok || response.redirected) throw new Error(result.error || 'Could not save the name. Check your access and retry.')
-        state = await api(selected)
-        renderMeta()
-        message('Name saved.')
-      } catch (error) { message(error.message, true) }
-      finally { busy = false; controls() }
-    })
-    return form
+  async function actVersion(version, action, extra = {}) {
+    if (busy || destroyed) return
+    if (action === 'trash' && !(await window.jrcUI.confirm(`Move ${versionLabel(version)} to Trash? You can restore it from the client's Trash.`))) return
+    if (!(await saver.flush())) { message('Save your changes before changing versions.', true); return }
+    if (busy || destroyed) return
+    if (version.latestAtMenu) version = state.versions.find(item => item.id === state.latest) || version
+    busy = true; controls()
+    try {
+      const prefix = panel.querySelector('[data-version-name-base]').dataset.versionNameBase
+      const result = await autosave.postJSON(`${prefix}versions/${version.id}/action/`, { action, device: window.jrcAutosave.deviceId(), ...extra }, panel)
+      selected = null
+      showText(result)
+      window.jrcTabs?.invalidate()
+      if (action === 'trash') {
+        window.jrcUI.toast({ title: `${versionLabel(version)} moved to Trash`, actions: [{ label: 'Undo', run: async () => {
+          const restored = await autosave.postJSON(`${prefix}versions/${version.id}/action/`, { action: 'restore' }, panel)
+          if (!destroyed && !busy && !selected && !saver.dirty()) showText(restored)
+          document.body.dispatchEvent(new CustomEvent('jrc:trash-changed', { bubbles: true, detail: { type: 'version' } }))
+        } }] })
+        document.body.dispatchEvent(new CustomEvent('jrc:trash-changed', { bubbles: true, detail: { type: 'version' } }))
+      }
+      message(action === 'rename' ? 'Name saved.' : action === 'trash' ? 'Version moved to Trash.' : 'New latest version created.')
+    } catch (error) { message(error.message, true) }
+    finally { busy = false; controls() }
   }
 
   // Show the latest version as the editable text (or the chosen older one, read only).
@@ -265,25 +204,10 @@ function mount(panel) {
     finally { busy = false; controls() }
   }
 
-  async function loadComparison() {
-    if (busy) return
-    busy = true; controls()
-    try {
-      const choice = { old: $('compare-old').value, new: $('compare-new').value }
-      state = await api(selected, choice)
-      comparisonChoice = choice
-      renderComparison(state.comparison)
-      renderVersions()
-    } catch (error) { message(error.message, true) }
-    finally { busy = false; controls() }
-  }
-
   const listeners = []
   const on = (element, type, handler) => { element.addEventListener(type, handler); listeners.push([element, type, handler]) }
   on($('copy'), 'click', () => window.jrcCopyText(editor.getText({ blockSeparator: '\n' }), $('copy')))
   on($('latest'), 'click', () => openVersion(null))
-  on($('compare-old'), 'change', loadComparison)
-  on($('compare-new'), 'change', loadComparison)
   on($('reload'), 'click', async () => {
     if (busy) return
     if (saver.dirty() && !(await saver.flush()) && !(await window.jrcUI.confirm('Reload and lose changes that have not reached the server? Copy your text first if needed.'))) return
@@ -309,9 +233,41 @@ function mount(panel) {
   on($('toolbar'), 'click', event => {
     const button = event.target.closest('[data-command]')
     if (button && editable()) commands[button.dataset.command](editor.chain().focus()).run()
-    const color = event.target.closest('[data-text-color]')
-    if (color && editable()) editor.chain().focus().setMark('textColor', { color: color.dataset.textColor }).run()
-    if (event.target.closest('[data-text-color-clear]') && editable()) editor.chain().focus().unsetMark('textColor').run()
+    const trigger = event.target.closest('[data-palette]')
+    if (trigger && editable()) {
+      const palette = $('toolbar').querySelector(`[data-palette-content="${trigger.dataset.palette}"]`)
+      const opening = palette.hidden
+      for (const other of $('toolbar').querySelectorAll('[data-palette-content]')) other.hidden = true
+      for (const other of $('toolbar').querySelectorAll('[data-palette]')) other.setAttribute('aria-expanded', 'false')
+      palette.hidden = !opening; trigger.setAttribute('aria-expanded', String(opening))
+      if (opening) {
+        const rect = trigger.getBoundingClientRect()
+        palette.style.position = 'fixed'
+        palette.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - palette.offsetWidth - 8))}px`
+        palette.style.top = `${Math.max(8, Math.min(rect.bottom + 4, innerHeight - palette.offsetHeight - 8))}px`
+      }
+    }
+    const choice = event.target.closest('[data-color-kind]')
+    if (choice && editable()) {
+      const mark = choice.dataset.colorKind === 'text' ? 'textColor' : 'highlightColor'
+      const chain = editor.chain().focus()
+      if (choice.dataset.color) chain.setMark(mark, { color: choice.dataset.color }).run()
+      else chain.unsetMark(mark).run()
+      choice.closest('[data-palette-content]').hidden = true
+      $('toolbar').querySelector(`[data-palette="${choice.dataset.colorKind}"]`).setAttribute('aria-expanded', 'false')
+    }
+  })
+  on($('toolbar'), 'keydown', event => {
+    if (event.key === 'Escape') {
+      for (const palette of $('toolbar').querySelectorAll('[data-palette-content]')) palette.hidden = true
+      for (const trigger of $('toolbar').querySelectorAll('[data-palette]')) trigger.setAttribute('aria-expanded', 'false')
+      editor.commands.focus()
+    }
+  })
+  on(document, 'pointerdown', event => {
+    if (event.target.closest('.script-palette-wrap')) return
+    for (const palette of $('toolbar').querySelectorAll('[data-palette-content]')) palette.hidden = true
+    for (const trigger of $('toolbar').querySelectorAll('[data-palette]')) trigger.setAttribute('aria-expanded', 'false')
   })
   if (sections) on(sections, 'click', event => {
     const button = event.target.closest('[data-script-section]')
@@ -372,6 +328,7 @@ function mount(panel) {
 
 let mounted = null
 function mountPresent() {
+  mountCaptions()
   const panel = document.getElementById('script-panel')
   if (!panel || panel.dataset.mounted || !window.jrcAutosave) return
   panel.dataset.mounted = '1'
