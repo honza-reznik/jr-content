@@ -205,12 +205,27 @@ def test_board_has_selection_bar_and_no_checkboxes(workspace, user, channel, cli
     assert "Select visible" not in html and "Clear selection" not in html
 
 
-def test_viewer_has_no_selection_bar(workspace, user, channel, client):
+def test_viewer_cards_are_not_selectable(workspace, user, channel, client):
     create_content(workspace, "Look only", user, social_account_ids=[channel.pk])
     viewer = person(workspace, "viewer", "viewer@example.invalid")
     client.force_login(viewer)
     html = client.get(BOARD).content.decode()
-    assert '<div class="board-bulk"' not in html and 'data-selectable="1"' not in html and 'data-moves=""' in html
+    assert 'data-selectable="1"' not in html and 'data-moves=""' in html
+
+
+def test_empty_board_has_the_action_bar_for_cards_added_in_place(workspace, user, channel, client):
+    # Review P2-B23: on an empty (or filtered empty) board the first card comes from the New content window
+    # without a reload; the bar and all its actions must already be there, the card says which apply.
+    client.force_login(user)
+    for query in ({}, {"channel": "none", "q": "nothing matches this"}):
+        html = client.get(BOARD, query).content.decode()
+        assert "data-post=" not in html.split('<div class="board-grid">', 1)[1]
+        bar = html.split('<div class="board-bulk"', 1)[1].split("</div>", 1)[0]
+        for action in ("data-bulk-move", "data-bulk-approve", "data-bulk-trash", 'id="clear-selection"'):
+            assert action in bar
+    card = client.post(CREATE, {"workspace": workspace.pk, "title": "First one"}, **XHR).json()["card"]
+    assert 'data-selectable="1"' in card and 'data-moves="script shooting editing"' in card
+    assert 'data-can-trash="1"' in card
 
 
 # ---- AK1: the New content window ---------------------------------------------------------------------------

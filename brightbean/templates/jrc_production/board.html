@@ -139,8 +139,9 @@
   {% endfor %}
   </div>
   {% if not workspace %}<p class="board-note">You do not have access to any clients yet. Ask your administrator to add you.</p>{% endif %}
-  {% if can_bulk_move or can_bulk_approve or can_bulk_trash %}
-  <div class="board-bulk" role="toolbar" aria-label="Selected content" hidden><span id="selection-count" aria-live="polite">0 selected</span>{% if can_bulk_move %}<button type="button" data-bulk-move class="board-secondary">Move</button>{% endif %}{% if can_bulk_approve %}<button type="button" data-bulk-approve class="board-secondary">Approve</button>{% endif %}{% if can_bulk_trash %}<button type="button" data-bulk-trash class="board-secondary">Trash</button>{% endif %}<button type="button" id="clear-selection" class="board-link">Cancel</button></div>
+  {% if workspace %}{% comment %}P2-B23: the action bar does not depend on the cards the page started with (cards are
+  added in place); board.js shows it and each action for what the current selection allows.{% endcomment %}
+  <div class="board-bulk" role="toolbar" aria-label="Selected content" hidden><span id="selection-count" aria-live="polite">0 selected</span><button type="button" data-bulk-move class="board-secondary" hidden>Move</button><button type="button" data-bulk-approve class="board-secondary" hidden>Approve</button><button type="button" data-bulk-trash class="board-secondary" hidden>Trash</button><button type="button" id="clear-selection" class="board-link">Cancel</button></div>
   {% endif %}
   <div id="card-action-menu" role="menu" aria-label="Card actions" hidden></div>
   <dialog id="board-action-dialog" aria-labelledby="board-action-title"><form id="board-action-form">

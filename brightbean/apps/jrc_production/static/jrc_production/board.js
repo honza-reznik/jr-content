@@ -123,10 +123,12 @@
     if (bar) {
       bar.hidden = !chosen.length;
       bar.querySelector('#selection-count').textContent = `${chosen.length} selected`;
-      const disable = (selector, off) => { const button = bar.querySelector(selector); if (button) button.disabled = off; };
-      disable('[data-bulk-move]', !chosen.some(card => movesOf(card).length));
-      disable('[data-bulk-approve]', !chosen.some(card => card.dataset.canApprove === '1'));
-      disable('[data-bulk-trash]', !chosen.some(card => card.dataset.canTrash === '1'));
+      // Each action shows when at least one selected card allows it (Approve has its own button, so
+      // Move is for other stages or for asking for approval). Cards added in place count the same.
+      const offer = (selector, allowed) => { bar.querySelector(selector).hidden = !chosen.some(allowed); };
+      offer('[data-bulk-move]', card => movesOf(card).some(stage => stage !== 'approved' || card.dataset.canApprove !== '1'));
+      offer('[data-bulk-approve]', card => card.dataset.canApprove === '1');
+      offer('[data-bulk-trash]', card => card.dataset.canTrash === '1');
     }
     root.classList.toggle('is-selecting', chosen.length > 0);
     if (!chosen.length) { anchor = null; touchSelecting = false; }

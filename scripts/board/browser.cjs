@@ -70,6 +70,21 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   const line = (from, to, steps = 10) => Array.from({ length: steps + 1 }, (_, i) => ({ x: from.x + (to.x - from.x) * i / steps, y: from.y + (to.y - from.y) * i / steps }));
   const center = box => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
   const toastText = page => page.locator('#jrc-notices .jrc-toast').last().innerText();
+  const emptyUrl = `${origin}/jrc/board/?client=${fixture.empty_workspace}`;
+  // Review P2-B23: empty board → New content → the card arrives in place → selection → actions → Cancel.
+  async function firstCardOnEmptyBoard(page, title, phone) {
+    await page.goto(emptyUrl, { waitUntil: 'networkidle' });
+    assert.equal(await page.locator('.board-card').count(), 0, 'the board starts empty');
+    assert(await page.locator('.board-bulk').isHidden());
+    const opener = page.locator('.board-bar [data-open-new-content]');
+    if (phone) await opener.tap(); else await opener.click();
+    const dialog = page.locator('#jrc-new-content');
+    await dialog.getByLabel('Title').fill(title);
+    await dialog.getByRole('button', { name: 'Create content' }).click();
+    await card(page, title).waitFor();
+    assert.equal(page.url(), emptyUrl, 'no reload');
+    return card(page, title);
+  }
 
   try {
     // ---- Desktop 1440×900 ----
@@ -211,11 +226,34 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     await column(page, 'shooting').getByRole('link', { name: 'New content in Shooting' }).click();
     await page.waitForURL(/new\/\?stage=shooting/);
     assert.equal(await page.locator('#new-content-stage').inputValue(), 'shooting');
+
+    // Empty board: the first card from the window can be selected and acted on at once.
+    const first = await firstCardOnEmptyBoard(page, 'First on an empty board', false);
+    await first.click({ modifiers: ['Control'] });
+    assert(await page.locator('.board-bulk').isVisible(), 'the action bar appears for a card added in place');
+    assert.equal((await page.locator('#selection-count').innerText()).trim(), '1 selected');
+    assert(await page.locator('.board-bulk [data-bulk-move]').isVisible() && await page.locator('.board-bulk [data-bulk-trash]').isVisible());
+    assert(await page.locator('.board-bulk [data-bulk-approve]').isHidden(), 'Approve only for cards that can be approved');
+    await page.screenshot({ path: `${out}/desktop-empty-board-first-card.png` });
+    await page.locator('.board-bulk [data-bulk-move]').click();
+    await page.locator('#board-action-dialog').waitFor();
+    await page.locator('#cancel-board-action').click();
+    await page.locator('.board-bulk').getByRole('button', { name: 'Cancel' }).click();
+    assert.equal(await page.locator('.board-card.is-selected').count(), 0);
+    assert(await page.locator('.board-bulk').isHidden());
+    await first.click({ modifiers: ['Control'] });
+    await page.locator('.board-bulk [data-bulk-trash]').click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Move to Trash' }).click();
+    await page.locator('#jrc-notices .jrc-toast', { hasText: '1 item moved to Trash' }).waitFor();
+    assert.equal(await page.locator('.board-card').count(), 0);
+    assert(await page.locator('.board-bulk').isHidden());
     await desktopContext.close();
 
     // Viewer: drag explained, no bar, no "+".
     const { context: viewerContext, page: viewer } = await session('viewer', { width: 1440, height: 900 });
-    assert.equal(await viewer.locator('.board-bulk, .board-column-add, [data-open-new-content]').count(), 0);
+    assert.equal(await viewer.locator('.board-column-add, [data-open-new-content], .board-card[data-selectable="1"]').count(), 0);
+    await card(viewer, 'Morning routine').click({ modifiers: ['Control'] });
+    assert(await viewer.locator('.board-bulk').isHidden(), 'nothing to select for a viewer');
     await mouseDrag(viewer, card(viewer, 'Morning routine'), column(viewer, 'script').locator('h2'));
     await viewer.locator('#jrc-notices .jrc-toast[data-jrc-notice=error]').waitFor();
     assert.match(await toastText(viewer), /Your role \(viewer\) can view content but not change it/);
@@ -263,6 +301,19 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.equal(await card(mobile, 'Studio playlist').getAttribute('data-stage'), 'idea');
     assert.match(await toastText(mobile), /Content moved to Idea/);
     await mobile.screenshot({ path: `${out}/mobile-after-drag.png` });
+    // Empty board on a phone: create, hold to select, the bar offers the actions, Cancel clears.
+    const firstOnPhone = await firstCardOnEmptyBoard(mobile, 'First on a phone', true);
+    await firstOnPhone.scrollIntoViewIfNeeded();
+    await touch(mobile, cdp, [center(await firstOnPhone.boundingBox())], { hold: 700 });
+    await pause(150);
+    assert.equal(await mobile.locator('.board-card.is-selected').count(), 1);
+    assert(await mobile.locator('.board-bulk').isVisible());
+    assert(await mobile.locator('.board-bulk [data-bulk-move]').isVisible() && await mobile.locator('.board-bulk [data-bulk-trash]').isVisible());
+    await mobile.screenshot({ path: `${out}/mobile-empty-board-first-card.png` });
+    await mobile.locator('.board-bulk').getByRole('button', { name: 'Cancel' }).tap();
+    assert.equal(await mobile.locator('.board-card.is-selected').count(), 0);
+    assert(await mobile.locator('.board-bulk').isHidden());
+    await mobile.goto(boardUrl, { waitUntil: 'networkidle' });
     // The New window on a phone.
     await mobile.locator('.board-bar [data-open-new-content]').tap();
     await mobile.locator('#jrc-new-content').waitFor();

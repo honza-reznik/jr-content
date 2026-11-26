@@ -46,6 +46,12 @@ for role in ("owner", "editor", "contributor", "viewer", "client"):
     person.save(update_fields=["last_workspace_id"])
     people[role] = person
 owner = people["owner"]
+# An empty board of a second client (review P2-B23): the first card arrives from the window without a reload.
+empty = Workspace.objects.create(
+    organization=organization, name="Empty board client", timezone="Europe/Prague", approval_workflow_mode="optional"
+)
+WorkspaceMembership.objects.create(workspace=empty, user=owner, workspace_role="owner")
+create_manual_channel(empty, "instagram", "Empty Instagram")
 instagram = create_manual_channel(workspace, "instagram", "Test Instagram")
 youtube = create_manual_channel(workspace, "youtube", "Test YouTube")
 forendors = create_manual_channel(workspace, "custom", "Forendors")
@@ -95,6 +101,6 @@ for role, person in people.items():
     client.force_login(person)
     sessions[role] = client.cookies[settings.SESSION_COOKIE_NAME].value
 print("BOARD_FIXTURE=" + json.dumps({
-    "workspace": str(workspace.pk), "cookie": settings.SESSION_COOKIE_NAME, "sessions": sessions,
+    "workspace": str(workspace.pk), "empty_workspace": str(empty.pk), "cookie": settings.SESSION_COOKIE_NAME, "sessions": sessions,
     "channels": {"instagram": str(instagram.pk), "youtube": str(youtube.pk), "forendors": str(forendors.pk)},
 }))
