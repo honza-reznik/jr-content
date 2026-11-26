@@ -492,13 +492,18 @@ def test_board_only_offers_available_bulk_actions(content, workspace, user, clie
     assert response.status_code == 200
     html = response.content.decode()
     card = response.context["columns"][0]["cards"][0]
-    for name, allowed in [
-        ("move", response.context["can_bulk_move"]),
-        ("approve", card["can_approve"]),
-        ("trash", card["can_trash"]),
-    ]:
-        assert (f"data-bulk-{name}" in html) is allowed
-    assert ('class="board-select"' in html) is bool(card["moves"] or card["can_approve"] or card["can_trash"])
+    # P2-B23 review: the bar is always ready (cards may be added in place); each card carries what the bar may
+    # offer for it and board.js shows an action when a selected card allows it.
+    bar = html.split('<div class="board-bulk"', 1)[1].split("</div>", 1)[0]
+    for name in ("move", "approve", "trash"):
+        assert f"data-bulk-{name} " in bar and 'class="board-secondary" hidden>' in bar
+    article = html.split(f'data-post="{content.pk}"', 1)[1].split(">", 1)[0]
+    assert f'data-moves="{card["move_values"]}"' in article
+    assert f'data-can-approve="{"1" if card["can_approve"] else "0"}"' in article
+    assert f'data-can-trash="{"1" if card["can_trash"] else "0"}"' in article
+    # No checkbox; the card is selectable (Shift / Cmd / Ctrl, a held finger) when an action applies.
+    assert 'class="board-select"' not in html
+    assert ('data-selectable="1"' in html) is bool(card["moves"] or card["can_approve"] or card["can_trash"])
 
 
 def test_client_selects_only_content_they_can_act_on(content, workspace, user, client):
@@ -514,9 +519,9 @@ def test_client_selects_only_content_they_can_act_on(content, workspace, user, c
     response = client.get(reverse("jrc_production:board"), {"client": workspace.pk})
     html = response.content.decode()
     inactive_card = html.split(f'data-post="{content.pk}"', 1)[1].split("</article>", 1)[0]
-    assert 'class="board-select"' not in inactive_card
+    assert 'data-selectable="0"' in inactive_card
     active_card = html.split(f'data-post="{other.pk}"', 1)[1].split("</article>", 1)[0]
-    assert 'class="board-select"' in active_card
-    assert "data-bulk-approve" in html
-    assert "data-bulk-move" not in html
-    assert "data-bulk-trash" not in html
+    assert 'data-selectable="1"' in active_card
+    # Only Approve applies: the bar shows Move for other stages or approval requests, Trash for deletable cards.
+    assert 'data-moves="approved"' in active_card and 'data-can-approve="1"' in active_card
+    assert 'data-can-trash="0"' in active_card

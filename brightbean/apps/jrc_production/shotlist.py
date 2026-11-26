@@ -156,6 +156,35 @@ def add_item(post, user, text, note="", *, membership=None, output_format=""):
 
 
 @transaction.atomic
+def add_initial_items(post, user, lines):
+    """The shotlist typed in the New content window (P2-B23): one item per line, one saved version.
+
+    Same checks as ``add_item`` (editing right, item text, the item limit); the whole list is one
+    change, so it is one version of the list rather than one per line.
+    """
+    post = _lock(post, user)
+    texts = [_clean_text(line) for line in lines]
+    output_format = clean_format(post, "")
+    ensure_thumbnail_item(post)
+    existing = ShotlistItem.objects.filter(post_id=post.pk)
+    if existing.count() + len(texts) > MAX_ITEMS:
+        raise ValidationError(f"A shotlist can have at most {MAX_ITEMS} items.")
+    last = existing.aggregate(last=Max("position"))["last"]
+    position = 0 if last is None else last + 1
+    for offset, text in enumerate(texts):
+        item = ShotlistItem.objects.create(
+            post=post,
+            text=text,
+            output_format=output_format,
+            position=position + offset,
+            created_by=user,
+            updated_by=user,
+        )
+        _log(post, item, ShotlistChange.Action.ADDED, user)
+    return snapshot(post, output_format)
+
+
+@transaction.atomic
 def update_item(post, item_id, user, *, text=None, note=None, is_done=None, membership=None):
     post = _lock(post, user, membership)
     item = _item(post, item_id)

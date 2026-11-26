@@ -3,97 +3,94 @@
 {% block title %}Content board · JR Content{% endblock %}
 {% block extra_head %}
 <style>
-  /* The board fills the rest of the window, so its own scrollbars stay in view. */
-  .content-board-page { color:#292524; font-size:14px; min-width:0; display:flex; flex-direction:column; flex:1 0 auto; }
-  .board-heading { display:flex; align-items:center; gap:10px; margin-bottom:12px; }
-  .board-heading h1 { font-size:24px; font-weight:700; letter-spacing:-.6px; margin:0; }
-  .board-muted { color:#78716c; }
-  .board-workspace { display:inline-flex; align-items:center; gap:6px; min-width:0; max-width:40ch; font-size:14px; font-weight:600; color:#44403c; }
+  /* P2-B23 (JRC-65): one row of controls, the columns fill the rest of the window and scroll inside. */
+  .content-board-page { color:#292524; font-size:14px; min-width:0; display:flex; flex-direction:column; flex:1 1 auto; min-height:0; }
+  .board-bar { display:flex; align-items:center; gap:8px; margin-bottom:8px; min-width:0; }
+  .board-bar h1 { font-size:20px; font-weight:700; letter-spacing:-.5px; margin:0; white-space:nowrap; }
+  .board-workspace { display:inline-flex; align-items:center; gap:6px; min-width:0; max-width:24ch; font-size:13px; font-weight:600; color:#44403c; }
   .board-workspace i { flex:none; width:10px; height:10px; border-radius:50%; }
   .board-workspace span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .board-count { white-space:nowrap; background:#f5f5f4; border-radius:20px; padding:5px 10px; font-size:12px; color:#57534e; }
+  .board-count { white-space:nowrap; background:#f5f5f4; border-radius:20px; padding:3px 9px; font-size:12px; color:#57534e; }
+  .board-controls { display:flex; align-items:center; gap:8px; margin-left:auto; min-width:0; }
   .board-sr { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
-  .content-board-page label { display:block; font-size:12px; font-weight:600; margin-bottom:6px; }
-  .content-board-page input, .content-board-page select { background:white; border:1px solid #d6d3d1; border-radius:7px; padding:8px 10px; min-height:40px; max-width:100%; font-size:13px; color:#292524; }
-  .content-board-page button, .board-reset { min-height:40px; display:inline-flex; align-items:center; justify-content:center; padding:8px 14px; border-radius:7px; font-weight:600; font-size:13px; cursor:pointer; }
-  .board-primary { background:var(--primary); color:var(--accent-text); border:1px solid var(--primary); }
-  .board-secondary { background:white; border:1px solid #d6d3d1; }
-  .board-reset { color:#57534e; text-decoration:underline; }
-  /* Quick idea: one line, Enter saves, the field stays for the next idea. */
-  .board-create { margin-left:auto; display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; }
-  .board-create a { text-decoration:none; min-height:40px; display:inline-flex; align-items:center; justify-content:center; padding:8px 14px; border-radius:7px; font-weight:600; font-size:13px; }
-  .board-create a:focus-visible, .board-create button:focus-visible { outline:2px solid var(--primary-text); outline-offset:2px; }
-  .quick-idea { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px; background:#f3f7f5; border:1px solid #d5e3dd; border-radius:10px; margin-bottom:10px; }
-  .quick-idea select { flex:0 1 200px; }
-  .quick-idea input[name=title] { flex:1 1 260px; font-size:14px; }
-  .quick-idea-status { flex-basis:100%; margin:0; font-size:12px; color:var(--primary-text); }
-  .quick-idea-status:empty { display:none; }
-  .quick-idea-status[data-state="error"] { color:#991b1b; }
-  .quick-idea-status .quick-idea-open { font-weight:600; text-decoration:underline; color:var(--primary-text); }
-  .board-tools { display:flex; flex-wrap:wrap; align-items:flex-start; gap:10px; margin-bottom:10px; }
-  .board-toolbar { display:flex; align-items:end; flex-wrap:wrap; gap:10px; padding:10px 12px; background:#fafaf9; border:1px solid #e7e5e4; border-radius:10px; }
-  .board-help { color:#78716c; font-size:12px; margin:0 0 10px; line-height:1.5; }
-  .board-waiting { border:1px solid #f0d9a8; background:#fffaf0; border-radius:10px; padding:12px 14px; margin-bottom:12px; }
-  .board-waiting h2 { font-size:15px; font-weight:700; margin:0 0 8px; }
-  .board-waiting ul { list-style:none; margin:0; padding:0; display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:8px; }
-  .board-waiting li { background:white; border:1px solid #e7e5e4; border-radius:8px; padding:10px 12px; overflow-wrap:anywhere; }
-  .board-waiting a { display:inline-flex; align-items:center; min-height:40px; font-weight:600; color:var(--primary-text); text-decoration:underline; }
-  .board-waiting .board-client { display:inline; }
-  /* Columns scroll on their own; the header with the count stays visible. */
-  .board-grid { display:flex; gap:8px; align-items:stretch; overflow-x:auto; flex:1 1 0; min-height:380px; padding-bottom:6px; }
-  .board-column { flex:1 0 220px; max-width:330px; display:flex; flex-direction:column; min-height:0; overflow-y:auto; background:#f5f5f4; border-radius:9px; padding:0 7px 7px; border-top:3px solid #d6d3d1; }
-  .board-column.is-empty { flex:0 0 108px; background:#fafaf9; }
+  .content-board-page input, .content-board-page select { background:white; border:1px solid #d6d3d1; border-radius:7px; padding:6px 10px; min-height:36px; max-width:100%; font-size:13px; color:#292524; }
+  .content-board-page input:focus { outline:2px solid var(--primary-text); outline-offset:0; border-color:var(--primary-text); }
+  .content-board-page button, .board-link { min-height:36px; display:inline-flex; align-items:center; justify-content:center; gap:4px; padding:6px 12px; border-radius:7px; font-weight:600; font-size:13px; cursor:pointer; white-space:nowrap; text-decoration:none; }
+  .board-primary { background:var(--primary); color:var(--accent-text); border:0; }
+  .board-primary:hover { background:var(--primary-hover); color:var(--accent-hover-text); }
+  .board-secondary { background:white; border:1px solid #d6d3d1; color:#292524; }
+  .board-secondary:hover, .board-link:hover { border-color:#a8a29e; }
+  .board-link { color:#44403c; border:1px solid transparent; }
+  .board-filter .jrc-select, .board-filter select { width:170px; }
+  .board-search { display:flex; align-items:center; gap:6px; }
+  .board-search input { width:220px; }
+  .board-help-toggle { width:36px; padding:0 !important; border:1px solid #d6d3d1 !important; background:white; border-radius:50% !important; color:#57534e; }
+  .board-help-toggle[aria-expanded=true] { border-color:var(--primary-text) !important; color:var(--primary-text); }
+  .board-help { color:#57534e; font-size:12px; margin:0 0 8px; line-height:1.5; background:#fafaf9; border:1px solid #e7e5e4; border-radius:8px; padding:8px 12px; }
+  .board-note { color:#57534e; font-size:12px; margin:0 0 8px; line-height:1.5; }
+  .board-note a { color:var(--primary-text); text-decoration:underline; font-weight:600; }
+  .content-board-page button:focus-visible, .board-link:focus-visible, #card-action-menu :focus-visible, .board-column-add:focus-visible { outline:2px solid var(--primary-text); outline-offset:2px; }
+  .board-waiting { display:flex; align-items:center; gap:8px; border:1px solid #f0d9a8; background:#fffaf0; border-radius:8px; padding:4px 10px; margin-bottom:8px; min-width:0; }
+  .board-waiting h2 { flex:none; font-size:12px; font-weight:700; margin:0; }
+  .board-waiting ul { display:flex; gap:12px; list-style:none; margin:0; padding:0; overflow-x:auto; min-width:0; }
+  .board-waiting li { flex:none; white-space:nowrap; font-size:12px; }
+  .board-waiting a { display:inline-flex; align-items:center; min-height:28px; font-weight:600; color:var(--primary-text); text-decoration:underline; }
+  /* Columns scroll on their own; the header with the count and "+" stays visible. */
+  .board-grid { display:flex; gap:8px; align-items:stretch; overflow-x:auto; flex:1 1 0; min-height:240px; padding-bottom:4px; }
+  .board-column { flex:1 0 200px; max-width:300px; display:flex; flex-direction:column; min-height:0; overflow-y:auto; background:#f5f5f4; border-radius:9px; padding:0 6px 6px; border-top:3px solid #d6d3d1; }
+  .board-column.is-empty { flex:0 0 104px; background:#fafaf9; }
   .board-column[data-stage="review"] { border-top-color:#d6a04e; }
   .board-column[data-stage="approved"] { border-top-color:#76a796; }
   .board-column[data-stage="ready"] { border-top-color:#809dbc; }
   .board-column[data-stage="published"] { border-top-color:var(--primary-text); }
-  .board-column h2 { position:sticky; top:0; z-index:2; display:flex; gap:5px; align-items:center; justify-content:space-between; margin:0 -7px 4px; padding:9px 9px 7px; font-size:12px; font-weight:700; line-height:1.3; background:inherit; }
+  .board-column h2 { position:sticky; top:0; z-index:2; display:flex; gap:4px; align-items:center; margin:0 -6px 4px; padding:7px 6px 5px 8px; font-size:12px; font-weight:700; line-height:1.3; background:inherit; }
+  .board-column h2 .stage-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .board-column.is-empty h2 { color:#a8a29e; }
   .stage-count { color:#78716c; font-weight:600; background:white; border-radius:10px; padding:1px 7px; font-size:11px; }
-  .board-empty { font-size:11px; color:#a8a29e; text-align:center; margin:12px 0; }
-  .board-card { position:relative; background:white; border:1px solid #e7e5e4; border-radius:7px; padding:7px 9px; margin-bottom:6px; box-shadow:0 1px 2px #00000005; }
+  .board-column-add { display:inline-grid; place-items:center; width:22px; height:22px; border-radius:6px; color:#57534e; font-size:16px; font-weight:600; line-height:1; text-decoration:none; }
+  .board-column-add:hover { background:white; color:var(--primary-text); }
+  .board-empty { font-size:11px; color:#a8a29e; text-align:center; margin:10px 0; }
+  .board-card { position:relative; background:white; border:1px solid #e7e5e4; border-radius:7px; padding:5px 8px 6px; margin-bottom:5px; box-shadow:0 1px 2px #00000005; cursor:pointer; -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
   .board-card:hover { border-color:#a8a29e; box-shadow:0 1px 4px #0000000f; }
   .board-card:has(.board-card-link:focus-visible) { outline:2px solid var(--primary-text); outline-offset:1px; }
-  .board-card h3 { margin:0; font-size:13px; line-height:1.35; font-weight:600; overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; line-clamp:3; overflow:hidden; }
-  .board-card-link { color:inherit; text-decoration:none; }
+  .board-card h3 { margin:0; font-size:12.5px; line-height:1.3; font-weight:600; overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; line-clamp:2; overflow:hidden; }
+  .board-card-link { color:inherit; text-decoration:none; -webkit-user-drag:none; }
   .board-card-link:focus-visible { outline:none; }
   /* The title link covers the whole card, so the card opens on click, tap or Enter. */
   .board-card-link::after { content:""; position:absolute; inset:0; border-radius:7px; }
   .board-grid:not(.show-clients) .board-card .board-client { display:none; }
   .board-client { display:block; font-size:10px; color:#78716c; margin-bottom:1px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .board-meta { display:flex; flex-wrap:wrap; align-items:center; gap:3px 6px; margin-top:5px; font-size:10.5px; color:#78716c; line-height:1.4; }
-  .board-channels { display:inline-flex; flex-wrap:wrap; gap:3px; min-width:0; }
-  .board-channel { max-width:150px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-radius:4px; background:#f0efed; padding:0 5px; font-size:10px; color:#57534e; }
-  /* Colour comes from the channel chip (P2-B12); a fixed dark colour was unreadable on dark channel colours. */
-  .board-formats { font-weight:600; }
-  .board-channel-none { background:none; color:#a8a29e; padding:0 2px 0 0; font-style:italic; overflow:visible; max-width:none; }
+  .board-meta { display:flex; flex-wrap:wrap; align-items:center; gap:3px 6px; margin-top:4px; font-size:10.5px; color:#78716c; line-height:1.35; }
+  /* JRC-75: the channel logo with its formats as small tags side by side; they wrap only when they do not fit. */
+  .board-channel { display:inline-flex; flex-wrap:wrap; align-items:center; gap:2px; min-width:0; max-width:100%; }
+  .board-format { white-space:nowrap; border-radius:4px; padding:0 4px; font-size:10px; font-weight:600; line-height:15px; }
+  .board-channel-none { color:#a8a29e; font-style:italic; font-size:10px; }
   .board-comments { display:inline-flex; align-items:center; gap:3px; min-width:0; max-width:100%; }
   .board-comments > span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .board-status { color:#a16207; }
-  .board-move { margin-left:auto; position:relative; z-index:1; }
-  .board-move summary { list-style:none; cursor:pointer; font-size:11px; color:var(--primary-text); background:white; border:1px solid #e7e5e4; border-radius:5px; padding:0 7px; line-height:18px; }
-  .board-move summary::-webkit-details-marker { display:none; }
-  .board-move summary:hover { border-color:var(--primary-text); }
-  .board-move[open] { flex-basis:100%; }
-  .board-move[open] summary { width:max-content; margin-left:auto; }
-  .board-move form { padding-top:8px; color:#292524; }
-  .board-move select, .board-move input, .board-move button { width:100%; margin-bottom:6px; }
   .mobile-stage { display:none; }
+  @media(max-width:1180px) {
+    .board-bar { flex-wrap:wrap; }
+    .board-controls { flex-wrap:wrap; margin-left:0; flex:1 1 100%; }
+  }
   @media(max-width:767px) {
-    .board-heading h1 { font-size:21px; }
-    /* P2-B03: on a phone the New idea window replaces the one-line field (title, description, channels). */
-    .board-heading { flex-wrap:wrap; }
-    .board-create { margin-left:0; flex:1 1 100%; } .board-create > * { flex:1 1 0; }
-    .quick-idea { display:none; }
-    .board-toolbar { gap:8px; padding:10px; flex:1 1 100%; } .board-filter { flex:1; min-width:125px; } .board-filter select { width:100%; }
-    .board-grid { display:block; flex:none; min-height:0; overflow:visible; }
+    .board-bar h1 { font-size:19px; }
+    /* Phone: "+ New"; then channel, Trash and "?" in one row; then the search with Find more. */
+    .board-controls .board-primary { flex:1 1 100%; min-height:44px; order:-1; }
+    .board-filter { flex:1 1 150px; order:1; } .board-filter .jrc-select, .board-filter select { width:100%; }
+    .board-controls .board-link { order:2; flex:none; }
+    .board-help-toggle { order:3; flex:none; width:44px; }
+    .board-search { flex:1 1 100%; order:4; } .board-search input { flex:1; width:auto; min-width:0; font-size:16px; }
+    .content-board-page button, .board-link { min-height:44px; }
+    .board-waiting { flex-wrap:wrap; }
+    .board-grid { display:block; flex:none; min-height:0; overflow:visible; padding-bottom:84px; }
     .board-column { overflow:visible; max-width:none; margin-bottom:10px; padding:0 10px 8px; }
     .board-column.is-empty { padding-bottom:0; } .board-column.is-empty .board-empty { display:none; }
-    .board-column h2 { font-size:14px; margin:0 -10px 6px; padding:10px; border-radius:9px 9px 0 0; }
-    .board-card { padding:10px 12px; } .board-card h3 { font-size:15px; }
-    .board-client, .board-meta { font-size:12px; } .board-channel { font-size:11px; max-width:200px; }
-    .board-move summary { font-size:13px; line-height:28px; padding:0 12px; }
-    .mobile-stage { display:block; margin-bottom:10px; } .mobile-stage select { width:100%; }
+    .board-column h2 { font-size:14px; margin:0 -10px 6px; padding:8px 10px; border-radius:9px 9px 0 0; }
+    .board-column-add { width:36px; height:36px; font-size:20px; }
+    .board-card { padding:9px 12px; } .board-card h3 { font-size:15px; }
+    .board-client, .board-meta { font-size:12px; } .board-format { font-size:11px; line-height:18px; padding:0 6px; }
+    .mobile-stage { display:block; margin-bottom:10px; } .mobile-stage select, .mobile-stage .jrc-select { width:100%; }
     .board-grid[data-mobile-stage] .board-column { display:none; }
     .board-grid[data-mobile-stage="idea"] [data-stage="idea"], .board-grid[data-mobile-stage="script"] [data-stage="script"],
     .board-grid[data-mobile-stage="shooting"] [data-stage="shooting"], .board-grid[data-mobile-stage="editing"] [data-stage="editing"],
@@ -104,61 +101,50 @@
 <link rel="stylesheet" href="{% static 'jrc_production/board.css' %}">
 {% endblock %}
 {% block content %}
-<div class="content-board-page" data-board-actions="{% url 'jrc_production:board_actions' %}">
+<div class="content-board-page" data-board-actions="{% url 'jrc_production:board_actions' %}" data-board-channel="{{ selected_channel }}" data-board-query="{{ search_query }}">
   {% csrf_token %}
-  <header class="board-heading"><h1>Content board</h1>{% if workspace %}<span class="board-workspace" title="{{ workspace.name }} — switch the client in the menu"><i aria-hidden="true" style="background:{{ workspace.accent_color }}"></i><span>{{ workspace.name }}</span></span>{% endif %}<span class="board-count" data-board-total="{{ total }}">{{ total }} item{{ total|pluralize }}</span>
-    {% if can_create %}<div class="board-create">
-      <button type="button" class="board-secondary" data-open-new-idea>+ New idea</button>
-      <a class="board-primary" href="{% url 'jrc_production:new_content' %}" data-new-content-link>+ New content</a>
-    </div>{% endif %}
-  </header>
-  {% if can_create %}
-  <form id="quick-idea" class="quick-idea" method="post" action="{% url 'jrc_production:quick_idea' %}" aria-label="Quick idea">{% csrf_token %}
-    <input type="hidden" name="board_client" value="{{ selected_client }}"><input type="hidden" name="board_channel" value="{{ selected_channel }}">
-    <input type="hidden" name="workspace" value="{{ workspace.id }}">
-    <label class="board-sr" for="idea-title">New idea</label><input id="idea-title" name="title" placeholder="Idea…" maxlength="255" autocomplete="off" enterkeyhint="send" required>
-    <button class="board-primary" type="submit">Add</button>
-    <p class="quick-idea-status" role="status" aria-live="polite"></p>
-  </form>
-  {% endif %}
-  <div class="board-tools">
-    <form method="get" class="board-toolbar" aria-label="Filter content">
-      <div class="board-filter"><label for="filter-channel">Channel</label><select id="filter-channel" name="channel"><option value="">All channels</option><option value="none" {% if selected_channel == "none" %}selected{% endif %}>No channel</option>{% for channel in channels %}<option value="{{ channel.id }}" {% if selected_channel == channel.id|stringformat:"s" %}selected{% endif %}>{{ channel.jrc_channel.display_name|default:channel.account_name }}</option>{% endfor %}</select></div>
-      <button class="board-secondary" type="submit">Apply filters</button><a class="board-reset" href="{% url 'jrc_production:board' %}">Clear</a>
-      <div class="board-filter"><label for="full-search">Search all content</label><input id="full-search" name="q" type="search" maxlength="200" value="{{ search_query }}" placeholder="Texts, captions, comments…"></div><button class="board-secondary" type="submit">Search</button>
+  <span id="board-card-selected" hidden>Selected</span>
+  <span id="board-card-unselected" hidden>Not selected</span>
+  <header class="board-bar">
+    <h1>Content board</h1>{% if workspace %}<span class="board-workspace" title="{{ workspace.name }} — switch the client in the menu"><i aria-hidden="true" style="background:{{ workspace.accent_color }}"></i><span>{{ workspace.name }}</span></span>{% endif %}<span class="board-count" data-board-total="{{ total }}">{{ total }} item{{ total|pluralize }}</span>
+    <form method="get" class="board-controls" role="search" aria-label="Filter and find content" data-board-controls>
+      {% if can_create %}<button type="button" class="board-primary" data-open-new-content>+ New</button>{% endif %}
+      {% if workspace %}<input type="hidden" name="client" value="{{ selected_client }}">{% endif %}
+      <div class="board-filter"><label class="board-sr" for="filter-channel">Channel</label><select id="filter-channel" name="channel" data-board-channel-filter><option value="">All channels</option><option value="none" {% if selected_channel == "none" %}selected{% endif %}>No channel</option>{% for channel in channels %}<option value="{{ channel.id }}" {% if selected_channel == channel.id|stringformat:"s" %}selected{% endif %}>{{ channel.jrc_channel.display_name|default:channel.account_name }}</option>{% endfor %}</select></div>
+      <div class="board-search"><label class="board-sr" for="quick-search">Find a title on this board</label><input id="quick-search" name="q" type="search" maxlength="200" value="{{ search_query }}" placeholder="Find a title on this board" autocomplete="off" enterkeyhint="search"><button type="submit" class="board-secondary" title="Search titles, texts, captions and comments of all content">Find more</button></div>
+      <a class="board-link" href="{% url 'jrc_production:trash' %}">Trash</a>
+      <button type="button" class="board-help-toggle" aria-expanded="false" aria-controls="board-help" aria-label="How the board works" title="How the board works">?</button>
     </form>
-    <a class="board-reset" href="{% url 'jrc_production:trash' %}">Trash</a>
-  </div>
-  <label for="quick-search">Find a title on this board</label><input id="quick-search" type="search" placeholder="Filter titles instantly…" autocomplete="off">
-  {% if search_warning %}<p role="alert">{{ search_warning }}</p>{% endif %}
-  <section id="board-results" aria-live="polite" tabindex="-1" hidden></section>
-  {% if can_bulk_move or can_bulk_approve or can_bulk_trash %}
-  <div class="board-bulk"><button type="button" id="select-visible" class="board-secondary">Select visible</button><span id="selection-count" aria-live="polite">0 selected</span><button type="button" id="clear-selection" class="board-secondary">Clear selection</button>{% if can_bulk_move %}<button type="button" data-bulk-move class="board-secondary">Move selected…</button>{% endif %}{% if can_bulk_approve %}<button type="button" data-bulk-approve class="board-secondary">Approve selected…</button>{% endif %}{% if can_bulk_trash %}<button type="button" data-bulk-trash class="board-secondary">Move selected to Trash</button>{% endif %}</div>
-  {% endif %}
+  </header>
+  <p id="board-help" class="board-help" hidden>Click a card to open it. Drag a card to another column to move it. Shift-click selects a range of cards, Cmd/Ctrl-click adds or removes one; Esc clears the selection. Right-click a card for its actions. On a phone, hold a card to start selecting, then tap to add more; move a held card to drag it. “Find a title on this board” filters as you type; Find more searches the texts, captions and comments of all content too. Dates use the client’s time zone{% if workspace %} ({{ workspace.effective_timezone }}){% endif %}.</p>
+  {% if search_query %}<p class="board-note" data-board-search-result>Found {{ total }} item{{ total|pluralize }} for “{{ search_query }}” in titles, texts, captions and comments. <a href="?{% if workspace %}client={{ selected_client }}&amp;{% endif %}channel={{ selected_channel|urlencode }}">Clear search</a></p>{% endif %}
+  {% if search_warning %}<p class="board-note" role="alert">{{ search_warning }}</p>{% endif %}
   {% if waiting_for_you %}
   <section class="board-waiting" aria-label="Waiting for you" data-waiting-for-you>
     <h2>Waiting for you <span class="stage-count">({{ waiting_for_you|length }})</span></h2>
     <ul>
       {% for post in waiting_for_you %}
-      <li><strong>{{ post.title|default:"Untitled content" }}</strong><br>
-        <a href="{% url 'jrc_production:content_detail' workspace_id=post.workspace_id post_id=post.id %}?tab=approval">Review and decide</a></li>
+      <li><a href="{% url 'jrc_production:content_detail' workspace_id=post.workspace_id post_id=post.id %}?tab=approval" title="Review and decide">{{ post.title|default:"Untitled content" }}</a></li>
       {% endfor %}
     </ul>
   </section>
   {% endif %}
-  <p class="board-help">Click a card to open it. Drag between columns, use “⋯” or right-click for actions. On a phone, use the drag handle or hold a card for its menu. Shift-click checkboxes to select a range. Dates use the client’s time zone{% if workspace %} ({{ workspace.effective_timezone }}){% endif %}.</p>
-  <p id="board-no-results" class="board-help" {% if total %}hidden{% endif %}>No content matches these filters.</p>
-  <div class="mobile-stage"><label for="mobile-stage">Show stage</label><select id="mobile-stage"><option value="">All stages</option>{% for column in columns %}<option value="{{ column.value }}" data-label="{{ column.label }}">{{ column.label }} ({{ column.cards|length }})</option>{% endfor %}</select></div>
+  <p id="board-no-results" class="board-note" {% if total %}hidden{% endif %}>No content matches these filters.</p>
+  <div class="mobile-stage"><label class="board-sr" for="mobile-stage">Show stage</label><select id="mobile-stage"><option value="">All stages</option>{% for column in columns %}<option value="{{ column.value }}" data-label="{{ column.label }}">{{ column.label }} ({{ column.cards|length }})</option>{% endfor %}</select></div>
   <div class="board-grid">
   {% for column in columns %}
-    <section class="board-column{% if not column.cards %} is-empty{% endif %}" data-stage="{{ column.value }}" aria-label="{{ column.label }}"><h2>{{ column.label }} <span class="stage-count" data-stage-count>{{ column.cards|length }}</span></h2>
+    <section class="board-column{% if not column.cards %} is-empty{% endif %}" data-stage="{{ column.value }}" aria-label="{{ column.label }}"><h2><span class="stage-name">{{ column.label }}</span> <span class="stage-count" data-stage-count>{{ column.cards|length }}</span>{% if column.can_add %}<a class="board-column-add" href="{% url 'jrc_production:new_content' %}?stage={{ column.value }}{% if workspace %}&amp;client={{ workspace.id }}{% endif %}" aria-label="New content in {{ column.label }}" title="New content in {{ column.label }}">+</a>{% endif %}</h2>
       <div class="board-cards">
       {% for card in column.cards %}{% include "jrc_production/_board_card.html" %}{% empty %}<p class="board-empty">Empty</p>{% endfor %}
       </div>
     </section>
   {% endfor %}
   </div>
-  {% if not workspace %}<p class="board-help">You do not have access to any clients yet. Ask your administrator to add you.</p>{% endif %}
+  {% if not workspace %}<p class="board-note">You do not have access to any clients yet. Ask your administrator to add you.</p>{% endif %}
+  {% if workspace %}{% comment %}P2-B23: the action bar does not depend on the cards the page started with (cards are
+  added in place); board.js shows it and each action for what the current selection allows.{% endcomment %}
+  <div class="board-bulk" role="toolbar" aria-label="Selected content" hidden><span id="selection-count" aria-live="polite">0 selected</span><button type="button" data-bulk-move class="board-secondary" hidden>Move</button><button type="button" data-bulk-approve class="board-secondary" hidden>Approve</button><button type="button" data-bulk-trash class="board-secondary" hidden>Trash</button><button type="button" id="clear-selection" class="board-link">Cancel</button></div>
+  {% endif %}
   <div id="card-action-menu" role="menu" aria-label="Card actions" hidden></div>
   <dialog id="board-action-dialog" aria-labelledby="board-action-title"><form id="board-action-form">
     <h2 id="board-action-title">Move content</h2><p id="board-action-hint"></p>
@@ -170,89 +156,5 @@
 </div>
 {% endblock %}
 {% block extra_js %}
-<script nonce="{{ request.csp_nonce }}">
-(() => {
-  const form = document.getElementById('quick-idea');
-  if (!form) return;
-  const input = document.getElementById('idea-title');
-  const status = form.querySelector('.quick-idea-status');
-  function report(message, isError, link) {
-    status.textContent = message;
-    if (link) {
-      // P2-B03 (5a): every new content is announced with a link to it.
-      const open = document.createElement('a');
-      open.href = link;
-      open.textContent = 'Open it';
-      open.className = 'quick-idea-open';
-      status.append(' ', open);
-    }
-    if (isError) status.dataset.state = 'error'; else delete status.dataset.state;
-    window.jrcUI.notice(status, { tone: isError ? 'error' : 'info' });
-  }
-  function increment(element) {
-    const count = Number(element.textContent) + 1;
-    element.textContent = String(count);
-    return count;
-  }
-  function addCard(html) {
-    const column = document.querySelector('.board-column[data-stage="idea"]');
-    const list = column.querySelector('.board-cards');
-    const template = document.createElement('template');
-    template.innerHTML = html.trim();
-    const card = template.content.querySelector('.board-card');
-    list.querySelector('.board-empty')?.remove();
-    column.classList.remove('is-empty');
-    // Keep the board order (P2-B03): undated cards in creation order, so the new idea is the last one.
-    list.append(card);
-    const count = increment(column.querySelector('[data-stage-count]'));
-    const option = document.querySelector('#mobile-stage option[value="idea"]');
-    if (option) option.textContent = `${option.dataset.label} (${count})`;
-    const total = document.querySelector('[data-board-total]');
-    const items = Number(total.dataset.boardTotal) + 1;
-    total.dataset.boardTotal = String(items);
-    total.textContent = `${items} item${items === 1 ? '' : 's'}`;
-    document.dispatchEvent(new Event('board:changed'));
-  }
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const title = input.value.trim();
-    if (!title) { report('Write the idea first.', true); input.focus(); return; }
-    const body = new FormData(form);
-    // Free the field at once so the next idea can be typed while this one saves.
-    input.value = '';
-    input.focus();
-    report('Saving…', false);
-    try {
-      const response = await fetch(form.action, {
-        method: 'POST', body, credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' },
-      });
-      if (!response.ok) {
-        const plain = (response.headers.get('Content-Type') || '').startsWith('text/plain');
-        throw new Error(plain ? await response.text() : 'The idea was not saved. Reload the page and try again.');
-      }
-      const html = await response.text();
-      const link = response.headers.get('X-Content-Url');
-      if (response.headers.get('X-Board-Match') === '1') {
-        addCard(html);
-        report(`Saved to Idea: ${title}.`, false, link);
-      } else {
-        // Saved, but the channel filter hides it (a new idea has no channel).
-        report(`Saved to Idea (hidden by the channel filter): ${title}.`, false, link);
-      }
-    } catch (error) {
-      if (!input.value) input.value = title;
-      report(error.message || 'The idea was not saved. Check the connection and try again.', true);
-    }
-  });
-})();
-</script>
-<script nonce="{{ request.csp_nonce }}">
-  const stageSelect = document.getElementById('mobile-stage');
-  stageSelect.addEventListener('change', () => {
-    const grid = document.querySelector('.board-grid');
-    if (stageSelect.value) grid.dataset.mobileStage = stageSelect.value;
-    else delete grid.dataset.mobileStage;
-  });
-</script>
 <script src="{% static 'jrc_production/board.js' %}" defer nonce="{{ request.csp_nonce }}"></script>
 {% endblock %}

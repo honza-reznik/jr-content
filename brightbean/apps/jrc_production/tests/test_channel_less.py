@@ -277,8 +277,8 @@ def test_filtered_board_can_create_for_another_client(client, workspace, user, o
     page = client.get(reverse("jrc_production:board"), {"client": workspace.pk})
     assert page.status_code == 200
     assert {c.pk for c in page.context["channels"]} == {first.pk}
-    # P2-B13: the New idea window offers the enabled channels of the current client only.
-    form = page.content.decode().split('<dialog id="jrc-new-idea"', 1)[1].split("</dialog>", 1)[0]
+    # P2-B13, P2-B23: the New content window offers the enabled channels of the current client only.
+    form = page.content.decode().split('<dialog id="jrc-new-content"', 1)[1].split("</dialog>", 1)[0]
     assert str(first.pk) in form and str(second.pk) not in form
     response = client.post(
         reverse("jrc_production:create"),
@@ -287,7 +287,7 @@ def test_filtered_board_can_create_for_another_client(client, workspace, user, o
     assert response.status_code == 409 and not Post.objects.filter(title="Created for another client").exists()
     # After switching to the other client its window offers its enabled channels and creates there.
     page = client.get(reverse("jrc_production:board"), {"client": other.pk})
-    form = page.content.decode().split('<dialog id="jrc-new-idea"', 1)[1].split("</dialog>", 1)[0]
+    form = page.content.decode().split('<dialog id="jrc-new-content"', 1)[1].split("</dialog>", 1)[0]
     assert str(second.pk) in form and str(first.pk) not in form
     assert str(hidden.pk) not in form and str(disabled.pk) not in form and str(readonly.pk) not in form
     response = client.post(

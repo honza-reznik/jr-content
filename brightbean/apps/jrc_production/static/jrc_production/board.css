@@ -1,29 +1,36 @@
-.board-card-tools { display:flex; align-items:center; gap:5px; position:relative; z-index:1; margin-bottom:4px; }
+/* JR Content board and Trash (F3-B02, P2-B09, P2-B23), AGPL-3.0. */
 .content-board-page button:disabled { opacity:.45; cursor:default; }
 .content-board-page[data-trash-page] { color:#292524; }
 .content-board-page[data-trash-page] > h1 { margin-bottom:10px; }
 .content-board-page[data-trash-page] > p { margin:12px 0; max-width:850px; line-height:1.5; }
 .content-board-page[data-trash-page] button { min-height:44px; border:1px solid #d6d3d1; border-radius:7px; background:white; padding:8px 14px; font-size:13px; font-weight:600; }
 .content-board-page[data-trash-page] > button { align-self:flex-start; }
-.content-board-page .board-card-tools button { min-height:28px; min-width:32px; padding:1px 7px; border:1px solid #d6d3d1; background:white; }
-.content-board-page .board-card-tools input { min-height:20px; width:20px; height:20px; margin:0; padding:0; }
-.board-card-tools [data-card-menu] { margin-left:auto; font-size:18px; }
-[data-drag-handle] { touch-action:none; cursor:grab; }
-.board-card.is-selected { border:2px solid var(--primary-text); }
-.board-card.is-dragging { opacity:.5; }
+/* Selection (P2-B23): the accent outline, no checkbox. */
+.board-card.is-selected { border-color:var(--primary-text); box-shadow:0 0 0 2px var(--primary-text); background:var(--primary-soft, #fafaf9); }
+.board-card.is-dragging { opacity:.4; }
+.board-card.is-new { animation:board-new 1.6s ease-out; }
+@keyframes board-new { from { box-shadow:0 0 0 3px var(--primary-text); } to { box-shadow:0 1px 2px #00000005; } }
+.board-drag-ghost { position:fixed !important; left:0; top:0; z-index:1200; margin:0 !important; pointer-events:none; opacity:.95; box-shadow:0 12px 30px #1714124d !important; border-color:var(--primary-text) !important; cursor:grabbing; }
+.board-drag-count { position:absolute; top:-8px; right:-8px; min-width:22px; height:22px; padding:0 6px; border-radius:11px; background:var(--primary-text); color:white; font-size:12px; font-weight:700; display:grid; place-items:center; }
+body.board-is-dragging, body.board-is-dragging * { cursor:grabbing !important; -webkit-user-select:none; user-select:none; }
 .board-column.is-drop-target { outline:3px solid var(--primary-text); outline-offset:-3px; }
-.board-bulk { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:10px 0; }
-#quick-search { width:100%; max-width:480px; }
-#board-results { background:#f3f7f5; border:1px solid #a8bfb5; padding:12px; border-radius:8px; margin:10px 0; max-height:220px; overflow:auto; overflow-wrap:anywhere; }
-#board-results ul { padding-left:20px; list-style:disc; }
-#card-action-menu { position:fixed; z-index:100; max-width:calc(100vw - 16px); max-height:65vh; overflow:auto; border:1px solid #a8a29e; border-radius:8px; padding:6px; background:white; box-shadow:0 6px 24px #0003; }
-#card-action-menu button, #card-action-menu a { display:block; width:100%; min-height:40px; text-align:left; border-radius:4px; padding:9px 12px; color:#292524; text-decoration:none; font-size:13px; }
-#card-action-menu button:hover, #card-action-menu a:hover { background:#f3f7f5; }
+.board-column.is-drop-refused { outline-style:dashed; outline-color:#a8a29e; }
+/* Action bar: only while something is selected; at the bottom on every screen (JRC-4). */
+.board-bulk { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); z-index:45; display:flex; align-items:center; gap:6px; max-width:calc(100vw - 24px); padding:8px 10px 8px 16px; background:#292524; color:white; border-radius:12px; box-shadow:0 10px 30px #17141259; }
+.board-bulk #selection-count { font-weight:700; font-size:13px; margin-right:6px; white-space:nowrap; }
+.content-board-page .board-bulk .board-secondary { background:#ffffff1a; border-color:#ffffff40; color:white; }
+.content-board-page .board-bulk .board-secondary:hover { background:#ffffff33; }
+.content-board-page .board-bulk .board-link { color:#e7e5e4; }
+#card-action-menu { position:fixed; z-index:100; max-width:calc(100vw - 16px); max-height:65vh; overflow:auto; border:1px solid #e7e5e4; border-radius:10px; padding:5px; background:white; box-shadow:0 10px 30px #17141226; min-width:200px; }
+#card-action-menu button, #card-action-menu a { display:block; width:100%; min-height:36px; text-align:left; border-radius:6px; padding:8px 12px; color:#292524; text-decoration:none; font-size:13px; }
+#card-action-menu button:hover, #card-action-menu a:hover { background:var(--primary-soft, #f5f5f4); color:var(--primary-text); }
 #board-action-dialog { margin:auto; width:min(460px, calc(100vw - 24px)); max-height:90vh; overflow:auto; border:1px solid #d6d3d1; border-radius:12px; padding:20px; color:#292524; }
 #board-action-dialog::backdrop { background:#0005; }
 #board-action-dialog h2 { font-size:19px; font-weight:700; margin-bottom:8px; }
 #board-action-dialog p { margin:8px 0 12px; overflow-wrap:anywhere; }
+#board-action-dialog label { display:block; font-size:12px; font-weight:600; margin-bottom:6px; }
 #board-action-dialog input, #board-action-dialog select, #board-action-dialog textarea { width:100%; border:1px solid #d6d3d1; border-radius:6px; padding:8px; margin-bottom:12px; }
+#board-action-dialog .jrc-select { width:100%; margin-bottom:12px; }
 .board-dialog-buttons { display:flex; gap:8px; justify-content:flex-end; }
 .board-trash-list { list-style:none; padding:0; }
 .board-trash-list li { display:flex; align-items:center; flex-wrap:wrap; gap:8px; border:1px solid #d6d3d1; border-radius:8px; padding:12px; margin-bottom:8px; }
@@ -42,5 +49,14 @@
 #content-trash-dialog::backdrop { background:#0005; }
 #content-trash-title { font-size:20px; font-weight:700; }
 .content-board-page [hidden] { display:none !important; }
-.content-board-page button:focus-visible, #card-action-menu :focus-visible { outline:2px solid var(--primary-text); outline-offset:2px; }
-@media(max-width:767px) { .content-board-page .board-card-tools button { min-height:40px; min-width:40px; } .board-bulk button { flex:1 1 130px; } }
+/* Results of a batch action list one item per line in the shared notice. */
+.jrc-toast p { white-space:pre-line; }
+.jrc-toast p:empty { display:none; }
+.board-undo { margin:6px 0 0 10px; min-height:32px; padding:4px 14px; border-radius:7px; border:1px solid var(--primary-text); color:var(--primary-text); background:white; font-weight:700; cursor:pointer; }
+.board-undo:hover { background:var(--primary-soft, #fafaf9); }
+.board-undo:focus-visible { outline:2px solid var(--primary-text); outline-offset:2px; }
+@media(max-width:767px) {
+  .board-bulk { left:8px; right:8px; bottom:8px; transform:none; max-width:none; flex-wrap:wrap; padding:8px; }
+  .board-bulk #selection-count { flex:1 1 100%; margin:0 0 2px 4px; }
+  .content-board-page .board-bulk button { flex:1 1 0; min-height:44px; }
+}
