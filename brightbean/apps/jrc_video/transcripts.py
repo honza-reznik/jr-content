@@ -130,7 +130,7 @@ def transcript(request, workspace_id, post_id, version_id):
     storage = version.transcript.storage
     try:
         with transaction.atomic():
-            version = get_object_or_404(versions.select_for_update(), pk=version_id)
+            version = get_object_or_404(versions.select_for_update(of=("self",)), pk=version_id)
             old_key = version.transcript.name
             if not deleting:
                 # Unique object keys make concurrent replacement and rollback safe.
