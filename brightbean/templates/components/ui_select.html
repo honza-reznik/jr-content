@@ -3,6 +3,8 @@
     <select aria-label="{{ placeholder }}" x-model="{{ model }}" @change="{{ onchange }}"
             class="cal-filter-select" {% if multiple %}multiple{% endif %}>
         {% if not multiple %}<option value="">{{ placeholder }} — all</option>{% endif %}
-        {% for opt in options %}<option value="{{ opt.value }}">{{ opt.label }}</option>{% endfor %}
+        {% for opt in options %}<option value="{{ opt.value }}"{% if opt.icon %} data-icon="{{ opt.icon }}"{% endif %}>{{ opt.label }}</option>{% endfor %}
     </select>
+    {% if icon %}<span data-jrc-select-leading hidden>{% include "components/_filter_icon.html" with name=icon %}</span>{% endif %}
+    {% for opt in options %}{% if opt.icon %}<template data-jrc-select-icon="{{ opt.icon }}"><span class="jrc-select-icon pi-{{ opt.icon }}">{% if opt.icon == "custom" %}{% include "partials/_platform_icon.html" with platform=opt.icon size="sm" %}{% else %}{% include "social_accounts/partials/_platform_icon.html" with platform=opt.icon size="3" %}{% endif %}</span></template>{% endif %}{% endfor %}
 </div>

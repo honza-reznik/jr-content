@@ -84,7 +84,10 @@
       actions.append(accept); dialog.append(heading, body, actions); document.body.append(dialog);
       dialog.addEventListener('keydown', event => {
         if (event.key === 'Escape') event.stopPropagation();
-        if (event.key === 'Enter') { event.preventDefault(); dialog.close('confirm'); }
+        if (event.key === 'Enter') {
+          if (event.repeat) event.preventDefault();
+          else if (!event.target.closest('button')) { event.preventDefault(); dialog.close('confirm'); }
+        }
         if (event.key === 'Tab') {
           const first = options.alert ? accept : cancel;
           if (event.shiftKey && document.activeElement === first) { event.preventDefault(); accept.focus(); }
@@ -111,15 +114,20 @@
     const trigger = create('button', 'jrc-select-trigger'); trigger.type = 'button';
     const label = create('span', 'jrc-select-value');
     const arrow = create('span', 'jrc-select-arrow', '⌄'); arrow.setAttribute('aria-hidden', 'true');
+    const leading = select.parentElement.querySelector('[data-jrc-select-leading]');
+    if (leading) trigger.append(...[...leading.childNodes].map(node => node.cloneNode(true)));
     trigger.append(label, arrow);
     const list = create('div', 'jrc-select-list');
-    list.id = `jrc-select-${++sequence}`; list.setAttribute('role', 'listbox');
-    list.tabIndex = -1; list.hidden = true; list.setAttribute('popover', 'manual');
+    list.id = `jrc-select-${++sequence}`; label.id = `${list.id}-value`;
+    // Clear is a sibling action, not an interactive child of the ARIA listbox.
+    const optionsList = create('div'); optionsList.id = `${list.id}-options`;
+    optionsList.setAttribute('role', 'listbox'); optionsList.tabIndex = -1;
+    list.hidden = true; list.setAttribute('popover', 'manual');
     trigger.setAttribute('aria-haspopup', 'listbox');
-    trigger.setAttribute('aria-controls', list.id); trigger.setAttribute('aria-expanded', 'false');
+    trigger.setAttribute('aria-controls', optionsList.id); trigger.setAttribute('aria-expanded', 'false');
     select.before(wrapper); wrapper.append(select, trigger);
     select.classList.add('jrc-native-select'); select.tabIndex = -1; select.setAttribute('aria-hidden', 'true');
-    let current = -1, query = '', typedAt = 0;
+    let current = -1, query = '', typedAt = 0, validationNotice = null;
     const options = () => [...select.options];
     const disabled = option => option.disabled || option.parentElement.disabled || option.hidden;
     function sync() {
@@ -132,33 +140,53 @@
       const labels = [...select.labels || []].map(node => { node.id ||= `jrc-label-${++sequence}`; return node.id; });
       const labelledby = select.getAttribute('aria-labelledby') || labels.join(' ');
       if (labelledby) {
-        trigger.setAttribute('aria-labelledby', labelledby); list.setAttribute('aria-labelledby', labelledby);
+        trigger.setAttribute('aria-labelledby', `${labelledby} ${label.id}`); optionsList.setAttribute('aria-labelledby', labelledby);
       } else {
         const name = select.getAttribute('aria-label') || select.title || select.name || 'Choose an option';
-        trigger.setAttribute('aria-label', `${name}: ${label.textContent}`); list.setAttribute('aria-label', name);
+        trigger.setAttribute('aria-label', `${name}: ${label.textContent}`); optionsList.setAttribute('aria-label', name);
       }
       if (select.hasAttribute('aria-describedby')) trigger.setAttribute('aria-describedby', select.getAttribute('aria-describedby'));
-      wrapper.hidden = select.hidden || select.style.display === 'none';
+      wrapper.hidden = select.hidden || select.classList.contains('hidden') || select.style.display === 'none';
+      wrapper.classList.toggle('hidden', select.classList.contains('hidden'));
+      wrapper.classList.toggle('is-selected', select.classList.contains('cal-filter-select') && selected.some(option => option.value !== ''));
+      if (select.validity.valid && validationNotice) { dismiss(validationNotice); validationNotice = null; }
       if (!list.hidden) render();
     }
     function render() {
-      list.replaceChildren();
-      list.setAttribute('aria-multiselectable', String(select.multiple));
+      list.querySelector('.jrc-select-clear')?.remove();
+      optionsList.replaceChildren();
+      optionsList.setAttribute('aria-multiselectable', String(select.multiple));
+      if (select.multiple) {
+        const clear = create('button', 'jrc-select-clear', 'Clear — all'); clear.type = 'button';
+        clear.disabled = !select.selectedOptions.length;
+        clear.addEventListener('click', () => {
+          options().forEach(option => { option.selected = false; });
+          select.dispatchEvent(new Event('input', { bubbles: true }));
+          select.dispatchEvent(new Event('change', { bubbles: true })); sync(); close();
+        });
+        list.prepend(clear);
+      }
+      if (!optionsList.parentNode) list.append(optionsList);
       let group = null;
       options().forEach((option, index) => {
         if (option.hidden) return;
         const parent = option.parentElement;
-        if (parent.tagName === 'OPTGROUP' && parent !== group) { list.append(create('div', 'jrc-select-group', parent.label)); group = parent; }
+        if (parent.tagName === 'OPTGROUP' && parent !== group) { optionsList.append(create('div', 'jrc-select-group', parent.label)); group = parent; }
         const row = create('div', 'jrc-select-option'); row.id = `${list.id}-${index}`;
         row.setAttribute('role', 'option'); row.dataset.index = index;
         row.setAttribute('aria-selected', String(option.selected)); row.setAttribute('aria-disabled', String(disabled(option)));
         row.classList.toggle('is-active', index === current);
         const check = create('span', 'jrc-select-check', option.selected ? '✓' : ''); check.setAttribute('aria-hidden', 'true');
-        row.append(create('span', '', option.label || '\u00a0'), check); list.append(row);
+        const text = create('span', '', option.label || '\u00a0');
+        if (option.dataset.icon) {
+          const icon = [...wrapper.parentElement.querySelectorAll('template[data-jrc-select-icon]')].find(node => node.dataset.jrcSelectIcon === option.dataset.icon);
+          if (icon) text.prepend(icon.content.cloneNode(true));
+        }
+        row.append(text, check); optionsList.append(row);
       });
       const focused = list.querySelector('.is-active');
-      if (focused) { list.setAttribute('aria-activedescendant', focused.id); focused.scrollIntoView({ block: 'nearest' }); }
-      else list.removeAttribute('aria-activedescendant');
+      if (focused) { optionsList.setAttribute('aria-activedescendant', focused.id); focused.scrollIntoView({ block: 'nearest' }); }
+      else optionsList.removeAttribute('aria-activedescendant');
     }
     function position() {
       if (list.hidden) return;
@@ -180,7 +208,7 @@
       if (current < 0 || disabled(select.options[current])) current = options().findIndex(option => !disabled(option));
       (select.closest('dialog') || document.body).append(list);
       list.hidden = false; list.showPopover();
-      trigger.setAttribute('aria-expanded', 'true'); render(); position(); list.focus({ preventScroll: true });
+      trigger.setAttribute('aria-expanded', 'true'); render(); position(); optionsList.focus({ preventScroll: true });
     }
     function close(focus = true) {
       if (list.hidden) return;
@@ -190,6 +218,7 @@
     }
     function choose(index) {
       const option = select.options[index]; if (!option || disabled(option)) return;
+      if (!select.multiple && select.selectedIndex === index) { close(); return; }
       if (select.multiple) option.selected = !option.selected; else select.selectedIndex = index;
       select.dispatchEvent(new Event('input', { bubbles: true }));
       select.dispatchEvent(new Event('change', { bubbles: true }));
@@ -197,9 +226,15 @@
     }
     function keydown(event) {
       if (event.key === 'Escape' && !list.hidden) { event.preventDefault(); event.stopPropagation(); close(); return; }
-      if (event.key === 'Tab') { close(false); trigger.focus(); return; }
+      if (event.key === 'Tab') {
+        const clear = list.querySelector('.jrc-select-clear:not(:disabled)');
+        if (!event.shiftKey && event.target === optionsList && clear) { event.preventDefault(); clear.focus(); return; }
+        close(false); trigger.focus(); return;
+      }
+      if (event.target.closest('.jrc-select-clear') && ['Enter', ' '].includes(event.key)) return;
       if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
         event.preventDefault(); if (list.hidden) { open(); return; }
+        optionsList.focus({ preventScroll: true });
         const enabled = options().map((option, index) => disabled(option) ? -1 : index).filter(index => index >= 0);
         const step = event.key === 'ArrowUp' ? -1 : 1;
         const position = enabled.indexOf(current);
@@ -229,24 +264,18 @@
     list.addEventListener('keydown', keydown);
     list.addEventListener('click', event => { const row = event.target.closest('[data-index]'); if (row) choose(Number(row.dataset.index)); });
     select.addEventListener('change', sync);
-    select.addEventListener('invalid', event => { event.preventDefault(); trigger.focus(); toast({ title: select.validationMessage, tone: 'error' }); });
+    select.addEventListener('invalid', event => {
+      event.preventDefault(); trigger.focus();
+      if (!validationNotice?.isConnected) validationNotice = toast({ title: select.validationMessage, tone: 'error' });
+      else message(validationNotice, select.validationMessage, 'error');
+    });
     new MutationObserver(sync).observe(select, { subtree: true, childList: true, characterData: true, attributes: true });
     sync();
-  }
-  function inlineNotice(element) {
-    if (!element || element.closest('.sr-only, [role=progressbar], .jrc-select-list')) return;
-    const text = [...element.childNodes].filter(node => !node.classList?.contains('jrc-notice-close')).map(node => node.textContent).join('').trim();
-    if (!text || /^(Loading|Saving|Uploading|Processing)[.…]*$/i.test(text)) return;
-    const tone = element.dataset.state === 'error' || element.getAttribute('role') === 'alert' || element.matches('.script-error, .script-compare-error, .text-red-700, .text-red-800, [data-comment-error], [data-delete-error], [data-video-error], [data-video-final-error], [data-transcript-error]') ? 'error' : 'info';
-    notice(element, { tone });
   }
   function scan(root) {
     if (root.nodeType !== 1 && root.nodeType !== 9) return;
     if (root.matches?.('select')) enhance(root);
     root.querySelectorAll('select').forEach(enhance);
-    const surfaces = root.matches?.('[role=status], [role=alert]') ? [root] : [];
-    surfaces.push(...root.querySelectorAll('[role=status], [role=alert]'));
-    for (const element of surfaces) if (!element.hasAttribute('data-jrc-notice') && !element.hidden && !element.classList.contains('hidden')) inlineNotice(element);
     const pending = root.matches?.('[data-jrc-notice]') ? [root] : [];
     pending.push(...root.querySelectorAll('[data-jrc-notice]'));
     for (const element of pending) if (!notices.has(element) && !element.querySelector('.jrc-notice-close')) notice(element, { tone: element.dataset.jrcNotice });
@@ -294,10 +323,6 @@
     new MutationObserver(records => {
       for (const record of records) {
         for (const node of record.addedNodes) scan(node);
-        if (record.type === 'childList' && [...record.addedNodes].some(node => !node.classList?.contains('jrc-notice-close'))) {
-          const surface = record.target.closest?.('[role=status], [role=alert]');
-          if (surface && (!surface.hidden || surface.hasAttribute('data-jrc-notice')) && !surface.classList.contains('hidden')) inlineNotice(surface);
-        }
         if (record.type === 'attributes' && record.target.matches('fieldset')) record.target.querySelectorAll('select').forEach(select => selects.get(select)?.sync());
       }
       activeSelect?.position();

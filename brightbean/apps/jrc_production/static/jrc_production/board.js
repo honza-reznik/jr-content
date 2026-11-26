@@ -181,7 +181,7 @@
     if (card.dataset.canTrash === '1') add('Move to Trash', async () => { if (await window.jrcUI.confirm('Move this content to Trash?')) send([card], 'trash'); });
     add('Copy link', async () => {
       try { await navigator.clipboard.writeText(link.href); report([{ ok: true, title: link.textContent, message: 'Link copied.' }]); }
-      catch { prompt('Copy this content link:', link.href); }
+      catch { await window.jrcUI.alert(`Copy this content link:\n${link.href}`); }
     });
     menu.hidden = false; menu.style.left = '8px'; menu.style.top = '8px';
     const box = menu.getBoundingClientRect();

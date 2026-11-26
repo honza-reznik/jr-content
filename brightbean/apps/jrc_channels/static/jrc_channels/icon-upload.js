@@ -11,8 +11,9 @@
       button.disabled = false;
       if (!file) { status.textContent = ""; return; }
       if (file.size > 1024 * 1024 || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
-        window.jrcUI.message(status, "Choose a PNG, JPG or WebP image up to 1 MB.", "error");
-        input.setCustomValidity(status.textContent);
+        var message = "Choose a PNG, JPG or WebP image up to 1 MB.";
+        window.jrcUI.message(status, message, "error");
+        input.setCustomValidity(message);
         button.disabled = true;
         return;
       }

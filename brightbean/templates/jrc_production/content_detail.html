@@ -100,9 +100,9 @@ if (deleteForm) deleteForm.addEventListener('submit', async (event) => {
     if (response.ok) { window.location.assign(response.headers.get('X-JRC-Redirect') || '{{ board_url|escapejs }}'); return; }
     let message = 'The content was not deleted. Reload the page and try again.';
     try { message = (await response.json()).error || message; } catch (ignored) { /* not JSON */ }
-    error.textContent = message;
+    window.jrcUI.message(error, message, "error");
   } catch (failure) {
-    error.textContent = 'The content was not deleted. Check the connection and try again.';
+    window.jrcUI.message(error, 'The content was not deleted. Check the connection and try again.', 'error');
   }
   error.hidden = false;
   button.disabled = false;

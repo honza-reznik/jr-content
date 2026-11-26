@@ -2,11 +2,11 @@
 {% comment %}JR Content: upraveno 2026-10-23 (blok F2-B10), AGPL-3.0.{% endcomment %}
 {% load static %}
 
-{% block title %}Publish - {{ workspace.name }} - JR Content{% endblock %}
+{% block title %}Calendar - {{ workspace.name }} - JR Content{% endblock %}
 
 {% block page_header %}
 <div class="flex flex-wrap items-center justify-between gap-3 mb-4 lg:mb-[25px]">
-    <h1 class="text-xl sm:text-2xl font-semibold text-stone-900" style="letter-spacing: -0.01em;">Publish</h1>
+    <h1 class="text-xl sm:text-2xl font-semibold text-stone-900" style="letter-spacing: -0.01em;">Calendar</h1>
 
     <div class="flex items-center gap-3">
         <!-- List / Calendar toggle -->
@@ -86,7 +86,7 @@
     .pipeline-stage-script { background:#EFF6FF; color:#1D4ED8; border:1px solid #BFDBFE; }
     .pipeline-stage-shooting { background:#FAF5FF; color:#7E22CE; border:1px solid #E9D5FF; }
     .pipeline-stage-editing { background:#EEF2FF; color:#4338CA; border:1px solid #C7D2FE; }
-    .pipeline-stage-review { background:var(--primary-soft); color:var(--primary-text); border:1px solid var(--primary-muted); }
+    .pipeline-stage-review { background:#FFFBEB; color:#92400E; border:1px solid #FDE68A; }
     .pipeline-stage-approved { background:#F0FDFA; color:#0F766E; border:1px solid #99F6E4; }
     .pipeline-stage-ready { background:#EFF6FF; color:#1D4ED8; border:1px solid #BFDBFE; }
     .pipeline-stage-published { background:#F0FDF4; color:#15803D; border:1px solid #BBF7D0; }
@@ -100,16 +100,16 @@
     /* Status colors */
     .status-draft      { background: #F5F5F4; color: #57534E; border: 1px solid #E7E5E4; }
     .status-draft .chip-dot { background: #A8A29E; }
-    .status-pending_review, .status-pending_client { background: var(--primary-soft); color: var(--primary-text); border: 1px solid var(--primary-muted); }
-    .status-pending_review .chip-dot, .status-pending_client .chip-dot { background: var(--primary); }
+    .status-pending_review, .status-pending_client { background: #FFFBEB; color: #92400E; border: 1px solid #FDE68A; }
+    .status-pending_review .chip-dot, .status-pending_client .chip-dot { background: #D97706; }
     .status-scheduled  { background: #EFF6FF; color: #1D4ED8; border: 1px solid #BFDBFE; }
     .status-scheduled .chip-dot { background: #3B82F6; }
     .status-published  { background: #F0FDF4; color: #15803D; border: 1px solid #BBF7D0; }
     .status-published .chip-dot { background: #22C55E; }
     .status-approved   { background: #F0FDFA; color: #0F766E; border: 1px solid #99F6E4; }
     .status-approved .chip-dot { background: #14B8A6; }
-    .status-changes_requested { background: var(--primary-soft); color: var(--primary-text); border: 1px solid var(--primary-muted); }
-    .status-changes_requested .chip-dot { background: var(--primary); }
+    .status-changes_requested { background: #FFFBEB; color: #92400E; border: 1px solid #FDE68A; }
+    .status-changes_requested .chip-dot { background: #D97706; }
     .status-rejected   { background: #FEF2F2; color: #B91C1C; border: 1px solid #FECACA; }
     .status-rejected .chip-dot { background: #EF4444; }
     .status-publishing { background: #EEF2FF; color: #4338CA; border: 1px solid #C7D2FE; }
@@ -217,7 +217,7 @@
         transition: transform 100ms ease, background 100ms ease;
         z-index: 5;
     }
-    .cal-add-btn:hover { background: var(--primary); transform: scale(1.1); }
+    .cal-add-btn:hover { background: var(--primary-hover); color: var(--accent-hover-text); transform: scale(1.1); }
     .cal-add-cell { position: relative; }
     .cal-add-cell.has-posts:hover .cal-add-btn { display: flex; }
 
@@ -235,7 +235,7 @@
         display: flex;
     }
     .cal-add-cell:not(.has-posts) .cal-add-btn:hover {
-        background: var(--primary);
+        background: var(--primary-hover); color: var(--accent-hover-text);
         transform: translate(-50%, -50%) scale(1.1);
         box-shadow: 0 6px 20px color-mix(in srgb, var(--primary) calc(0.35 * 100%), transparent);
     }
@@ -345,10 +345,7 @@
     .cal-select-box:hover { border-color: var(--primary); }
     /* In list rows the checkbox is always visible (there's room). */
     .row-select-box { opacity: 1; }
-    /* The shared toast host and the selection bar both sit bottom-centre. Lift
-       the toasts clear while a selection is active, so a rejected bulk action
-       doesn't render its own explanation on top of the bar it came from. */
-    body.has-selection #bb-toast-host { bottom: 5rem; }
+
 
     @keyframes slideUp {
         from { opacity: 0; transform: translateY(8px); }
@@ -432,8 +429,7 @@ ticked (see the `sel` Alpine store).{% endcomment %}
 
 {% block extra_js %}
 <script nonce="{{ request.csp_nonce }}">
-/* Surface a rejected request through the shared toast host
-   (approvals/partials/_toasts.html), which listens for a `showToast` event on
+/* Surface a rejected request through jrcUI, which listens for `showToast` on
    document.body. These endpoints are called with fetch(), not htmx, so the
    usual HX-Trigger route isn't available — dispatch the event directly. */
 function bbFailureToast(res, fallback) {

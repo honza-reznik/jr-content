@@ -87,11 +87,13 @@ function mount(panel) {
   }
 
   function message(text, error = false) {
-    window.jrcUI.message($('message'), text, error ? 'error' : 'info')
+    $('message').textContent = text || ''
+    $('message').hidden = !text
     $('message').classList.toggle('script-error', error)
   }
   function notice(text) {
-    window.jrcUI.message($('lock'), text)
+    $('lock').textContent = text || ''
+    $('lock').hidden = !text
   }
 
   async function api(version = null, comparison = comparisonChoice) {

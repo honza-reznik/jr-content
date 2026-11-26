@@ -55,7 +55,7 @@ def ui_select(
     icon_field="",
     icon="",
 ):
-    """A styled single/multi select dropdown (Alpine + checkbox/click list).
+    """A native select enhanced by jrcUI, with Alpine as the model owner.
 
     A drop-in upgrade for a plain ``<select>`` in an Alpine/HTMX toolbar. The
     panel is ``position: fixed`` (anchored on open) so an ``overflow`` filter
@@ -70,8 +70,8 @@ def ui_select(
       placeholder  trigger label shown when nothing is selected.
       value_field / label_field / icon_field
                    attribute names read off model instances (ignored for dicts).
-                   ``icon_field`` is read as a platform code and rendered as a
-                   per-option badge.
+                   ``icon_field`` is a platform code rendered through an inert
+                   template, cloned by jrcUI into the option row.
       icon         leading glyph for the trigger itself — one of
                    status / channel / tag / clock (see components/_filter_icon.html).
                    Omit for no icon.
@@ -95,8 +95,6 @@ def ui_select(
     return {
         "model": model,
         "options": norm,
-        # value+label only, for the Alpine trigger-label lookup in single mode.
-        "options_js": [{"value": o["value"], "label": str(o["label"])} for o in norm],
         "multiple": bool(multiple),
         "onchange": onchange,
         "placeholder": placeholder,

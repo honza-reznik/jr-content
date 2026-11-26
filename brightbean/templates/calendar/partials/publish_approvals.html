@@ -1,10 +1,9 @@
 {% if render_tab_counts_oob %}{% include "calendar/partials/_tab_counts_oob.html" %}{% endif %}
 {% comment %}
-Approvals tab for the Publish page — one row per post, matching the approved design.
+Approvals tab for the Calendar page — one row per post, matching the approved design.
 Loaded into #tab-content. Re-fetches itself on approvalAction / bulkActionComplete
 (fired by the action views' HX-Trigger), so every action updates the list in place.
-The toast host lives in calendar.html (outside #tab-content) so a refresh doesn't
-tear down the toast.
+The jrcUI toast host lives on the document body, outside refreshed panels.
 {% endcomment %}
 {% load tz approval_extras %}
 
