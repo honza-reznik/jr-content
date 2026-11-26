@@ -5,6 +5,7 @@ from django.http import Http404
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_http_methods, require_POST
 
+from apps.members.access import effective_workspace_membership
 from apps.members.decorators import require_org_role, require_workspace_role
 from apps.members.models import OrgMembership, WorkspaceMembership
 
@@ -58,7 +59,7 @@ def workspace_settings(request, workspace_id):
     except Workspace.DoesNotExist:
         raise Http404 from None
 
-    membership = WorkspaceMembership.objects.filter(user=request.user, workspace=workspace).first()
+    membership = effective_workspace_membership(request.user, workspace)
     if not membership:
         raise Http404
 
@@ -167,7 +168,7 @@ def approvals_settings(request, workspace_id):
     except Workspace.DoesNotExist:
         raise Http404 from None
 
-    membership = WorkspaceMembership.objects.filter(user=request.user, workspace=workspace).first()
+    membership = effective_workspace_membership(request.user, workspace)
     if not membership:
         raise Http404
 

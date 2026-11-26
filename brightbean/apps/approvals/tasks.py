@@ -53,6 +53,7 @@ def _process_stage(stage, status, threshold_hours, now):
     stalled_posts = (
         Post.objects.filter(
             platform_posts__status=status,
+            platform_posts__trashed_at__isnull=True,
             updated_at__lte=threshold,
         )
         .distinct()

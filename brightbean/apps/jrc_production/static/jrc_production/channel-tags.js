@@ -51,6 +51,7 @@
         }
         close();
         box.innerHTML = result.html;
+        window.htmx?.process(box);
         say(result.message || result.error || "", !response.ok);
         if (response.ok && panel && CHANNEL_TABS.has(panel.dataset.tab) && window.jrcTabs) window.jrcTabs.reload();
         if (response.ok && removing) box.querySelector("[data-channel-input], .channel-tag-remove button")?.focus();
@@ -67,7 +68,7 @@
         if (removing) {
             // P2-B14: the output's name ("YouTube · Shorts · Ella"), as one channel may carry several outputs.
             const name = form.closest(".channel-tag")?.dataset.outputLabel;
-            if (!(await window.jrcUI.confirm(`Remove ${name || "this output"} from this content?`))) return;
+            if (!(await window.jrcUI.confirm(`Move ${name || "this output"} to Trash? You can restore its saved work.`))) return;
         }
         change(data, removing);
     });
@@ -206,10 +207,26 @@
 
     // "Add channel" in a tab that needs a channel first opens the field's list right here.
     document.addEventListener("click", (event) => {
+        if (event.target.closest("[data-open-trash]")) {
+            event.preventDefault();
+            document.getElementById("content-trash-dialog")?.showModal();
+            return;
+        }
         const link = event.target.closest("[data-open-channels]");
         if (!link || !input()) return;
         event.preventDefault();
         box.scrollIntoView({block: "center", behavior: "smooth"});
         open();
+    });
+
+    document.body.addEventListener("jrc:trash-changed", async () => {
+        try {
+            const response = await fetch(box.dataset.url, {credentials: "same-origin", signal: AbortSignal.timeout(15000)});
+            if (!response.ok || response.redirected) return;
+            const result = await response.json();
+            box.innerHTML = result.html;
+            window.htmx?.process(box);
+            window.jrcTabs?.reload();
+        } catch { say("Reload the detail to see the restored output.", true); }
     });
 })();

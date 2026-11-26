@@ -96,7 +96,7 @@ Shows all scheduled platform posts grouped by date. Loaded via HTMX into #tab-co
                                 Publish
                             </a>
                             {% endif %}
-                            {% include "calendar/partials/_post_actions_menu.html" with post_id=pp.post_id account_id=pp.social_account_id %}
+                            {% include "calendar/partials/_post_actions_menu.html" with post_id=pp.post_id output_id=pp.id output_title=pp.output_title %}
                         </div>
                     </div>
                 </div>

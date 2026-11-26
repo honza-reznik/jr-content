@@ -13,7 +13,7 @@ from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.composer.models import ContentCategory, PlatformPost, Post
-from apps.composer.output_formats import formats_for
+from apps.composer.output_formats import channel_formats
 from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production.board_actions import stage_moves
 from apps.jrc_production.models import ContentCategoryChange, PipelineStage, PostProduction, ShotlistItem
@@ -330,8 +330,6 @@ def test_the_window_and_the_mover_are_one_shared_component(client, user, post):
     for html in (board, page):
         assert html.count('id="board-action-dialog"') == 1 and "jrc_production/stage-move.js" in html
         assert "jrc_production/stage-move.css" in html
-    trash = client.get(reverse("jrc_production:trash")).content.decode()
-    assert "jrc_production/stage-move.js" in trash
     from pathlib import Path
 
     static = Path(__file__).resolve().parents[1] / "static/jrc_production"
@@ -374,8 +372,9 @@ def test_the_field_offers_every_format_the_channel_offers_that_the_content_lacks
     client.force_login(user)
     page = client.get(detail(post)).content.decode()
     assert 'class="channel-field is-editable"' in page and 'role="combobox"' in page
-    expected = [f"{channel.pk}:{value}" for value in formats_for("instagram") if value != "short_form"]
-    expected += [f"{youtube.pk}:{value}" for value in formats_for("youtube")]
+    # The formats come from the channel settings (P2-B26), not a fixed list.
+    expected = [f"{channel.pk}:{value}" for value in channel_formats(channel) if value != "short_form"]
+    expected += [f"{youtube.pk}:{value}" for value in channel_formats(youtube)]
     assert sorted(offered(page)) == sorted(expected)
     # The tag shows the channel's logo, name and format, without the editorial status.
     tag = re.search(r'<li class="channel-tag".*?</li>', page, re.S).group(0)

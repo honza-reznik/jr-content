@@ -550,5 +550,7 @@ def test_mcp_version_comments_metadata_snapshot_and_role_downgrade(owner, owner_
     result = _result(_call(owner_client, "jrc_get_comment_version", args))
     assert result == {"number": 1, "text": "Exact MCP version"}
     WorkspaceMembership.objects.filter(user=user, workspace=workspace).update(workspace_role="client")
+    # P2-B30: as organization owner the user keeps owner rights; the downgrade applies to a member.
+    OrgMembership.objects.filter(user=user, organization=workspace.organization).update(org_role="member")
     assert _result(_call(owner_client, "jrc_list_comments", {"post_id": str(post.pk)})) == []
     assert "error" in _call(owner_client, "jrc_get_comment_version", args)

@@ -49,7 +49,7 @@
                 <p class="help">Optional; a proposal until the content is planned. Time zone {{ fixed.workspace.effective_timezone }}.</p></div>
             <fieldset class="span-2"><legend class="field-label">Channels <span class="font-normal text-stone-500">(optional)</span></legend>
                 <div class="channel-list">
-                    {% for account in fixed.channels %}<label class="channel-option"><input type="checkbox" name="channels" value="{{ account.id }}" {% if account.id|stringformat:"s" in chosen_channels %}checked{% endif %}>{% include "jrc_channels/icon.html" with account=account %} <span>{{ account.jrc_channel.display_name|default:account.account_name }}</span></label>{% endfor %}
+                    {% for output in fixed.outputs %}<label class="channel-option"><input type="checkbox" name="channels" value="{{ output.value }}" {% if output.value in chosen_channels %}checked{% endif %}>{% include "jrc_channels/icon.html" with account=output.account %} <span>{{ output.account.jrc_channel.display_name|default:output.account.account_name }} · {{ output.name }}</span></label>{% endfor %}
                 </div>
                 <p class="help" data-no-channels>{% if not fixed.channels %}This client has no enabled channels yet. You can add them later on the content.{% else %}Leave empty for content without a channel; you can add channels later.{% endif %}</p>
             </fieldset>

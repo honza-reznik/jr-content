@@ -122,11 +122,36 @@ def matching_counter(secret: str, code: str, now: float | None = None) -> int | 
     return found
 
 
+# P2-B30 (JRC-41): the JR logo for authenticator apps that read the ``image`` parameter of the link
+# (FreeOTP, some others; Google Authenticator and Authy choose their own icon by the issuer). A stable
+# path without the static hash, so an app that stores the address keeps finding the file.
+LOGO_PATH = "img/jrc-logo-256.png"
+
+
+def account_label(user) -> str:
+    """What the authenticator app shows after "JR Content:": the person's name, otherwise the e-mail."""
+    return (user.name or "").strip() or user.email
+
+
+def logo_url() -> str:
+    """Absolute HTTPS address of the JR logo from ``JRC_PUBLIC_ORIGIN``, or "" when the origin is not HTTPS."""
+    from django.conf import settings
+
+    origin = (getattr(settings, "JRC_PUBLIC_ORIGIN", "") or "").rstrip("/")
+    if not origin.startswith("https://"):
+        return ""
+    return f"{origin}{settings.STATIC_URL}{LOGO_PATH}"
+
+
 @sensitive_variables()
 def otpauth_uri(user, secret: str) -> str:
-    label = quote(f"{ISSUER}:{user.email}")
-    params = urlencode({"secret": secret, "issuer": ISSUER}, quote_via=quote)
-    return f"otpauth://totp/{label}?{params}"
+    """The ``otpauth://`` link of the QR code: "JR Content: <name>" from the issuer "JR Content" (P2-B30, JRC-41)."""
+    label = quote(f"{ISSUER}: {account_label(user)}", safe="")
+    params = {"secret": secret, "issuer": ISSUER}
+    image = logo_url()
+    if image:
+        params["image"] = image
+    return f"otpauth://totp/{label}?{urlencode(params, quote_via=quote)}"
 
 
 def format_secret(secret: str) -> str:

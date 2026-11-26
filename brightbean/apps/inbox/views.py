@@ -9,6 +9,7 @@ from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
+from apps.members.access import effective_workspace_membership
 from apps.members.decorators import require_permission
 from apps.members.models import WorkspaceMembership
 from apps.notifications.engine import notify
@@ -80,11 +81,7 @@ def _get_workspace(request, workspace_id):
     workspace = get_object_or_404(Workspace, id=workspace_id)
     if not request.user.is_authenticated:
         raise PermissionDenied("Authentication required.")
-    has_membership = WorkspaceMembership.objects.filter(
-        user=request.user,
-        workspace=workspace,
-    ).exists()
-    if not has_membership:
+    if effective_workspace_membership(request.user, workspace) is None:
         raise PermissionDenied("You are not a member of this workspace.")
     return workspace
 

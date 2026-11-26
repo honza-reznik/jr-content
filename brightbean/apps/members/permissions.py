@@ -193,7 +193,17 @@ def can_release(workspace, status):
     return not release_blocker(workspace, status)
 
 
-def can_decide_at_step(membership, step):
+def approves_for_client(membership):
+    """May this person approve the client's step in the client's place (P2-B30, JRC-52, P-024)?
+
+    Only the owner and the admins of the organization (their workspace access is an
+    ``OrgAccessMembership``); their approval is recorded "on behalf of the client". Nobody else,
+    whatever their workspace role or custom permissions.
+    """
+    return bool(getattr(membership, "is_org_access", False))
+
+
+def can_decide_at_step(membership, step, *, approving=False):
     """Who may decide (approve / request changes / reject) on a copy waiting in ``step`` (P1-B25).
 
     The single rule behind every decision path: upstream approvals (single, bundled, bulk, chip),
@@ -201,6 +211,9 @@ def can_decide_at_step(membership, step):
     by custom permission grants: a viewer never decides, a client only at the client step of the
     two-stage workflow (team first, then client); the team decides every other review step. Copies
     left in ``pending_client`` after a switch to a single-stage mode stay decidable by the team.
+    ``approving``: the decision is an approval; at the client step an organization owner/admin may
+    then approve on behalf of the client (``approves_for_client``, P2-B30). Requesting changes and
+    rejecting there stay the client's.
     """
     if not membership or not membership.user.is_active or membership.workspace.is_archived:
         return False
@@ -210,8 +223,20 @@ def can_decide_at_step(membership, step):
     if membership.workspace_role == "client":
         return two_stage and step == "pending_client"
     if two_stage:
+        if step == "pending_client":
+            return approving and approves_for_client(membership)
         return step == "pending_review"
     return step in {"draft", "pending_review", "pending_client", "rejected", "changes_requested"}
+
+
+def decides_for_client(membership, step):
+    """Is a decision of ``membership`` at ``step`` taken on behalf of the client (recorded so, P2-B30)?"""
+    return (
+        step == "pending_client"
+        and membership is not None
+        and membership.workspace_role != "client"
+        and client_approval_required(membership.workspace)
+    )
 
 
 def can_comment(membership):

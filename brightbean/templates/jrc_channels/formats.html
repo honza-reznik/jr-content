@@ -1,0 +1,29 @@
+<details class="channel-editor" data-channel-formats>
+  <summary>Formats</summary>
+  <p class="profile-help">The first format is the default for new outputs. Removing a format keeps existing outputs.</p>
+  {% url 'jrc_channels:formats' workspace_id=workspace.id account_id=channel.account.pk as formats_url %}
+  {% for row in channel.formats %}
+  <div style="border-bottom:1px solid var(--border);padding:12px 0">
+    <strong>{{ channel.account.get_platform_display }} · {{ row.name }}{% if forloop.first %} · Default{% endif %}</strong>
+    {% if row.used %}<p class="profile-help">used by {{ row.used }} outputs</p>{% endif %}
+    <form method="post" action="{{ formats_url }}" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:center">
+      {% csrf_token %}<input type="hidden" name="format" value="{{ row.format }}">
+      <label><input type="checkbox" name="allows_images" value="1" {% if row.allows_images %}checked{% endif %}> Allows images</label>
+      <button class="profile-button" name="action" value="images">Save images</button>
+      {% if not forloop.first %}<button class="profile-button" name="action" value="default">Make default</button><button class="profile-button" name="action" value="up" aria-label="Move {{ row.name }} up">↑</button>{% endif %}
+      {% if not forloop.last %}<button class="profile-button" name="action" value="down" aria-label="Move {{ row.name }} down">↓</button>{% endif %}
+      <button class="profile-button" name="action" value="remove" {% if channel.formats|length == 1 %}disabled{% endif %}>Remove</button>
+    </form>
+  </div>
+  {% endfor %}
+  {% if channel.available_formats %}
+  <form method="post" action="{{ formats_url }}" class="profile-field" style="margin-top:12px" data-format-add>
+    {% csrf_token %}<input type="hidden" name="action" value="add">
+    <label for="format-{{ channel.account.pk }}">Add format</label>
+    <select id="format-{{ channel.account.pk }}" name="format">{% for row in channel.available_formats %}<option value="{{ row.format }}" data-allows-images="{{ row.allows_images|yesno:'1,0' }}">{{ channel.account.get_platform_display }} · {{ row.name }}</option>{% endfor %}</select>
+    <label style="margin:8px 0"><input type="checkbox" name="allows_images" value="1" style="width:auto;min-height:auto" {% if channel.available_formats.0.allows_images %}checked{% endif %}> Allows images</label>
+    <button class="profile-button" type="submit">Add format</button>
+  </form>
+  {% for row in channel.available_formats %}{% if row.used %}<p class="profile-help">{{ row.name }} (removed) · used by {{ row.used }} outputs</p>{% endif %}{% endfor %}
+  {% endif %}
+</details>

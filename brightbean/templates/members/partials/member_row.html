@@ -122,6 +122,10 @@
     </div>
 
     <!-- Row 2: Workspace Badges -->
+    {% if member.membership.org_role == "owner" or member.membership.org_role == "admin" %}
+    {# JR Content P2-B30 (JRC-55): the organization role gives this access, not a workspace membership; nothing to remove. #}
+    <p class="mt-2 text-xs" style="color: var(--text-tertiary);" data-testid="member-org-access">Full access to every workspace of the organization (as {{ member.membership.get_org_role_display|lower }}).</p>
+    {% endif %}
     {% if member.workspace_memberships %}
     <div class="flex items-center justify-start flex-wrap gap-2 mt-2">
         {% for wm in member.workspace_memberships %}

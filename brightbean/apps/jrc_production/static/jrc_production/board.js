@@ -23,12 +23,12 @@
     sessionStorage.removeItem(storageKey);
     if (previous) report(JSON.parse(previous));
   } catch { /* Browser storage may be disabled. */ }
-  // P2-B25: moving, approving and Trash go through the shared mover (stage-move.js), also used by the
+  // P2-B25: moving, approving and moving to Trash go through the shared mover (stage-move.js), also used by the
   // Stage field of the content detail. A card is described by its data attributes.
   const describe = card => ({
     id: card.dataset.post, stage: card.dataset.stage, canApprove: card.dataset.canApprove === '1',
     moves: [...card.querySelectorAll('[name=stage] option')].map(option => option.value),
-    title: card.querySelector('h3, .board-trash-title strong')?.textContent || 'Content', card,
+    title: card.querySelector('h3')?.textContent || 'Content', card,
   });
   const mover = window.jrcStageMove.create({
     url: root.dataset.boardActions,
@@ -43,17 +43,6 @@
   });
   const send = (cards, action, fields) => mover.send(cards.map(describe), action, fields);
   const openAction = (cards, target, kind) => mover.openAction(cards.map(describe), target, kind);
-  if (root.hasAttribute('data-trash-page')) {
-    root.addEventListener('click', async event => {
-      const item = event.target.closest('[data-post]');
-      if (event.target.closest('[data-restore]')) send([item], 'restore');
-      if (event.target.closest('[data-purge]') && await window.jrcUI.confirm('Permanently delete this content and its saved work? This cannot be undone.')) send([item], 'purge');
-      if (event.target.closest('#empty-trash') && await window.jrcUI.confirm('Permanently delete all content you may delete in Trash? This cannot be undone.')) {
-        send([...root.querySelectorAll('[data-post]:has([data-purge])')], 'purge');
-      }
-    });
-    return;
-  }
   const grid = root.querySelector('.board-grid');
   const cards = () => [...grid.querySelectorAll('.board-card')];
   const visible = () => cards().filter(card => card.querySelector('.board-select') && !card.hidden && card.getClientRects().length);

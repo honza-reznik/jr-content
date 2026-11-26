@@ -5,7 +5,8 @@ from uuid import UUID
 from django.contrib.auth import get_user_model
 from django.http import Http404
 
-from .models import OrgMembership, WorkspaceMembership
+from .access import effective_workspace_membership
+from .models import OrgMembership
 from .services import default_workspace_membership
 
 # A write on a URL without a workspace or organization in it must name its
@@ -99,8 +100,9 @@ class RBACMiddleware:
             # keeps its own default (the page stores it, so MCP follows); only when they
             # have no usable workspace there does the rule run across all organizations
             # and the selection follows the workspace, so the web never shows an empty
-            # page while OAuth/MCP work elsewhere. An organization owner/admin without a
-            # workspace in the selected organization administers it without one.
+            # page while OAuth/MCP work elsewhere. An organization owner/admin works in every
+            # workspace of the organization (P2-B30); only when it has none (all archived or
+            # none created yet) do they administer it without one.
             selected_id = request.session.get("active_organization_id")
             selected = next((m for m in memberships if str(m.organization_id) == selected_id), None)
             first = None
@@ -176,15 +178,8 @@ class RBACMiddleware:
         request.workspace = None
         request.workspace_membership = None
 
-        ws_membership = (
-            WorkspaceMembership.objects.filter(
-                user=request.user,
-                workspace_id=workspace_id,
-                workspace__organization__deleted_at__isnull=True,
-            )
-            .select_related("workspace__organization", "custom_role")
-            .first()
-        )
+        # P2-B30: a stored membership, or the full access of an organization owner/admin (one rule, ``access``).
+        ws_membership = effective_workspace_membership(request.user, workspace_id)
         # A guessed workspace URL must not reveal whether the client exists, including upstream pages.
         # Members with an insufficient role still get 403 from the view's permission check.
         if not ws_membership:

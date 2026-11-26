@@ -13,7 +13,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods
 
-from apps.members.models import WorkspaceMembership
+from apps.members.access import accessible_workspaces
 
 from .client import FreeFrameUserClient
 from .models import VideoAccount, VideoAsset, VideoProject
@@ -54,17 +54,18 @@ def target_workspace_ids(next_path):
 
 
 def has_video_access(user, next_path):
-    """The same rule FreeFrame applies after sign-in: an active membership in every client the page shows.
+    """The same rule FreeFrame applies after sign-in: access to every active client the page shows.
 
-    Synchronization (``services.sync_workspace``) makes exactly these members project members in
+    Access is a membership or the full access of an organization owner/admin (``accessible_workspaces``,
+    P2-B30). Synchronization (``services.sync_workspace``) makes exactly these people project members in
     FreeFrame. Checking it here gives a refused person one clear answer instead of a FreeFrame page
     that waits for data it is not allowed to load ("Loading asset...").
     """
-    memberships = WorkspaceMembership.objects.filter(user=user, workspace__is_archived=False)
-    if not memberships.exists():
+    workspaces = accessible_workspaces(user)
+    if not workspaces.exists():
         return False
     needed = target_workspace_ids(next_path)
-    return not needed or memberships.filter(workspace_id__in=needed).count() == len(needed)
+    return not needed or workspaces.filter(pk__in=needed).count() == len(needed)
 
 
 def _no_access(request):

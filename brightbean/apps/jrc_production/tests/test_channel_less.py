@@ -112,7 +112,7 @@ def test_add_remove_channels_preserves_stage_and_script(client, workspace, user)
     assert not post.platform_posts.exists() and post.jrc_texts.get().pk == script.pk
     assert pipeline_stage(post) == "editing"
     client.force_login(user)
-    assert client.post(detail(post), {"action": "add_channel", "channel": account.pk}).status_code == 302
+    assert client.post(detail(post), {"action": "add_channel", "channel": f"{account.pk}:story"}).status_code == 302
     variant = post.platform_posts.get()
     assert client.post(detail(post), {"action": "remove_channel", "platform_post": variant.pk}).status_code == 302
     assert not post.platform_posts.exists()
@@ -127,9 +127,13 @@ def test_cannot_remove_channel_with_saved_work(workspace, user, history):
         texts.save_caption(post.pk, variant.pk, user, "Saved caption")
     else:
         VideoAsset.objects.create(platform_post=variant, ff_asset_id=uuid.uuid4())
-    with pytest.raises(ValidationError, match="caption history, video or thumbnails"):
-        remove_content_channel(post, variant.pk, user)
-    assert PlatformPost.objects.filter(pk=variant.pk).exists()
+    remove_content_channel(post, variant.pk, user)
+    assert not PlatformPost.objects.filter(pk=variant.pk).exists()
+    assert PlatformPost.all_objects.filter(pk=variant.pk, trashed_at__isnull=False).exists()
+    if history == "caption":
+        assert variant.jrc_texts.get().versions.filter(text="Saved caption").exists()
+    else:
+        assert VideoAsset.objects.filter(platform_post=variant).exists()
 
 
 @pytest.mark.parametrize(
@@ -167,13 +171,12 @@ def test_review_requires_channel_and_locks_channel_changes(workspace, user):
     post = create_content(workspace, "Review", user)
     variant = add_content_channel(post, account.pk, user)
     post = move_content(post, "review", user, expected_stage="idea")
-    for operation in (
-        lambda: remove_content_channel(post, variant.pk, user),
-        lambda: add_content_channel(post, other.pk, user),
-    ):
-        with pytest.raises(ValidationError, match="back to Editing"):
-            operation()
-    assert post.platform_posts.count() == 1
+    with pytest.raises(ValidationError, match="back to Editing"):
+        add_content_channel(post, other.pk, user)
+    # Explicit output deletion follows the deletion permission, independently of adding channels.
+    remove_content_channel(post, variant.pk, user)
+    assert post.platform_posts.count() == 0
+    assert PlatformPost.all_objects.filter(pk=variant.pk, trashed_at__isnull=False).exists()
 
 
 def test_unassigned_list_filters_counts_and_no_calendar_date(client, workspace, user):

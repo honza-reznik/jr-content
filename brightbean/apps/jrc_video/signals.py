@@ -4,7 +4,8 @@ from django.db import transaction
 from django.db.models.signals import post_delete, post_save, pre_delete, pre_save
 from django.dispatch import receiver
 
-from apps.members.models import WorkspaceMembership
+from apps.members.access import FULL_ACCESS_ORG_ROLES
+from apps.members.models import OrgMembership, WorkspaceMembership
 from apps.organizations.models import Organization
 from apps.workspaces.models import Workspace
 
@@ -49,6 +50,39 @@ def membership_changed(sender, instance, using, raw=False, origin=None, **kwargs
         queue_workspace(previous, using=using)
 
 
+@receiver(pre_save, sender=OrgMembership)
+def org_membership_changing(sender, instance, using, raw=False, **kwargs):
+    if raw or not getattr(settings, "JRC_FF_SYNC_ENABLED", False):
+        return
+    instance._jrc_previous_org_role = (
+        OrgMembership.objects.using(using).filter(pk=instance.pk).values_list("org_role", flat=True).first()
+    )
+
+
+@receiver(post_save, sender=OrgMembership)
+@receiver(post_delete, sender=OrgMembership)
+def org_membership_changed(sender, instance, using, raw=False, origin=None, **kwargs):
+    """The owner/admin of an organization is a FreeFrame member of all its workspaces (P2-B30, JRC-55).
+
+    Gaining or losing that role (or the organization membership) changes the project members of
+    every workspace of the organization, so each one is synchronized again.
+    """
+    if raw or not getattr(settings, "JRC_FF_SYNC_ENABLED", False):
+        return
+    if getattr(origin, "model", type(origin)) in {Organization, get_user_model()}:
+        # Deleting the organization revokes through its workspaces; deleting the person revokes the account.
+        return
+    # The role before the change (saves only) and the role of the row now saved or just deleted: a deleted
+    # owner/admin row loses the access with its own role, whether or not pre_save ever saw it.
+    roles = {getattr(instance, "_jrc_previous_org_role", None), instance.org_role}
+    if not roles & set(FULL_ACCESS_ORG_ROLES):
+        return
+    for workspace_id in (
+        Workspace.objects.using(using).filter(organization_id=instance.organization_id).values_list("pk", flat=True)
+    ):
+        queue_workspace(workspace_id, using=using)
+
+
 @receiver(post_save, sender=Workspace)
 def workspace_changed(sender, instance, using, raw=False, **kwargs):
     if (
@@ -65,10 +99,20 @@ def user_changed(sender, instance, using, raw=False, update_fields=None, **kwarg
         return
     if update_fields and not {"name", "email", "is_active"}.intersection(update_fields):
         return
-    for workspace_id in instance.workspace_memberships.values_list("workspace_id", flat=True):
+    # P2-B30: also the workspaces the person reaches as an organization owner/admin.
+    workspace_ids = set(instance.workspace_memberships.values_list("workspace_id", flat=True))
+    workspace_ids.update(
+        Workspace.objects.using(using)
+        .filter(
+            organization__memberships__user=instance,
+            organization__memberships__org_role__in=FULL_ACCESS_ORG_ROLES,
+        )
+        .values_list("pk", flat=True)
+    )
+    for workspace_id in sorted(workspace_ids, key=str):
         queue_workspace(workspace_id, using=using)
     # Accounts without memberships must still be disabled when blocked.
-    if VideoAccount.objects.using(using).filter(user=instance).exists() and not instance.workspace_memberships.exists():
+    if VideoAccount.objects.using(using).filter(user=instance).exists() and not workspace_ids:
         # Durable retry marker first; the API call runs after the commit and a failure
         # must not turn into an error page.
         queue_account(instance.pk, using=using)

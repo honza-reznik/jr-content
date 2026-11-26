@@ -329,13 +329,9 @@ def oauth_callback(request, platform):
     workspace_id = state_data["workspace_id"]
 
     # Re-check workspace membership - user may have lost access during OAuth
-    from apps.members.models import WorkspaceMembership
+    from apps.members.access import effective_workspace_membership
 
-    ws_membership = (
-        WorkspaceMembership.objects.filter(user=request.user, workspace_id=workspace_id)
-        .select_related("workspace")
-        .first()
-    )
+    ws_membership = effective_workspace_membership(request.user, workspace_id)
     if not ws_membership:
         raise PermissionDenied("You no longer have access to this workspace.")
     # The callback URL has no workspace in it, so request.org is only the
@@ -504,18 +500,11 @@ def select_account(request):
         return redirect("dashboard")
 
     workspace_id = page_data["workspace_id"]
-    from apps.members.models import WorkspaceMembership
+    from apps.members.access import effective_workspace_membership
 
-    ws_membership = (
-        WorkspaceMembership.objects.filter(
-            user=request.user,
-            workspace_id=workspace_id,
-            workspace__is_archived=False,
-            workspace__organization__deleted_at__isnull=True,
-        )
-        .select_related("custom_role")
-        .first()
-    )
+    ws_membership = effective_workspace_membership(request.user, workspace_id)
+    if ws_membership is not None and ws_membership.workspace.is_archived:
+        ws_membership = None
     if not ws_membership or not ws_membership.effective_permissions.get("manage_social_accounts", False):
         _discard_page_select_flow(request, flow_id)
         raise PermissionDenied("You no longer have permission to manage social accounts in this workspace.")

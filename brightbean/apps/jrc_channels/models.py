@@ -23,11 +23,19 @@ class ChannelProfile(models.Model):
     icon = models.ImageField(upload_to=icon_path, blank=True)
     favicon = models.ImageField(upload_to=icon_path, blank=True)
     color = models.CharField(max_length=7, blank=True, default="", validators=[validate_hex_color])
+    output_formats = models.JSONField(default=list)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
         return self.display_name or self.social_account.get_platform_display()
+
+    def save(self, *args, **kwargs):
+        if self._state.adding and not self.output_formats:
+            from apps.composer.output_formats import initial_channel_formats
+
+            self.output_formats = initial_channel_formats(self.social_account.platform)
+        return super().save(*args, **kwargs)
 
     @property
     def effective_icon(self):

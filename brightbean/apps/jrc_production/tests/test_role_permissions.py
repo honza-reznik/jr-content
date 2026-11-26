@@ -16,7 +16,7 @@ from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production.models import StageChange
 from apps.jrc_production.services import create_content, move_content
 from apps.jrc_texts import services as texts
-from apps.members.models import WorkspaceMembership
+from apps.members.models import OrgMembership, WorkspaceMembership
 
 pytestmark = pytest.mark.django_db
 ROLES = ["owner", "manager", "editor", "contributor", "client", "viewer"]
@@ -103,6 +103,9 @@ def test_rest_notes_follow_current_role_even_for_preexisting_key(workspace, user
         permissions=["create_posts", "view_analytics"],
     )
     WorkspaceMembership.objects.filter(workspace=workspace, user=user).update(workspace_role=role)
+    # P2-B30: as organization owner the issuer would keep owner rights in every workspace; the workspace
+    # role decides only for a regular organization member.
+    OrgMembership.objects.filter(user=user, organization=workspace.organization).update(org_role="member")
     http = Client(HTTP_AUTHORIZATION=f"Bearer {issued.plaintext_token}")
     response = http.get(f"/api/v1/posts/{content.pk}", secure=True)
     assert response.status_code == 200, response.content

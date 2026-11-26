@@ -2,7 +2,7 @@
 
 from django.core.exceptions import ValidationError
 
-from apps.members.models import WorkspaceMembership
+from apps.members.access import effective_workspace_membership
 
 from .models import EventType
 
@@ -25,13 +25,10 @@ def protect_note_body(notification):
         return notification
 
     try:
-        membership = WorkspaceMembership.objects.filter(
-            workspace_id=notification.data.get("workspace_id"),
-            workspace__is_archived=False,
-            user_id=notification.user_id,
-            user__is_active=True,
-        ).first()
+        membership = effective_workspace_membership(notification.user, notification.data.get("workspace_id"))
     except (ValidationError, ValueError, TypeError):
+        membership = None
+    if membership is not None and (membership.workspace.is_archived or not membership.user.is_active):
         membership = None
 
     can_read = membership is not None and (

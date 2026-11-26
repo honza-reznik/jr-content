@@ -15,6 +15,7 @@ from django.views.decorators.http import require_http_methods, require_POST
 from apps.accounts.signup_links import custom_signup_url, signup_allowed
 from apps.common.validators import clean_display_name
 from apps.composer.models import PlatformPost, Post, Tag
+from apps.members.access import has_full_org_access
 from apps.members.decorators import require_org_role
 from apps.members.middleware import activate_organization
 from apps.members.models import OrgMembership, WorkspaceMembership
@@ -136,12 +137,19 @@ def workspaces_view(request):
     # Build workspace data with members and current user's role
     workspace_data = []
     archived_data = []
+    # P2-B30 (JRC-55): the organization owner/admin manages every workspace (``apps.members.access``);
+    # ``members`` stays the stored memberships, the organization access is not listed as one.
+    full_access = has_full_org_access(request.org_membership)
     for ws in workspaces:
         members = list(ws.memberships.all())
         user_membership = next((m for m in members if m.user_id == request.user.id), None)
-        can_manage = user_membership and user_membership.workspace_role in (
-            WorkspaceMembership.WorkspaceRole.OWNER,
-            WorkspaceMembership.WorkspaceRole.MANAGER,
+        can_manage = full_access or (
+            user_membership is not None
+            and user_membership.workspace_role
+            in (
+                WorkspaceMembership.WorkspaceRole.OWNER,
+                WorkspaceMembership.WorkspaceRole.MANAGER,
+            )
         )
         entry = {
             "workspace": ws,

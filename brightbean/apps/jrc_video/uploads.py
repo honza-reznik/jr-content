@@ -21,7 +21,7 @@ from django.utils import timezone
 from apps.composer.models import PlatformPost
 from apps.jrc_production.notifications import notify_video_version
 from apps.jrc_texts import services as text_services
-from apps.members.models import WorkspaceMembership
+from apps.members.access import effective_workspace_membership
 
 from .client import FreeFrameClient, FreeFrameError, FreeFrameUserClient
 from .models import VideoAccount, VideoAsset, VideoProject, VideoVersion
@@ -325,7 +325,7 @@ def _own_version(user, workspace, post, version_id, *, uploading=True):
 
 
 def _require_current_editor(user, post):
-    membership = WorkspaceMembership.objects.filter(user=user, workspace=post.workspace).first()
+    membership = effective_workspace_membership(user, post.workspace)
     if not can_upload(post, membership):
         raise UploadError("You cannot upload video for this content.", 403)
 

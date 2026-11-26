@@ -7,15 +7,14 @@ from django.utils import timezone
 from apps.approvals import services as approvals
 from apps.approvals.models import PostComment
 from apps.composer.models import PlatformPost, Post
-from apps.composer.services import children_are_locked, remove_platform_posts, sync_post_scheduled_at
+from apps.composer.services import children_are_locked, sync_post_scheduled_at
 from apps.jrc_channels.models import ChannelProfile
-from apps.members.models import WorkspaceMembership
+from apps.members.access import effective_workspace_membership
 from apps.members.note_visibility import note_audience
 from apps.members.permissions import (
     can_publish_directly,
     can_schedule,
     can_unschedule,
-    content_delete_blocker,
     is_planned,
     release_blocker,
     review_available,
@@ -143,7 +142,11 @@ def create_content(
         raise ValidationError("Choose a stage this content can start in.")
     if publish_at is not None and timezone.is_naive(publish_at):
         raise ValidationError("Choose a valid publication date and time.")
-    ids = {str(value) for value in social_account_ids}
+    from apps.composer.output_formats import channel_default, channel_formats
+    from apps.composer.services import add_platform_post
+
+    choices = [parse_output_choice(value) for value in social_account_ids]
+    ids = {account_id for account_id, _ in choices}
     channels = list(
         ChannelProfile.objects.filter(social_account__workspace=workspace, is_enabled=True)
         .select_related("social_account")
@@ -152,15 +155,25 @@ def create_content(
     selected = [channel.social_account for channel in channels if str(channel.social_account_id) in ids]
     if {str(account.pk) for account in selected} != ids:
         raise ValidationError("Choose enabled channels of this client.")
+    accounts = {str(account.pk): account for account in selected}
+    outputs = set()
+    for account_id, output_format in choices:
+        account = accounts[account_id]
+        output_format = output_format or channel_default(account)
+        if output_format not in channel_formats(account):
+            raise ValidationError("Choose a format this channel offers.")
+        outputs.add((account_id, output_format))
     post = create_post(
         workspace=workspace,
         title=title,
         author=user,
         caption="",
-        social_accounts=selected,
+        social_accounts=[],
         proposed_publish_at=None if stage == PipelineStage.READY else publish_at,
     )
     PostProduction.objects.create(post=post, stage_changed_by=user)
+    for account_id, output_format in sorted(outputs):
+        add_platform_post(post, accounts[account_id], output_format=output_format)
     if description:
         from apps.jrc_texts.services import create_initial_concept
 
@@ -244,7 +257,7 @@ def _lock_channel_content(post, user):
 
 @transaction.atomic
 def add_content_channel(post, account_id, user, output_format=""):
-    """Add one output (channel + format) to the content; the format defaults to the platform's first.
+    """Add one output (channel + format), using the channel's configured default when omitted.
 
     P2-B14: a channel may carry several outputs of one content, one per format (YouTube · Video and
     YouTube · Shorts). Adding an output that already exists returns it instead of a duplicate.
@@ -261,13 +274,14 @@ def add_content_channel(post, account_id, user, output_format=""):
     )
     if channel is None:
         raise ValidationError("Choose an enabled channel of this client.")
-    platform = channel.social_account.platform
-    output_format = output_format or output_formats.default_format(platform)
-    if not output_formats.is_allowed(platform, output_format):
+    output_format = output_format or output_formats.channel_default(channel.social_account)
+    if output_format not in output_formats.channel_formats(channel.social_account):
         raise ValidationError("Choose a format this channel offers.")
     existing = post.platform_posts.filter(social_account_id=account_id, output_format=output_format).first()
     if existing:
         return existing
+    if PlatformPost.all_objects.filter(post=post, social_account_id=account_id, output_format=output_format).exists():
+        raise ValidationError("This output is in Trash. Restore it before adding it again.")
     if post.platform_posts.filter(social_account_id=account_id).exists():
         from apps.calendar.models import QueueEntry
 
@@ -321,7 +335,7 @@ def addable_outputs(post):
     """Enabled channel + format pairs the content does not have yet, for the output field of the detail."""
     from apps.composer import output_formats
 
-    taken = set(post.platform_posts.values_list("social_account_id", "output_format"))
+    taken = set(PlatformPost.all_objects.filter(post=post).values_list("social_account_id", "output_format"))
     options = []
     channels = list(
         ChannelProfile.objects.filter(social_account__workspace=post.workspace, is_enabled=True)
@@ -331,7 +345,7 @@ def addable_outputs(post):
     group_labels = _channel_labels(channels)
     for channel in channels:
         account = channel.social_account
-        for output_format, name in output_formats.formats_for(account.platform).items():
+        for output_format, name in output_formats.channel_formats(account).items():
             if (account.pk, output_format) in taken:
                 continue
             platform_name = (
@@ -362,26 +376,20 @@ def parse_output_choice(value):
 
 @transaction.atomic
 def remove_content_channel(post, platform_post_id, user):
-    """Remove one channel copy (JR detail and REST); the one deletion rule applies (P1-B37)."""
-    post = _lock_channel_content(post, user)
-    variants = post.platform_posts.filter(pk=platform_post_id)
-    if not variants.exists():
+    """Move one output to Trash (JR detail and REST), preserving content and saved work."""
+    from .trash import trash_output
+
+    variant = PlatformPost.objects.filter(pk=platform_post_id, post=post).first()
+    if variant is None:
         raise ValidationError("Choose a channel of this content.")
-    blocker = content_delete_blocker(content_membership(post.workspace, user), post, list(variants))
-    if blocker:
-        raise PermissionDenied(blocker)
-    remove_platform_posts(variants)
+    trash_output(variant, user)
 
 
 def content_membership(workspace, user):
     if not user or not user.is_authenticated or not user.is_active:
         raise PermissionDenied("Sign in to access content.")
-    membership = (
-        WorkspaceMembership.objects.filter(user=user, workspace=workspace, workspace__is_archived=False)
-        .select_related("custom_role")
-        .first()
-    )
-    if membership is None:
+    membership = effective_workspace_membership(user, workspace)
+    if membership is None or membership.workspace.is_archived:
         raise PermissionDenied("You do not have access to this client.")
     return membership
 
@@ -395,13 +403,14 @@ def can_create_content(membership):
     return is_client(membership) or membership.effective_permissions.get("create_posts", False)
 
 
-def can_decide(post, membership, statuses=None):
+def can_decide(post, membership, statuses=None, *, approving=False):
     """May this member approve or request changes right now (F7-B02)?
 
     One rule for both decisions, used by ``available_moves`` and the Approval card. Single-stage
     workspaces let team members with ``approve_posts`` decide on content in review. In the two-stage
     mode (internal, then client) the team decides while the content waits for the team and the
-    client only after the team has approved it.
+    client only after the team has approved it. ``approving``: the question is about approving; an
+    organization owner/admin may also approve the client's step on behalf of the client (P2-B30).
     """
     if statuses is None:
         statuses = {pp.status for pp in post.platform_posts.all()}
@@ -410,7 +419,7 @@ def can_decide(post, membership, statuses=None):
     if not statuses or not statuses <= {"pending_review", "pending_client", "approved"}:
         return False
     pending = statuses - {"approved"}
-    return bool(pending) and all(can_decide_at_step(membership, step) for step in pending)
+    return bool(pending) and all(can_decide_at_step(membership, step, approving=approving) for step in pending)
 
 
 def available_moves(post, membership):
@@ -433,7 +442,7 @@ def available_moves(post, membership):
                 moves.append(ProductionStage.EDITING)
         else:
             moves.append(ProductionStage.EDITING)
-    if can_decide(post, membership, statuses):
+    if can_decide(post, membership, statuses, approving=True):
         moves.append(PipelineStage.APPROVED)
     if (
         children

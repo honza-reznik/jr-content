@@ -10,7 +10,7 @@ from apps.jrc_texts.models import TextVersion
 from apps.jrc_texts.services import can_edit_text
 from apps.jrc_video.client import FreeFrameError, FreeFrameUserClient
 from apps.jrc_video.models import VideoAsset
-from apps.members.models import WorkspaceMembership
+from apps.members.access import effective_memberships
 
 MAX_VIDEO_REQUESTS = 25
 
@@ -26,10 +26,7 @@ def search_content(posts, user, query):
         if any(needle in (copy.platform_specific_caption or "").casefold() for copy in post.platform_posts.all()):
             matches.add(post.pk)
     ids = [post.pk for post in posts]
-    memberships = {
-        membership.workspace_id: membership
-        for membership in WorkspaceMembership.objects.filter(user=user, workspace_id__in=by_workspace)
-    }
+    memberships = effective_memberships(user, by_workspace)
     editable_ids = [post.pk for post in posts if can_edit_text(post, memberships[post.workspace_id])]
     # get_version also requires current editing rights to read one's own private draft.
     versions = TextVersion.objects.filter(document__post_id__in=ids).filter(
@@ -69,7 +66,7 @@ def search_content(posts, user, query):
     # FreeFrame has no search over many assets: one request per video. Videos of content that already
     # matched are skipped and the number of requests is capped, newest videos first.
     videos = list(
-        VideoAsset.objects.filter(platform_post__post_id__in=ids)
+        VideoAsset.objects.filter(platform_post__post_id__in=ids, platform_post__trashed_at__isnull=True)
         .exclude(platform_post__post_id__in=matches)
         .order_by("-created_at")
         .values_list("ff_asset_id", "platform_post__post_id")[: MAX_VIDEO_REQUESTS + 1]

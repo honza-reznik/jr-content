@@ -314,7 +314,9 @@ def test_new_content_page_prefills_the_calendar_slot(http, workspace, channel):
     assert response.status_code == 200
     assert response.context["fixed"]["workspace"] == workspace
     assert 'value="2030-01-02T08:15"' in html
-    assert re.search(rf'value="{channel.pk}" checked', html)
+    from apps.composer.output_formats import channel_default
+
+    assert re.search(rf'value="{channel.pk}:{channel_default(channel)}" checked', html)
     stages = [value for value, _ in response.context["fixed"]["stages"]]
     assert stages == ["idea", "script", "shooting", "editing", "review", "ready"]
 

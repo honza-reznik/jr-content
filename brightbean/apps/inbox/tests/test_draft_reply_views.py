@@ -7,7 +7,7 @@ import pytest
 from django.utils import timezone
 
 from apps.inbox.models import InboxMessage, InboxReply
-from apps.members.models import WorkspaceMembership
+from apps.members.models import OrgMembership, WorkspaceMembership
 from apps.social_accounts.models import SocialAccount
 
 
@@ -70,6 +70,8 @@ def test_save_reply_draft_creates_draft(client, workspace, account, message, org
 @pytest.mark.django_db
 def test_save_reply_draft_denied_for_viewer(client, workspace, account, message, org_owner, user):
     _member(workspace, user, WorkspaceMembership.WorkspaceRole.VIEWER)
+    # P2-B30: an organization owner works as owner in every workspace; the viewer role binds a member.
+    OrgMembership.objects.filter(user=user, organization=workspace.organization).update(org_role="member")
     client.force_login(user)
 
     resp = client.post(_url(workspace, f"{message.id}/reply/draft/"), {"body": "nope"})
@@ -111,6 +113,8 @@ def test_send_reply_draft_failure_keeps_failed_row(client, workspace, account, m
 @pytest.mark.django_db
 def test_send_reply_draft_denied_for_viewer(client, workspace, account, message, org_owner, user):
     _member(workspace, user, WorkspaceMembership.WorkspaceRole.VIEWER)
+    # P2-B30: an organization owner works as owner in every workspace; the viewer role binds a member.
+    OrgMembership.objects.filter(user=user, organization=workspace.organization).update(org_role="member")
     client.force_login(user)
     reply = InboxReply.objects.create(inbox_message=message, body="ready")
 

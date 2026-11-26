@@ -83,7 +83,7 @@ Shows all draft platform posts in a table. Loaded via HTMX into #tab-content.
                     {% endif %}
                 </td>
                 <td class="px-4 py-3 text-right" @click.stop>
-                    {% include "calendar/partials/_post_actions_menu.html" with post_id=pp.post_id account_id=pp.social_account_id %}
+                    {% include "calendar/partials/_post_actions_menu.html" with post_id=pp.post_id output_id=pp.id output_title=pp.output_title %}
                 </td>
             </tr>
             {% endfor %}
