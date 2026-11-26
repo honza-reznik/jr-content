@@ -31,32 +31,15 @@
     if (previous) { const saved = JSON.parse(previous); report(saved.rows || saved, saved.summary); }
   } catch { /* Browser storage may be disabled. */ }
 
-  // items: [{id, stage, title}]; returns the per-item results (also for a lost connection).
-  async function send(items, action, fields = {}) {
-    if (busy || !items.length) return null;
-    busy = true;
-    root.setAttribute('aria-busy', 'true');
-    const rows = [];
-    try {
-      for (let offset = 0; offset < items.length; offset += 100) {
-        const chunk = items.slice(offset, offset + 100);
-        const response = await fetch(root.dataset.boardActions, {
-          method: 'POST', credentials: 'same-origin', signal: AbortSignal.timeout(90000),
-          headers: { 'Content-Type': 'application/json', 'X-CSRFToken': document.querySelector('[name=csrfmiddlewaretoken]').value },
-          body: JSON.stringify({ action, items: chunk.map(item => ({ id: item.id, expected_stage: item.stage })), ...fields }),
-        });
-        if (!response.ok) throw new Error('The action could not be completed. Refresh the page and check the items before trying again.');
-        const data = await response.json();
-        for (const row of data.results) rows.push({ ...row, title: chunk.find(item => item.id === row.id)?.title || 'Content' });
-      }
-    } catch (error) {
-      rows.push({ ok: false, title: 'Connection', message: error.message || 'Connection lost. Refresh the board to check the result.' });
-    } finally {
-      busy = false;
-      root.removeAttribute('aria-busy');
-    }
-    return rows;
-  }
+  // P2-INT5: requests and the move window come from the shared mover (stage-move.js, P2-B25), which also
+  // serves the Stage field of the content detail; the board keeps its notices, Undo and reload (P2-B23).
+  // items: [{id, stage, title}]; send returns the per-item results (also for a lost connection).
+  const mover = window.jrcStageMove.create({
+    url: root.dataset.boardActions,
+    onBusy: on => { busy = on; if (on) root.setAttribute('aria-busy', 'true'); else root.removeAttribute('aria-busy'); },
+    onSubmit: (items, action, fields) => act(items.map(entry => entry.card), action, fields),
+  });
+  const send = (items, action, fields = {}) => mover.send(items, action, fields);
   function reloadWith(rows, summary) {
     try { sessionStorage.setItem(storageKey, JSON.stringify({ rows, summary })); } catch { /* Shown below instead. */ }
     location.reload();
@@ -212,55 +195,14 @@
     notice.insertBefore(undo, notice.querySelector('.jrc-notice-close'));
   }
 
-  const dialog = document.getElementById('board-action-dialog');
-  const stage = document.getElementById('action-stage');
-  let actionCards = [], actionKind = 'move';
-  function actionFields() {
-    document.getElementById('action-comment-wrap').hidden = stage.value !== 'approved'
-      || (actionKind !== 'approve' && actionCards.every(card => card.dataset.canApprove !== '1'));
-    document.getElementById('action-date-wrap').hidden = stage.value !== 'ready';
-    document.getElementById('action-date').required = stage.value === 'ready';
-    document.getElementById('board-action-hint').textContent = stage.value === 'approved'
-      ? (actionKind === 'approve' || actionCards.every(card => card.dataset.canApprove === '1') ? 'Confirm approval. Each item follows this client’s review steps. Items you cannot approve stay in place with the reason.' : 'Eligible items will be sent for approval; no review step is skipped.')
-      : 'Each item is checked separately. Items that cannot move stay in their stage with the reason.';
-  }
-  function openAction(chosen, target = '', kind = 'move') {
-    if (!chosen.length || busy) return;
-    actionCards = chosen;
-    actionKind = kind;
-    const choices = chosen.length === 1 ? movesOf(chosen[0]) : null;
-    for (const option of stage.options) option.disabled = choices !== null && !choices.includes(option.value);
-    if (target) stage.value = target;
-    else stage.value = [...stage.options].find(option => !option.disabled)?.value || 'idea';
-    stage.disabled = Boolean(target);
-    document.getElementById('action-date').value = '';
-    document.getElementById('action-comment').value = '';
-    document.getElementById('board-action-title').textContent = `${stage.value === 'approved' ? 'Approve / request approval' : 'Move content'} · ${plural(chosen.length, 'item')}`;
-    actionFields();
-    ui.refresh(dialog);
-    dialog.showModal();
-  }
-  stage.addEventListener('change', () => {
-    document.getElementById('board-action-title').textContent = `${stage.value === 'approved' ? 'Approve / request approval' : 'Move content'} · ${plural(actionCards.length, 'item')}`;
-    actionFields();
-  });
-  document.getElementById('cancel-board-action').addEventListener('click', () => dialog.close());
-  document.getElementById('board-action-form').addEventListener('submit', event => {
-    event.preventDefault();
-    dialog.close();
-    act(actionCards, actionKind, { stage: stage.value, scheduled_at: document.getElementById('action-date').value, comment: document.getElementById('action-comment').value });
-  });
+  // The window and the move rule are shared with the detail's Stage (stage-move.js).
+  const describe = card => ({ ...item(card), canApprove: card.dataset.canApprove === '1', moves: movesOf(card), card });
+  const openAction = (chosen, target = '', kind = 'move') => mover.openAction(chosen.map(describe), target, kind);
   bar?.querySelector('[data-bulk-move]')?.addEventListener('click', () => openAction(selected()));
   bar?.querySelector('[data-bulk-approve]')?.addEventListener('click', () => openAction(selected(), 'approved', 'approve'));
   bar?.querySelector('[data-bulk-trash]')?.addEventListener('click', () => trash(selected()));
-  // A move to Approved needs a comment field, Ready a date; elsewhere the move is made at once. When no
-  // card may make the move, it is sent anyway so the server explains why (JRC-6).
-  function moveTo(chosen, target) {
-    chosen = chosen.filter(card => card.dataset.stage !== target);
-    if (!chosen.length) return;
-    if (['approved', 'ready'].includes(target) && chosen.some(card => movesOf(card).includes(target))) openAction(chosen, target);
-    else act(chosen, 'move', { stage: target });
-  }
+  // Approved needs the comment field, Ready the date; a move nobody may make is sent so the server says why.
+  const moveTo = (chosen, target) => mover.move(chosen.map(describe), target);
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !event.defaultPrevented && menu.hidden && !dialogOpen() && selected().length) {
       clearSelection();

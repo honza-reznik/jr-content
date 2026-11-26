@@ -18,7 +18,7 @@ Context: posts, workspace.
         <tbody>
             {% for post in posts %}
             <tr class="border-b border-stone-100 hover:bg-stone-50 transition-colors duration-100 cursor-pointer"
-                @click="window.location='{% url 'jrc_production:content_detail' workspace_id=workspace.id post_id=post.id %}?tab=publish'">
+                @click="window.location='{% url 'jrc_production:content_detail' workspace_id=workspace.id post_id=post.id %}'">
                 <td class="px-4 py-3">
                     <span class="post-chip pipeline-stage-{{ post.pipeline_stage }} inline-flex">
                         <span class="chip-dot"></span>
@@ -34,7 +34,7 @@ Context: posts, workspace.
                     {% endif %}
                 </td>
                 <td class="px-4 py-3 text-sm text-stone-600 max-w-xs truncate">
-                    <a href="{% url 'jrc_production:content_detail' workspace_id=workspace.id post_id=post.id %}?tab=publish"
+                    <a href="{% url 'jrc_production:content_detail' workspace_id=workspace.id post_id=post.id %}"
                        class="text-inherit hover:text-accent-700 underline decoration-transparent hover:decoration-current">
                         {{ post.title|default:post.caption_snippet|default:"(no caption)" }}
                     </a>

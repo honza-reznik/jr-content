@@ -51,6 +51,42 @@ def pipeline_stage(post):
     return _STATUS_TO_STAGE[status]
 
 
+# P2-B25 (JRC-28): the detail tab of each phase, in the order the content goes through them.
+_WAITING_FOR_APPROVAL = {PlatformPost.Status.PENDING_REVIEW, PlatformPost.Status.PENDING_CLIENT}
+_APPROVED_OR_LATER = {PipelineStage.APPROVED, PipelineStage.READY, PipelineStage.PUBLISHED}
+
+
+def latest_phase_tab(post):
+    """The detail tab of the last phase the content has reached (JRC-28).
+
+    A detail opened without a chosen tab (a board card, the calendar) lands where the work is:
+    Publish once every output is approved or later, Approval while anything waits for a decision,
+    Content (the ``video`` tab) once the whole shotlist is checked off (it has been shot), Shotlist
+    while it has shots to do, Script once there is a script, otherwise the Concept. Links to a
+    specific tab (Copy link) are not affected.
+    """
+    from apps.jrc_texts.models import TextDocument, TextVersion
+
+    from .models import ShotlistItem
+
+    if {variant.status for variant in post.platform_posts.all()} & _WAITING_FOR_APPROVAL:
+        return "approval"
+    if pipeline_stage(post) in _APPROVED_OR_LATER:
+        return "publish"
+    # The thumbnail line belongs to every shotlist; the content has a shotlist once it has a shot.
+    lines = list(post.jrc_shotlist_items.values_list("kind", "is_done"))
+    if any(kind == ShotlistItem.Kind.ITEM for kind, _done in lines):
+        return "video" if all(done for _kind, done in lines) else "shotlist"
+    has_script = (
+        TextVersion.objects.filter(
+            document__post=post, document__kind=TextDocument.Kind.SCRIPT, state=TextVersion.State.FINAL
+        )
+        .exclude(text="")
+        .exists()
+    )
+    return "script" if has_script else "concept"
+
+
 MAX_DESCRIPTION = 5000
 
 
@@ -116,11 +152,12 @@ def output_options(workspace, taken=()):
 
     taken = set(taken)
     options = []
-    channels = (
+    channels = list(
         ChannelProfile.objects.filter(social_account__workspace=workspace, is_enabled=True)
         .select_related("social_account")
         .order_by("social_account__account_name", "social_account_id")
     )
+    group_labels = _channel_labels(channels)
     for channel in channels:
         account = channel.social_account
         for output_format, name in output_formats.channel_formats(account).items():
@@ -139,6 +176,8 @@ def output_options(workspace, taken=()):
                     "format_name": name,
                     "name": name,
                     "channel_name": channel.display_name or account.account_name,
+                    # P2-B25: a channel's group is named by platform and name, unmistakably.
+                    "group_label": group_labels[account.pk],
                     "label": f"{platform_name} · {name}",
                 }
             )
@@ -345,6 +384,29 @@ def add_content_channel(post, account_id, user, output_format=""):
         )
     post.save(update_fields=["updated_at"])
     return variant
+
+
+def _channel_labels(channels):
+    """One unmistakable name per channel for the output field (P2-B25): platform and channel name
+    ("Instagram · Ella", a custom channel by its own name), with the handle or a short ID where two
+    channels would otherwise read the same."""
+    from collections import Counter
+
+    accounts = {channel.social_account_id: channel.social_account for channel in channels}
+    base = {}
+    for channel in channels:
+        account = channel.social_account
+        name = channel.display_name or account.account_name
+        platform = account.get_platform_display()
+        base[account.pk] = name if account.platform == "custom" or name == platform else f"{platform} · {name}"
+    repeated = Counter(base.values())
+    labels = {
+        pk: f"{label} · {accounts[pk].account_handle}" if repeated[label] > 1 and accounts[pk].account_handle else label
+        for pk, label in base.items()
+    }
+    # Still the same (no handle, or the same handle): the start of the channel's ID tells them apart.
+    repeated = Counter(labels.values())
+    return {pk: f"{label} · {str(pk)[:8]}" if repeated[label] > 1 else label for pk, label in labels.items()}
 
 
 def addable_outputs(post):
@@ -849,34 +911,6 @@ def mark_published_manually(post, platform_post_id, user, *, post_url=""):
             post=post, from_stage=previous, to_stage=current, user=user, **note_audience(post.workspace, user)
         )
     return publication
-
-
-@transaction.atomic
-def change_category(post, category_id, user):
-    from apps.composer.models import ContentCategory
-
-    from .models import ContentCategoryChange
-
-    locked = Post.objects.select_for_update(of=("self",)).select_related("workspace", "category").get(pk=post.pk)
-    membership = content_membership(locked.workspace, user)
-    if not can_rename_content(locked, membership):
-        raise PermissionDenied("You cannot edit this content.")
-    category = None
-    if category_id:
-        try:
-            category = ContentCategory.objects.get(pk=category_id, workspace=locked.workspace)
-        except (ContentCategory.DoesNotExist, ValidationError) as exc:
-            raise ValidationError("Choose a category from this workspace.") from exc
-    if locked.category_id != (category.pk if category else None):
-        ContentCategoryChange.objects.create(
-            post=locked,
-            old_name=locked.category.name if locked.category else "",
-            new_name=category.name if category else "",
-            user=user,
-        )
-        locked.category = category
-        locked.save(update_fields=["category", "updated_at"])
-    return category
 
 
 def can_change_proposal(post):

@@ -59,17 +59,15 @@ from .models import (
 from .services import (
     add_content_channel,
     addable_outputs,
-    available_moves,
     can_change_proposal,
     can_create_content,
-    can_decide,
     can_manage_channels,
     can_rename_content,
-    change_category,
     change_proposed_date,
     content_membership,
     create_content,
     initial_stages,
+    latest_phase_tab,
     mark_published_manually,
     move_content,
     output_options,
@@ -191,19 +189,14 @@ def _visible_comment_counts(posts, user):
 
 
 def _board_card(post, membership, comment_count=0):
-    from apps.members.permissions import can_decide_at_step
-
-    from .board_actions import can_request_approval
+    from .board_actions import can_approve_now, stage_moves
 
     stage = pipeline_stage(post)
     variants = post.platform_posts.all()
     planned = post.scheduled_at
-    moves = available_moves(post, membership)
-    if PipelineStage.APPROVED not in moves and can_request_approval(post, membership):
-        moves.append(PipelineStage.APPROVED)
-    can_approve = can_decide(post, membership, approving=True) or (
-        PipelineStage.REVIEW in moves and can_decide_at_step(membership, "pending_review")
-    )
+    # P2-B25: one rule for the stages a card offers and the detail's Stage field.
+    moves = stage_moves(post, membership)
+    can_approve = can_approve_now(post, membership, moves)
     can_trash = can_delete_content(membership, post, list(variants)) and not any(
         pp.status == "publishing" for pp in variants
     )
@@ -324,6 +317,7 @@ def _board_context(request):
         column["cards"] = _sort_cards(column["cards"], newest_first=column["value"] == PipelineStage.PUBLISHED)
     return {
         "columns": list(columns.values()),
+        "stage_choices": PipelineStage.choices,
         "waiting_for_you": waiting,
         "workspace": membership.workspace if membership else None,
         "can_create": bool(membership and can_create_content(membership)),
@@ -628,18 +622,6 @@ def rename(request, workspace_id, post_id):
 
 @login_required
 @require_POST
-def category(request, workspace_id, post_id):
-    post = get_object_or_404(Post, pk=post_id, workspace_id=workspace_id)
-    content_membership(post.workspace, request.user)
-    try:
-        selected = change_category(post, request.POST.get("category", ""), request.user)
-    except ValidationError as exc:
-        return JsonResponse({"error": " ".join(exc.messages)}, status=400)
-    return JsonResponse({"category": str(selected.pk) if selected else ""})
-
-
-@login_required
-@require_POST
 def proposed_date(request, workspace_id, post_id):
     post = get_object_or_404(Post, pk=post_id, workspace_id=workspace_id)
     membership = content_membership(post.workspace, request.user)
@@ -661,16 +643,6 @@ def proposed_date(request, workspace_id, post_id):
 
 # P1-B08: Concept (the idea worked out in versions) comes before the Script.
 TABS = ("concept", "script", "shotlist", "video", "caption", "approval", "discussion", "publish", "history")
-
-
-def _default_tab(post):
-    """A content without a script opens on its Concept (e.g. a quick idea); otherwise on the Script."""
-    has_script = (
-        TextVersion.objects.filter(document__post=post, document__kind=TextDocument.Kind.SCRIPT, state="final")
-        .exclude(text="")
-        .exists()
-    )
-    return "script" if has_script else "concept"
 
 
 def _word_diff(previous, current):
@@ -807,7 +779,7 @@ def content_detail(request, workspace_id, post_id):
 
     post = get_object_or_404(
         Post.objects.filter(workspace=workspace)
-        .select_related("author", "category", "jrc_production__stage_changed_by")
+        .select_related("author", "jrc_production__stage_changed_by")
         .prefetch_related("platform_posts__social_account"),
         pk=post_id,
     )
@@ -815,7 +787,8 @@ def content_detail(request, workspace_id, post_id):
     if active_tab == "comments":  # Existing links and notifications remain valid.
         active_tab = "discussion"
     if active_tab not in TABS:
-        active_tab = _default_tab(post)
+        # P2-B25 (JRC-28): without a chosen tab the detail opens on the last phase reached.
+        active_tab = latest_phase_tab(post)
 
     is_client = membership.workspace_role in (
         WorkspaceMembership.WorkspaceRole.CLIENT,
@@ -1086,8 +1059,10 @@ def content_detail(request, workspace_id, post_id):
         from apps.jrc_video.models import VideoAccount, VideoProject
 
         video_uploads.refresh_on_open(request.user, post)
+        video_cards = video_uploads.channel_cards(request.user, post, membership)
         video_context = {
-            "video_cards": video_uploads.channel_cards(request.user, post, membership),
+            "video_cards": video_cards,
+            "video_open": video_uploads.opening_output(video_cards),
             "video_accept": video_uploads.allowed_extensions_attr(),
             "video_max_bytes": video_uploads.max_upload_bytes(),
             # Without a synchronized project and account the sign-in would fail: say so instead.
@@ -1188,6 +1163,11 @@ def content_detail(request, workspace_id, post_id):
             )
     # P2-B08: switching tabs asks only for the panel (content-tabs.js); a direct visit gets the whole page.
     fragment = request.method == "GET" and request.headers.get("X-JRC-Tab") == "1"
+    from .board_actions import can_approve_now
+    from .board_actions import stage_moves as allowed_stage_moves
+
+    # P2-B25 (JRC-48): the Stage field offers what a drag on the board would.
+    stage_moves = [] if fragment else allowed_stage_moves(post, membership)
     response = render(
         request,
         "jrc_production/_detail_panel.html" if fragment else "jrc_production/content_detail.html",
@@ -1198,6 +1178,10 @@ def content_detail(request, workspace_id, post_id):
             "workspace": workspace,
             "post": post,
             "pipeline_stage": pipeline_stage(post),
+            "pipeline_stage_label": PipelineStage(pipeline_stage(post)).label,
+            "stage_choices": PipelineStage.choices,
+            "stage_moves": stage_moves,
+            "can_approve_stage": can_approve_now(post, membership, stage_moves),
             "active_tab": active_tab,
             "text_colors": TEXT_COLORS,
             "script_sections": script_sections,
@@ -1219,7 +1203,6 @@ def content_detail(request, workspace_id, post_id):
             ),
             "is_client": is_client,
             "can_edit_captions": can_edit_captions,
-            "content_categories": workspace.content_categories.all(),
             "can_rename": can_rename_content(post, membership),
             "channel_error": channel_error,
             "needs_channel": not post.platform_posts.exists() and active_tab in {"video", "caption", "publish"},

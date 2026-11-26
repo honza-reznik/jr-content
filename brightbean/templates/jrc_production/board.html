@@ -99,6 +99,7 @@
   }
 </style>
 <link rel="stylesheet" href="{% static 'jrc_production/board.css' %}">
+<link rel="stylesheet" href="{% static 'jrc_production/stage-move.css' %}">
 {% endblock %}
 {% block content %}
 <div class="content-board-page" data-board-actions="{% url 'jrc_production:board_actions' %}" data-board-channel="{{ selected_channel }}" data-board-query="{{ search_query }}">
@@ -146,15 +147,10 @@
   <div class="board-bulk" role="toolbar" aria-label="Selected content" hidden><span id="selection-count" aria-live="polite">0 selected</span><button type="button" data-bulk-move class="board-secondary" hidden>Move</button><button type="button" data-bulk-approve class="board-secondary" hidden>Approve</button><button type="button" data-bulk-trash class="board-secondary" hidden>Trash</button><button type="button" id="clear-selection" class="board-link">Cancel</button></div>
   {% endif %}
   <div id="card-action-menu" role="menu" aria-label="Card actions" hidden></div>
-  <dialog id="board-action-dialog" aria-labelledby="board-action-title"><form id="board-action-form">
-    <h2 id="board-action-title">Move content</h2><p id="board-action-hint"></p>
-    <label for="action-stage">Move to</label><select id="action-stage">{% for column in columns %}<option value="{{ column.value }}">{{ column.label }}</option>{% endfor %}</select>
-    <div id="action-date-wrap" hidden><label for="action-date">Publication date &amp; time (the client's time zone)</label><input id="action-date" type="datetime-local"></div>
-    <div id="action-comment-wrap" hidden><label for="action-comment">Approval comment (optional)</label><textarea id="action-comment" maxlength="5000" rows="3"></textarea></div>
-    <div class="board-dialog-buttons"><button type="button" id="cancel-board-action" class="board-secondary">Cancel</button><button type="submit" class="board-primary">Confirm</button></div>
-  </form></dialog>
+  {% include "jrc_production/_stage_move_dialog.html" %}
 </div>
 {% endblock %}
 {% block extra_js %}
+<script src="{% static 'jrc_production/stage-move.js' %}" defer nonce="{{ request.csp_nonce }}"></script>
 <script src="{% static 'jrc_production/board.js' %}" defer nonce="{{ request.csp_nonce }}"></script>
 {% endblock %}

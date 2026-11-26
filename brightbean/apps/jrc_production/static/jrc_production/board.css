@@ -24,14 +24,6 @@ body.board-is-dragging, body.board-is-dragging * { cursor:grabbing !important; -
 #card-action-menu { position:fixed; z-index:100; max-width:calc(100vw - 16px); max-height:65vh; overflow:auto; border:1px solid #e7e5e4; border-radius:10px; padding:5px; background:white; box-shadow:0 10px 30px #17141226; min-width:200px; }
 #card-action-menu button, #card-action-menu a { display:block; width:100%; min-height:36px; text-align:left; border-radius:6px; padding:8px 12px; color:#292524; text-decoration:none; font-size:13px; }
 #card-action-menu button:hover, #card-action-menu a:hover { background:var(--primary-soft, #f5f5f4); color:var(--primary-text); }
-#board-action-dialog { margin:auto; width:min(460px, calc(100vw - 24px)); max-height:90vh; overflow:auto; border:1px solid #d6d3d1; border-radius:12px; padding:20px; color:#292524; }
-#board-action-dialog::backdrop { background:#0005; }
-#board-action-dialog h2 { font-size:19px; font-weight:700; margin-bottom:8px; }
-#board-action-dialog p { margin:8px 0 12px; overflow-wrap:anywhere; }
-#board-action-dialog label { display:block; font-size:12px; font-weight:600; margin-bottom:6px; }
-#board-action-dialog input, #board-action-dialog select, #board-action-dialog textarea { width:100%; border:1px solid #d6d3d1; border-radius:6px; padding:8px; margin-bottom:12px; }
-#board-action-dialog .jrc-select { width:100%; margin-bottom:12px; }
-.board-dialog-buttons { display:flex; gap:8px; justify-content:flex-end; }
 .board-trash-list { list-style:none; padding:0; }
 .board-trash-list li { display:flex; align-items:center; flex-wrap:wrap; gap:8px; border:1px solid #d6d3d1; border-radius:8px; padding:12px; margin-bottom:8px; }
 .board-trash-title { flex:1 1 240px; min-width:0; overflow-wrap:anywhere; }

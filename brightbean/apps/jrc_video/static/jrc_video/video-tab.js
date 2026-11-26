@@ -13,7 +13,9 @@
   var channels = JSON.parse(dataEl.textContent);
   var tabs = Array.prototype.slice.call(root.querySelectorAll("[data-video-tab]"));
   var panels = Array.prototype.slice.call(root.querySelectorAll("[data-video-channel]"));
-  var activeKey = panels.length ? panels[0].dataset.videoChannel : null;
+  // P2-B25 (JRC-69): the server picks the output to open on (the first one with a video).
+  var activeKey = panels.length ? (panels.some(function (p) { return p.dataset.videoChannel === root.dataset.openOutput; })
+    ? root.dataset.openOutput : panels[0].dataset.videoChannel) : null;
   // Per channel: the version the person chose ("" = none yet) and the one the frame shows.
   var chosen = {};
   var loaded = {};
