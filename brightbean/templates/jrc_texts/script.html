@@ -42,8 +42,12 @@ The element ids stay script-* because the built editor (dist/script.js) looks th
                 <button type="button" data-command="h2" aria-label="Heading">Heading</button>
                 <button type="button" data-command="bold" aria-label="Bold"><strong>B</strong></button>
                 <button type="button" data-command="italic" aria-label="Italic"><em>I</em></button>
-                {% for color in text_colors %}<button type="button" data-text-color="{{ color }}" aria-label="Text color {{ color }}" title="Text color {{ color }}" class="script-color-choice" style="--script-color: {{ color }}"><span aria-hidden="true">A</span></button>{% endfor %}
-                <button type="button" data-text-color-clear aria-label="Remove text color" title="Remove text color">A̸</button>
+                <div class="script-palette-wrap"><button type="button" data-palette="text" aria-label="Text color" aria-expanded="false" class="script-palette-trigger"><span class="script-color-letter">A</span><span aria-hidden="true">⌄</span></button>
+                    <div class="script-palette" data-palette-content="text" role="group" aria-label="Text color palette" hidden><button type="button" data-color-kind="text" data-color="">None</button>{% for color in text_colors %}<button type="button" data-color-kind="text" data-color="{{ color }}" aria-label="Text color {{ color }}" style="--swatch: {{ color }}" class="script-swatch"></button>{% endfor %}</div>
+                </div>
+                <div class="script-palette-wrap"><button type="button" data-palette="highlight" aria-label="Highlight color" aria-expanded="false" class="script-palette-trigger"><span class="script-highlight-letter">▰</span><span aria-hidden="true">⌄</span></button>
+                    <div class="script-palette" data-palette-content="highlight" role="group" aria-label="Highlight color palette" hidden><button type="button" data-color-kind="highlight" data-color="">None</button>{% for color in highlight_colors %}<button type="button" data-color-kind="highlight" data-color="{{ color }}" aria-label="Highlight color {{ color }}" style="--swatch: {{ color }}" class="script-swatch"></button>{% endfor %}</div>
+                </div>
                 <button type="button" data-command="bulletList" aria-label="Bullet list">• List</button>
                 <button type="button" data-command="orderedList" aria-label="Numbered list">1. List</button>
                 <button type="button" data-command="taskList" aria-label="Checklist">☑ Tasks</button>
@@ -54,18 +58,6 @@ The element ids stay script-* because the built editor (dist/script.js) looks th
         </div>
         <aside class="script-versions" aria-label="{% if text_kind == "concept" %}Concept{% else %}Script{% endif %} versions"><h3>Saved versions</h3><p class="script-version-help">Choose a version to read it.</p><ol id="script-versions"></ol></aside>
     </div>
-    <section id="script-compare" class="script-compare" aria-labelledby="script-compare-title" hidden>
-        <h3 id="script-compare-title">Compare versions</h3>
-        <div class="script-compare-controls">
-            <label>Older version<select id="script-compare-old"></select></label>
-            <span aria-hidden="true">→</span>
-            <label>Newer version<select id="script-compare-new"></select></label>
-        </div>
-        <p id="script-compare-meta" class="script-version-help"></p>
-        <p id="script-compare-error" class="script-compare-error" role="status" hidden></p>
-        <div class="script-diff-legend" aria-label="Difference colors"><span><i class="script-diff-added"></i> Added</span><span><i class="script-diff-removed"></i> Removed</span></div>
-        <div id="script-diff" class="script-diff" aria-live="polite"></div>
-    </section>
     {% if text_kind == "concept" and can_edit_posts %}
     <form method="post" action="{% url 'jrc_texts:concept_to_script' workspace_id=workspace.id post_id=post.id %}" class="script-compare script-to-script">
         {% csrf_token %}

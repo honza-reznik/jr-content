@@ -108,7 +108,7 @@ _rules(
     domain="service",
     comment=True,
 )
-_rules("jrc_texts", "script concept concept_to_script version_name", domain="service")
+_rules("jrc_texts", "script concept concept_to_script version_name version_action", domain="service")
 _rules(
     "jrc_video",
     "upload_start upload_part upload_complete upload_abort video_final transcript version_duplicate",
@@ -192,6 +192,7 @@ DELEGATED_WRITES = {
 # analytics), but no form/body mutation. An unsafe method gets 405 (the view only
 # reads); an endpoint in none of the three registries gets 403.
 READ_VIEWS = {
+    "jrc_texts:caption_versions",
     "members:list",
     "social_accounts:oauth_callback",
     "composer:idea_board",

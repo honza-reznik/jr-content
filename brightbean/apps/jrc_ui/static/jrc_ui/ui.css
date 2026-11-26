@@ -135,3 +135,7 @@ html.sidebar-is-collapsed .sidebar-initial .jrc-about { justify-content: center;
 .jrc-select-trigger > .cal-filter-icon { position: static; transform: none; flex: none; width: 14px; height: 14px; }
 
 .jrc-select-list [role=listbox]:focus { outline: none; }
+
+/* Optional input/content reuse the common queued dialog and its focus lifecycle. */
+.jrc-dialog-input { display: block; width: 100%; margin-top: .75rem; border: 1px solid #a8a29e; border-radius: .5rem; padding: .65rem; }
+.jrc-dialog:has(.jrc-version-comparison) { width: min(850px, calc(100vw - 32px)); }

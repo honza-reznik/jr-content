@@ -1,4 +1,3 @@
-import difflib
 import json
 import re
 from datetime import datetime
@@ -28,8 +27,8 @@ from apps.approvals.models import ApprovalAction, PostComment
 from apps.composer.models import PlatformPost, Post
 from apps.composer.output_formats import OutputFormat
 from apps.jrc_texts import services as text_services
-from apps.jrc_texts.editor_colors import TEXT_COLORS
-from apps.jrc_texts.models import TextDocument, TextVersion, TextVersionNameChange
+from apps.jrc_texts.editor_colors import HIGHLIGHT_COLORS, TEXT_COLORS
+from apps.jrc_texts.models import TextDocument, TextVersion, TextVersionEvent, TextVersionNameChange
 from apps.jrc_texts.services import ConflictError
 from apps.jrc_video.downloads import can_download_final, missing_for_publication
 from apps.members.access import accessible_workspaces, effective_memberships, effective_workspace_membership
@@ -645,24 +644,6 @@ def proposed_date(request, workspace_id, post_id):
 TABS = ("concept", "script", "shotlist", "video", "caption", "approval", "discussion", "publish", "history")
 
 
-def _word_diff(previous, current):
-    """Return safe, whitespace-preserving word diff fragments for a template."""
-
-    def split_words(value):
-        return re.findall(r"\w+|[^\w\s]+|\s+", value, flags=re.UNICODE)
-
-    old_words, new_words = split_words(previous), split_words(current)
-    old_fragments, new_fragments = [], []
-    for operation, old_start, old_end, new_start, new_end in difflib.SequenceMatcher(
-        a=old_words, b=new_words, autojunk=False
-    ).get_opcodes():
-        if operation in ("equal", "delete", "replace"):
-            old_fragments.append({"text": "".join(old_words[old_start:old_end]), "changed": operation != "equal"})
-        if operation in ("equal", "insert", "replace"):
-            new_fragments.append({"text": "".join(new_words[new_start:new_end]), "changed": operation != "equal"})
-    return old_fragments, new_fragments
-
-
 def _enabled_caption_accounts(post):
     """Only explicitly attached channels; switched-off copies keep their stored work.
 
@@ -712,18 +693,9 @@ def _caption_channels(post, submitted=None):
             if document
             else None
         )
-        previous = (
-            document.versions.filter(state=TextVersion.State.FINAL, number__lt=latest.number)
-            .select_related("created_by", "label")
-            .order_by("-number")
-            .first()
-            if latest
-            else None
-        )
         saved_text = latest.text if latest else (variant.effective_caption if variant else (post.caption or ""))
         submitted_caption = (submitted or {}).get("caption") if (submitted or {}).get("platform_post") == key else None
         current_text = submitted_caption if submitted_caption is not None else saved_text
-        old_diff, new_diff = _word_diff(previous.text, current_text) if previous else ([], [])
         channels.append(
             {
                 "key": key,
@@ -733,13 +705,10 @@ def _caption_channels(post, submitted=None):
                 "label": variant.output_title,
                 "document": document,
                 "latest": latest,
-                "previous": previous,
                 "text": current_text,
                 "char_count": account.caption_wire_length(current_text),
                 "char_limit": account.char_limit,
                 "escaped_chars": account.escaped_chars,
-                "old_diff": old_diff,
-                "new_diff": new_diff,
                 "versions": list(
                     document.versions.filter(state="final").select_related("created_by", "label").order_by("-number")
                 )
@@ -1050,6 +1019,25 @@ def content_detail(request, workspace_id, post_id):
         }
         for event in ContentProposalChange.objects.filter(post=post).select_related("user")
     )
+    version_actions = {
+        "duplicate": "Created new",
+        "latest": "Made latest",
+        "trash": "Moved to Trash",
+        "restore": "Restored",
+        "purge": "Permanently deleted",
+    }
+    history.extend(
+        {
+            "kind": "text_version",
+            "created_at": event.created_at,
+            "actor": event.user,
+            "label": f"{version_actions.get(event.action, event.action)} {event.kind.title()} V{event.number}"
+            + (f" · {event.output_label}" if event.output_label else ""),
+            "note": "",
+            "can_view_note": True,
+        }
+        for event in TextVersionEvent.objects.filter(post=post).select_related("user").order_by("-created_at")[:100]
+    )
     history.sort(key=lambda item: item["created_at"], reverse=True)
 
     video_context = {}
@@ -1184,6 +1172,7 @@ def content_detail(request, workspace_id, post_id):
             "can_approve_stage": can_approve_now(post, membership, stage_moves),
             "active_tab": active_tab,
             "text_colors": TEXT_COLORS,
+            "highlight_colors": HIGHLIGHT_COLORS,
             "script_sections": script_sections,
             "tabs": TABS,
             "history": history[:100],

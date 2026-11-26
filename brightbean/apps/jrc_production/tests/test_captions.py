@@ -115,10 +115,12 @@ def test_caption_versions_compare_words(client, user, instagram_content):
 
     assert response.status_code == 302
     page = client.get(f"{_url(variant.post.workspace, post)}?tab=caption")
-    assert b"Compare with <span" in page.content
-    assert b">V1</span>" in page.content
-    assert b"<del" in page.content and b"old" in page.content
-    assert b"<ins" in page.content and b"new" in page.content
+    # P2-B24: the tile menu opens a comparison dialog; the initial page has no inline diff.
+    assert b"data-version-list" in page.content
+    endpoint = reverse("jrc_texts:caption_versions", args=[post.workspace_id, post.pk, variant.pk])
+    comparison = client.get(endpoint).json()["comparison"]
+    assert comparison["old"]["number"] == 1 and comparison["old"]["content"] == {"text": "Hello old garden"}
+    assert comparison["new"]["number"] == 2 and comparison["new"]["content"] == {"text": "Hello new garden"}
 
 
 def test_stale_caption_form_conflicts_and_client_cannot_write(client, workspace, user, instagram_content):

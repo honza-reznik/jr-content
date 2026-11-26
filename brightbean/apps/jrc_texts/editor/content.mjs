@@ -1,7 +1,7 @@
 // Kontrola a převody obsahu na serveru: JSON editoru <-> Markdown.
 import { getSchema } from '@tiptap/core'
 import { MarkdownManager } from '@tiptap/markdown'
-import { editorExtensions } from './extensions.mjs'
+import { editorExtensions, TEXT_COLORS, HIGHLIGHT_COLORS } from './extensions.mjs'
 
 const extensions = editorExtensions()
 const schema = getSchema(extensions)
@@ -17,7 +17,16 @@ export function validateContent(json) {
   try {
     const node = schema.nodeFromJSON(json)
     node.check()
-    return node.toJSON()
+    const normalized = node.toJSON()
+    const sanitize = value => {
+      if (value.marks) value.marks = value.marks.filter(mark =>
+        mark.type === 'textColor' ? TEXT_COLORS.includes(mark.attrs?.color)
+          : mark.type === 'highlightColor' ? HIGHLIGHT_COLORS.includes(mark.attrs?.color) : true)
+      if (value.marks && !value.marks.length) delete value.marks
+      for (const child of value.content || []) sanitize(child)
+    }
+    sanitize(normalized)
+    return normalized
   } catch (err) {
     throw new ContentError('Obsah neodpovídá schématu editoru: ' + err.message)
   }
