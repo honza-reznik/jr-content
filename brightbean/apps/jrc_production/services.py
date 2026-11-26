@@ -12,9 +12,11 @@ from apps.jrc_channels.models import ChannelProfile
 from apps.members.models import WorkspaceMembership
 from apps.members.note_visibility import note_audience
 from apps.members.permissions import (
+    can_decide_at_step,
     can_publish_directly,
     can_schedule,
     can_unschedule,
+    client_approval_required,
     content_delete_blocker,
     is_planned,
     release_blocker,
@@ -350,41 +352,234 @@ def can_decide(post, membership, statuses=None):
     return bool(pending) and all(can_decide_at_step(membership, step) for step in pending)
 
 
+# P2-B23 (JRC-6): one rule says both whether a move is offered and, when it is not, why. Each
+# refusal names the cause and what to do about it; ``available_moves`` lists the stages without one.
+_IN_REVIEW = {"pending_review", "pending_client", "on_hold"}
+_WENT_OUT = {"publishing", "published", "partially_published", "failed"}
+_BACK_TO_EDITING = {"changes_requested", "rejected", "approved", "scheduled"}
+
+
+def _role_name(membership):
+    custom = getattr(membership, "custom_role", None)
+    if custom is not None:
+        return custom.name
+    return (getattr(membership, "workspace_role", "") or "member").replace("_", " ")
+
+
+def _person(user):
+    return getattr(user, "display_name", "") or "its author"
+
+
+class _MoveFacts:
+    """What the move rule reads about one content and one member, read once for all eight stages."""
+
+    def __init__(self, post, membership):
+        self.post = post
+        self.membership = membership
+        self.children = list(post.platform_posts.all())
+        self.statuses = {pp.status for pp in self.children}
+        self.stage = pipeline_stage(post)
+        permissions = membership.effective_permissions
+        self.may_create = can_create_content(membership)
+        self.can_edit = self.may_create and (
+            post.author_id == membership.user_id or permissions.get("edit_others_posts", False)
+        )
+        self.planned_locked = any(is_planned(pp) for pp in self.children) and not can_unschedule(membership, post)
+
+    def allowed(self, stage):
+        """The transitions the service authorizes (formerly the body of ``available_moves``)."""
+        statuses, children, can_edit = self.statuses, self.children, self.can_edit
+        if stage in ProductionStage.values:
+            if self.planned_locked:
+                # P1-B36: back to a production stage turns planned copies into drafts (their time
+                # dropped); only a planner may take content out of the plan.
+                return False
+            if can_edit and statuses <= {"draft"} and stage != self.stage:
+                return True
+            # Content that left production returns through Editing (changes requested, rejected,
+            # approved or planned content).
+            return (
+                stage == ProductionStage.EDITING
+                and bool(children)
+                and can_edit
+                and statuses <= {"draft", *_BACK_TO_EDITING}
+                and bool(statuses & _BACK_TO_EDITING)
+            )
+        if stage == PipelineStage.REVIEW:
+            # P1-B32: no review step in "No approvals" (the same rule refuses it in the service).
+            return (
+                bool(children)
+                and can_edit
+                and statuses <= {"draft", "changes_requested", "rejected"}
+                and review_available(self.post.workspace)
+            )
+        if stage == PipelineStage.APPROVED:
+            return can_decide(self.post, self.membership, statuses)
+        if stage == PipelineStage.READY:
+            # P1-B27: Ready (planned) straight from a draft only where the approval mode allows it.
+            return (
+                bool(children)
+                and can_schedule(self.membership)
+                and statuses <= {"draft", "approved"}
+                and not any(release_blocker(self.post.workspace, status) for status in statuses)
+            )
+        return False
+
+
+def _went_out_refusal(statuses):
+    if "publishing" in statuses:
+        return "It is being published right now. Wait until publishing finishes, then check it on its Publish tab."
+    if statuses & {"published", "partially_published"}:
+        return "It has already been published, so it cannot move back. Published content stays in Published."
+    return (
+        "Its publication failed. Open the content and plan the publication again, "
+        "or mark it as published on its Publish tab."
+    )
+
+
+def _waiting_refusal(facts, *, target):
+    """Content waiting for a decision: who decides now and what follows."""
+    statuses, membership = facts.statuses, facts.membership
+    if "on_hold" in statuses:
+        return "It is on hold at the client's request. It can move again once the client continues the review."
+    step = "pending_client" if "pending_client" in statuses else "pending_review"
+    waiting_for = "the client's approval" if step == "pending_client" else "approval by the team"
+    if target == PipelineStage.REVIEW:
+        return f"It is already in Review, waiting for {waiting_for}."
+    if can_decide_at_step(membership, step):
+        action = "Approve it, or request changes on its Approval tab"
+    elif step == "pending_client" and client_approval_required(facts.post.workspace):
+        action = "Only the client can approve it or request changes now"
+    else:
+        action = "Ask someone who approves for the team (an owner or a manager) to approve it or request changes"
+    return (
+        f"It is waiting for {waiting_for}. {action}. After a change request it goes back to Editing, "
+        "and from there it can move to any production stage."
+    )
+
+
+def _decision_refusal(facts):
+    """Why this member may not approve now."""
+    statuses, membership = facts.statuses, facts.membership
+    if getattr(membership, "workspace_role", "") == "viewer" or not membership.effective_permissions.get(
+        "approve_posts", False
+    ):
+        return (
+            f"Your role ({_role_name(membership)}) cannot approve content. "
+            "Approvals are made by owners, managers and, at the client step, the client."
+        )
+    if not facts.children:
+        return "Add a channel and send the content to Review first. Only content waiting for approval can be approved."
+    if statuses <= {"approved"}:
+        return "It is already approved."
+    if statuses & _WENT_OUT:
+        return _went_out_refusal(statuses)
+    if "scheduled" in statuses:
+        return "It is already approved and planned for publication."
+    if "on_hold" in statuses:
+        return _waiting_refusal(facts, target=PipelineStage.APPROVED)
+    if not statuses <= {"pending_review", "pending_client", "approved"}:
+        if not review_available(facts.post.workspace):
+            return "This client works without approvals, so nothing needs approving. Move it to Ready to publish."
+        return "Send it to Review first. Only content waiting for approval can be approved."
+    if "pending_client" in statuses and client_approval_required(facts.post.workspace):
+        return "The team has approved it. Now it waits for the client's approval, which only the client can give."
+    return (
+        "It is waiting for approval by the team first. The client approves after the team, "
+        "and you will be asked then."
+    )
+
+
+def _move_refusal(facts, stage):
+    if facts.allowed(stage):
+        return ""
+    statuses, membership = facts.statuses, facts.membership
+    label = PipelineStage(stage).label
+    if stage == PipelineStage.PUBLISHED:
+        return (
+            "Content gets to Published when it is marked as published on its Publish tab "
+            "(or published automatically). Moving it there by hand is not possible."
+        )
+    if stage == PipelineStage.APPROVED:
+        return _decision_refusal(facts)
+    if stage == facts.stage and stage != PipelineStage.REVIEW:
+        return f"It is already in {label}."
+    if stage == PipelineStage.READY:
+        if not facts.children:
+            return "Add a channel first. Only content with a channel can be planned for publication."
+        if not can_schedule(membership):
+            return (
+                f"Your role ({_role_name(membership)}) cannot plan publications. "
+                "Owners and managers move content to Ready to publish."
+            )
+        if statuses & _WENT_OUT:
+            return _went_out_refusal(statuses)
+        for status in sorted(statuses):
+            reason = release_blocker(facts.post.workspace, status)
+            if reason:
+                hint = " Drag it to Approved to send it for approval." if status == "draft" else ""
+                return f"It cannot be planned yet. {reason}{hint}"
+        if "scheduled" in statuses:
+            return "Part of it is already planned. Plan the remaining outputs or change the dates on its Publish tab."
+        return "It cannot be planned from its current state. Open the content and check its outputs."
+    # Production stages and Review need the right to edit this content.
+    if not facts.may_create:
+        return (
+            f"Your role ({_role_name(membership)}) can view content but not change it. "
+            "Ask an owner or a manager for a role that can edit content."
+        )
+    if not facts.can_edit:
+        return (
+            f"Only {_person(facts.post.author)} (the author) or someone who may edit other people's content "
+            "(an owner, a manager or an editor) can move it."
+        )
+    if stage == PipelineStage.REVIEW:
+        if not review_available(facts.post.workspace):
+            return (
+                "This client works without approvals, so there is no Review step. "
+                "Move it to Ready to publish when it is done."
+            )
+        if not facts.children:
+            return "Add a channel before moving content to Review or later stages."
+    if statuses & _WENT_OUT:
+        return _went_out_refusal(statuses)
+    if statuses & _IN_REVIEW:
+        return _waiting_refusal(facts, target=stage)
+    if stage in ProductionStage.values and facts.planned_locked:
+        return (
+            "It is planned for publication. Only someone who may plan publications (an owner or a manager) "
+            "can take it out of the plan and back to production."
+        )
+    if stage == PipelineStage.REVIEW and statuses & {"approved", "scheduled"}:
+        return "It is already approved. To have it reviewed again, move it back to Editing first."
+    if stage in ProductionStage.values and statuses & _BACK_TO_EDITING:
+        if "changes_requested" in statuses:
+            cause = "Changes were requested, so it"
+        elif "rejected" in statuses:
+            cause = "It was rejected, so it"
+        elif "scheduled" in statuses:
+            cause = "It is planned for publication, so it"
+        else:
+            cause = "It is approved, so it"
+        return f"{cause} goes back to Editing first. Move it to Editing, then on to {label}."
+    return f"It cannot move to {label} from {PipelineStage(facts.stage).label}."
+
+
+def move_refusal(post, membership, stage):
+    """Why ``membership`` may not move ``post`` to ``stage`` now, as a sentence with advice; "" when it may.
+
+    The same rule as ``available_moves`` (both read ``_MoveFacts.allowed``), used by the board, the
+    content detail, REST and MCP to explain a refused move instead of a general "not allowed".
+    """
+    if stage not in PipelineStage.values:
+        return "Choose a valid stage."
+    return _move_refusal(_MoveFacts(post, membership), stage)
+
+
 def available_moves(post, membership):
     """Offer exactly the transitions the service will authorize for this snapshot."""
-    children = list(post.platform_posts.all())
-    statuses = {pp.status for pp in children}
-    permissions = membership.effective_permissions
-    can_edit = can_create_content(membership) and (
-        post.author_id == membership.user_id or permissions.get("edit_others_posts", False)
-    )
-    moves = []
-    if can_edit and statuses <= {"draft"}:
-        moves.extend(stage for stage in ProductionStage.values if stage != pipeline_stage(post))
-    if children and can_edit and statuses <= {"draft", "changes_requested", "rejected", "approved", "scheduled"}:
-        if statuses <= {"draft", "changes_requested", "rejected"}:
-            if review_available(post.workspace):
-                # P1-B32: no review step in "No approvals" (the same rule refuses it in the service).
-                moves.append(PipelineStage.REVIEW)
-            if statuses & {"changes_requested", "rejected"}:
-                moves.append(ProductionStage.EDITING)
-        else:
-            moves.append(ProductionStage.EDITING)
-    if can_decide(post, membership, statuses):
-        moves.append(PipelineStage.APPROVED)
-    if (
-        children
-        and can_schedule(membership)
-        and statuses <= {"draft", "approved"}
-        and not any(release_blocker(post.workspace, status) for status in statuses)
-    ):
-        # P1-B27: Ready (planned) straight from a draft only where the approval mode allows it.
-        moves.append(PipelineStage.READY)
-    if any(is_planned(pp) for pp in children) and not can_unschedule(membership, post):
-        # P1-B36: back to a production stage turns planned copies into drafts (their time dropped);
-        # only a planner may take content out of the plan.
-        moves = [stage for stage in moves if stage not in ProductionStage.values]
-    return moves
+    facts = _MoveFacts(post, membership)
+    return [stage for stage in PipelineStage.values if facts.allowed(stage)]
 
 
 # Channel copies that may still be planned or marked as published; the approval workflow decides
@@ -452,8 +647,9 @@ def move_content(post, stage, user, *, expected_stage, scheduled_at=None, commen
         raise ValidationError("Choose a valid stage.")
     if not children and stage not in ProductionStage.values:
         raise ValidationError("Add a channel before moving content to Review or later stages.")
-    if stage not in available_moves(post, membership):
-        raise PermissionDenied("You cannot make this move. Check your permissions and the current stage.")
+    refusal = move_refusal(post, membership, stage)
+    if refusal:
+        raise PermissionDenied(refusal)
     if stage in ProductionStage.values:
         for child in children:
             if child.status != "draft":

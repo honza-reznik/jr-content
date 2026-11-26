@@ -42,6 +42,7 @@ from apps.jrc_production.services import (
     can_manage_channels,
     content_membership,
     move_content,
+    move_refusal,
     pipeline_stage,
     remove_content_channel,
 )
@@ -526,8 +527,9 @@ def stage_move(request, post_id: uuid.UUID, payload: StageMove):
         raise HttpError(409, "This content changed. Reload the stage and try again.")
     if not post.platform_posts.exists() and payload.stage not in {"idea", "script", "shooting", "editing"}:
         raise HttpError(422, "Add a channel before moving content to Review or later stages.")
-    if payload.stage not in available_moves(post, membership):
-        raise HttpError(403, "You cannot make this move. Check your permissions and the current stage.")
+    refusal = move_refusal(post, membership, payload.stage)
+    if refusal:
+        raise HttpError(403, refusal)
     try:
         with _http_errors():
             move_content(
