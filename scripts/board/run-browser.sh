@@ -9,7 +9,10 @@ port=${BOARD_PORT:-$(sed -n 's/^JRC_APP_PORT=//p' .env | head -n 1)}
 shots=${BOARD_SCREENSHOTS:-ops/screenshoty/board}
 mkdir -p .cache "$shots"
 fixture=.cache/board-fixture.log
-docker exec -i -e JRC_BOARD_PROJECT="$JRC_PROJECT" "$JRC_PROJECT-jrc-bb-web-1" timeout 120s python manage.py shell < scripts/board/seed.py > "$fixture"
+# BOARD_MODE=before measures an older checkout on the data seeded last (its code may not run seed.py).
+if [ "${BOARD_MODE:-after}" != before ] || [ ! -s "$fixture" ]; then
+  docker exec -i -e JRC_BOARD_PROJECT="$JRC_PROJECT" "$JRC_PROJECT-jrc-bb-web-1" timeout 120s python manage.py shell < scripts/board/seed.py > "$fixture"
+fi
 container_name="$JRC_PROJECT-board-browser"
 trap 'docker rm -f "$container_name" >/dev/null 2>&1 || true' EXIT HUP INT TERM
 timeout --signal=TERM --kill-after=5s 590s docker run --rm --name "$container_name" --pull never \

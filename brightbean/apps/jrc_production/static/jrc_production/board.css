@@ -40,7 +40,7 @@ body.board-is-dragging, body.board-is-dragging * { cursor:grabbing !important; -
 /* Results of a batch action list one item per line in the shared notice. */
 .jrc-toast p { white-space:pre-line; }
 .jrc-toast p:empty { display:none; }
-.board-undo { margin-top:8px; min-height:32px; padding:4px 14px; border-radius:7px; border:1px solid var(--primary-text); color:var(--primary-text); background:white; font-weight:700; cursor:pointer; }
+.board-undo { margin:6px 0 0 10px; min-height:32px; padding:4px 14px; border-radius:7px; border:1px solid var(--primary-text); color:var(--primary-text); background:white; font-weight:700; cursor:pointer; }
 .board-undo:hover { background:var(--primary-soft, #fafaf9); }
 .board-undo:focus-visible { outline:2px solid var(--primary-text); outline-offset:2px; }
 @media(max-width:767px) {

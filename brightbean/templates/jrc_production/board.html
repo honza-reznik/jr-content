@@ -75,12 +75,13 @@
   }
   @media(max-width:767px) {
     .board-bar h1 { font-size:19px; }
-    .board-controls > * { flex:1 1 auto; }
+    /* Phone: "+ New"; then channel, Trash and "?" in one row; then the search with Find more. */
     .board-controls .board-primary { flex:1 1 100%; min-height:44px; order:-1; }
-    .board-filter { flex:1 1 150px; } .board-filter .jrc-select, .board-filter select { width:100%; }
-    .board-search { flex:1 1 100%; } .board-search input { flex:1; width:auto; min-width:0; font-size:16px; }
+    .board-filter { flex:1 1 150px; order:1; } .board-filter .jrc-select, .board-filter select { width:100%; }
+    .board-controls .board-link { order:2; flex:none; }
+    .board-help-toggle { order:3; flex:none; width:44px; }
+    .board-search { flex:1 1 100%; order:4; } .board-search input { flex:1; width:auto; min-width:0; font-size:16px; }
     .content-board-page button, .board-link { min-height:44px; }
-    .board-help-toggle { width:44px; }
     .board-waiting { flex-wrap:wrap; }
     .board-grid { display:block; flex:none; min-height:0; overflow:visible; padding-bottom:84px; }
     .board-column { overflow:visible; max-width:none; margin-bottom:10px; padding:0 10px 8px; }
