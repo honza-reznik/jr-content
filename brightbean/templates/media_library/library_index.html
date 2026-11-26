@@ -13,8 +13,8 @@
                 background var(--dur-base, 200ms) var(--ease-out, ease);
   }
   .ml-dropzone.drag-over {
-    border-color: var(--primary, #F97316);
-    background: var(--primary-soft, #FFF7ED);
+    border-color: var(--primary);
+    background: var(--primary-soft);
   }
   .ml-asset-card {
     background: var(--surface-0, #FFF);
@@ -32,7 +32,7 @@
   }
   .ml-folder-item:hover { background: var(--surface-1, #FAFAF9); }
   .ml-folder-item.active {
-    background: var(--primary-soft, #FFF7ED);
+    background: var(--primary-soft);
     color: var(--primary-text);
     font-weight: 600;
   }
@@ -53,9 +53,9 @@
   }
   .ml-filter-pill:hover { border-color: var(--border-hover, #D6D3D1); }
   .ml-filter-pill.active {
-    background: var(--primary, #F97316);
+    background: var(--primary);
     color: var(--text-inverse, #FFF);
-    border-color: var(--primary, #F97316);
+    border-color: var(--primary);
   }
   .ml-progress-bar {
     background: var(--surface-2, #F5F5F4);
@@ -65,7 +65,7 @@
   }
   .ml-progress-fill {
     height: 100%;
-    background: var(--primary, #F97316);
+    background: var(--primary);
     border-radius: 9999px;
     transition: width 150ms ease;
   }
@@ -228,7 +228,7 @@
 
       <!-- Upload button -->
       <button @click="$refs.fileInput.click()"
-              class="inline-flex items-center gap-1.5 px-4 py-1.5 text-sm font-semibold text-orange-600 bg-orange-50 border border-orange-200 rounded-full hover:bg-orange-100 hover:border-orange-300 active:bg-orange-100 transition-all duration-150 cursor-pointer">
+              class="inline-flex items-center gap-1.5 px-4 py-1.5 text-sm font-semibold text-accent-600 bg-accent-50 border border-accent-200 rounded-full hover:bg-accent-100 hover:border-accent-300 active:bg-accent-100 transition-all duration-150 cursor-pointer">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
         Upload
       </button>
@@ -348,7 +348,7 @@ function mediaLibrary() {
     startUpload(files) {
       const maxFiles = {{ max_bulk_upload }};
       if (files.length > maxFiles) {
-        alert(`Maximum ${maxFiles} files per upload.`);
+        window.jrcUI.alert(`Maximum ${maxFiles} files per upload.`);
         files = files.slice(0, maxFiles);
       }
 

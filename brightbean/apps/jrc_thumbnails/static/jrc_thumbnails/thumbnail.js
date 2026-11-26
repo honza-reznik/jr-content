@@ -10,7 +10,7 @@ document.querySelectorAll("[data-thumbnail-form]").forEach((form) => {
     if (!input || !status) return;
     if (submit) submit.hidden = true;
     const reject = (message) => {
-        status.textContent = `${message} JPG, PNG or WebP, up to 20 MB.`;
+        window.jrcUI.message(status, `${message} JPG, PNG or WebP, up to 20 MB.`, "error");
         status.classList.add("text-red-700");
         input.setAttribute("aria-invalid", "true");
         input.value = "";

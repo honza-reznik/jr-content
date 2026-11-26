@@ -14,17 +14,17 @@ Expects ``new_ctx`` from ``new_content_options``.{% endcomment %}
   .jrc-idea-dialog label.idea-label, .jrc-idea-dialog legend { display:block; font-size:12px; font-weight:600; color:#57534e; margin-bottom:6px; }
   .jrc-idea-dialog input[type=text], .jrc-idea-dialog select, .jrc-idea-dialog textarea { width:100%; border:1px solid #d6d3d1; border-radius:8px; padding:9px 11px; font-size:14px; background:white; color:#292524; min-height:42px; }
   .jrc-idea-dialog textarea { min-height:96px; resize:vertical; line-height:1.5; }
-  .jrc-idea-dialog input:focus, .jrc-idea-dialog select:focus, .jrc-idea-dialog textarea:focus { outline:2px solid #fdba74; border-color:#f97316; }
+  .jrc-idea-dialog input:focus, .jrc-idea-dialog select:focus, .jrc-idea-dialog textarea:focus { outline:2px solid var(--primary-text); border-color:var(--primary-text); }
   .jrc-idea-dialog .idea-help { margin:5px 0 0; font-size:12px; color:#78716c; line-height:1.45; }
   .jrc-idea-dialog .idea-channels { display:flex; flex-wrap:wrap; gap:8px; }
   .jrc-idea-dialog .idea-channel { display:inline-flex; align-items:center; gap:8px; max-width:100%; min-height:40px; padding:6px 12px; border:1px solid #e7e5e4; border-radius:8px; font-size:13px; cursor:pointer; overflow-wrap:anywhere; }
-  .jrc-idea-dialog .idea-channel:has(input:checked) { border-color:#f97316; background:#fff7ed; }
+  .jrc-idea-dialog .idea-channel:has(input:checked) { border-color:var(--primary-text); background:var(--primary-soft); }
   .jrc-idea-dialog .idea-channel input { width:18px; height:18px; flex:none; }
   .jrc-idea-dialog .idea-error { margin:0 0 12px; padding:10px 12px; border:1px solid #fecaca; background:#fef2f2; color:#991b1b; border-radius:8px; font-size:13px; }
   .jrc-idea-dialog .idea-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:10px; margin-top:6px; }
   .jrc-idea-dialog .idea-actions button { min-height:42px; padding:8px 18px; border-radius:8px; font-size:14px; font-weight:600; }
-  .jrc-idea-dialog .idea-submit { background:#ea580c; color:white; }
-  .jrc-idea-dialog .idea-submit:hover { background:#c2410c; }
+  .jrc-idea-dialog .idea-submit { background:var(--primary); color:var(--accent-text); }
+  .jrc-idea-dialog .idea-submit:hover { background:var(--primary-text); }
   .jrc-idea-dialog .idea-submit:disabled { opacity:.6; cursor:wait; }
   .jrc-idea-dialog .idea-cancel { border:1px solid #d6d3d1; color:#44403c; background:white; }
   @media (max-width:639px) {
@@ -51,7 +51,7 @@ Expects ``new_ctx`` from ``new_content_options``.{% endcomment %}
       <p class="idea-help">Saved as the first version of the Concept.</p></div>
     <fieldset class="idea-field"><legend>Channels <span style="font-weight:400;color:#78716c">(optional)</span></legend>
       <div class="idea-channels">
-        {% for account in new_ctx.fixed.channels %}<label class="idea-channel"><input type="checkbox" name="channels" value="{{ account.id }}">{% include "jrc_channels/icon.html" with account=account %} <span>{{ account.jrc_channel.display_name|default:account.account_name }}</span></label>{% endfor %}
+        {% for output in new_ctx.fixed.outputs %}<label class="idea-channel"><input type="checkbox" name="channels" value="{{ output.value }}">{% include "jrc_channels/icon.html" with account=output.account %} <span>{{ output.account.jrc_channel.display_name|default:output.account.account_name }} · {{ output.name }}</span></label>{% endfor %}
       </div>
       <p class="idea-help">{% if new_ctx.fixed.channels %}Leave empty for an idea without a channel.{% else %}This client has no enabled channels yet.{% endif %}</p>
     </fieldset>

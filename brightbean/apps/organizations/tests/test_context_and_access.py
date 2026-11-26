@@ -103,7 +103,8 @@ WS_ENDPOINTS = [
 def test_role_matrix(role, access, client, name, method, ids, data):
     user, org, workspace, member, invite, account, key = access
     is_ws = (name, method, ids, data) in WS_ENDPOINTS
-    allowed = role in ({"owner", "manager"} if is_ws else {"owner", "org_admin"})
+    # P2-B30: the organization admin (here with a viewer row) works as owner in every workspace.
+    allowed = role in ({"owner", "manager", "org_admin"} if is_ws else {"owner", "org_admin"})
     kwargs = {field: access[index].pk for field, index in ids.items()}
     if is_ws:
         kwargs["workspace_id"] = workspace.pk
@@ -394,7 +395,7 @@ def test_navigation_matches_role(role, access, client):
     assert response.status_code == 200
     assert (b"/members/" in response.content) == (role in {"owner", "org_admin"})
     assert (b"/organizations/api-keys/" in response.content) == (role in {"owner", "org_admin"})
-    assert (b"Workspace settings" in response.content) == (role in {"owner", "manager"})
+    assert (b"Workspace settings" in response.content) == (role in {"owner", "manager", "org_admin"})
 
 
 @pytest.mark.parametrize("role", ROLES)

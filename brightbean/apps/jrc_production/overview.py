@@ -1,16 +1,13 @@
 # JR Content: přidáno 2026-11-14 (blok P2-B13), AGPL-3.0.
 """Admin overview (P2-B13, point 4h): every client of the organization in one board and calendar.
 
-Only the owner and the admins of the organization see it, also for workspaces they are not a
-member of. It only reads: no moves, no creating, no comments. A card opens a read-only summary of
-the content here; members of its workspace get a link to the regular detail as well.
+Only the owner and the admins of the organization see it. It only reads: no moves, no creating, no
+comments. A card opens a read-only summary of the content here, with a link to the regular detail.
 
-What the summary shows follows the rule of the regular detail (``can_see_internal_notes``): whoever is a
-member of the workspace sees what their workspace role sees, so a client or viewer never gets the
-"Team only" comments. Without membership the organization owner sees everything (an owner may add
-themselves to any workspace), while an organization admin sees only what a client sees, because
-an admin has no such right and would otherwise read more here than in the detail.
-Working on content still needs the membership, because every write checks the workspace role.
+Since P2-B30 (JRC-55) the owner and the admins of an organization have full team access to every
+workspace of it (``apps.members.access``), so the summary shows them what the detail shows a
+workspace owner, "Team only" comments included; the earlier rule "an admin who is not a member sees
+only what a client sees" is gone.
 """
 
 from django.contrib.auth.decorators import login_required
@@ -22,6 +19,7 @@ from django.views.decorators.http import require_GET
 from apps.approvals.models import PostComment
 from apps.composer.models import PlatformPost, Post
 from apps.jrc_texts.models import TextDocument, TextVersion
+from apps.members.access import effective_workspace_membership
 from apps.members.models import OrgMembership, WorkspaceMembership
 from apps.workspaces.models import Workspace
 
@@ -53,25 +51,15 @@ def overview_workspaces(organization):
     return Workspace.objects.filter(organization=organization, is_archived=False).order_by("name", "id")
 
 
-def can_see_internal_notes(user, organization_membership, workspace_membership):
-    """May this person read "Team only" comments of a workspace in the overview?
+def can_see_internal_notes(workspace_membership):
+    """May this person read "Team only" comments of a workspace in the overview? As in the detail: the team may.
 
-    A workspace member follows the workspace role (client and viewer do not). A non-member
-    follows the organization role: the owner sees all, an admin only what a client sees.
+    ``workspace_membership`` is the effective one (``access.effective_workspace_membership``); an
+    organization owner/admin works with owner rights, a client or viewer member does not see them.
     """
-    if workspace_membership is not None:
-        return workspace_membership.workspace_role not in (
-            WorkspaceMembership.WorkspaceRole.CLIENT,
-            WorkspaceMembership.WorkspaceRole.VIEWER,
-        )
-    return bool(organization_membership is not None and organization_membership.org_role == OrgMembership.OrgRole.OWNER)
-
-
-def _member_workspace_ids(user, workspace_ids):
-    return set(
-        WorkspaceMembership.objects.filter(user=user, workspace_id__in=workspace_ids).values_list(
-            "workspace_id", flat=True
-        )
+    return workspace_membership is not None and workspace_membership.workspace_role not in (
+        WorkspaceMembership.WorkspaceRole.CLIENT,
+        WorkspaceMembership.WorkspaceRole.VIEWER,
     )
 
 
@@ -171,9 +159,9 @@ def overview_content(request, post_id):
         captions.append(
             {"variant": variant, "latest": latest, "text": latest.text if latest else variant.effective_caption}
         )
-    membership = WorkspaceMembership.objects.filter(user=request.user, workspace=workspace).first()
+    membership = effective_workspace_membership(request.user, workspace)
     comment_qs = PostComment.objects.filter(post=post, deleted_at__isnull=True)
-    if not can_see_internal_notes(request.user, request.org_membership, membership):
+    if not can_see_internal_notes(membership):
         comment_qs = comment_qs.filter(visibility=PostComment.Visibility.EXTERNAL)
     # Comments on a text version (P2-B16) are listed too, labelled with their section and version.
     comments = list(
@@ -184,7 +172,6 @@ def overview_content(request, post_id):
         if comment.parent_comment_id:
             replies.setdefault(comment.parent_comment_id, []).append(comment)
     threads = [{"comment": c, "replies": replies.get(c.pk, [])} for c in comments if not c.parent_comment_id]
-    is_member = membership is not None
     # P2-B14: one shotlist per format of the outputs (one list when the content has no output).
     formats = shotlist_services.shotlist_formats(post)
     shotlists = [
@@ -208,7 +195,9 @@ def overview_content(request, post_id):
             "captions": captions,
             "shotlists": shotlists,
             "videos": list(
-                VideoVersion.objects.filter(video__platform_post__post=post)
+                VideoVersion.objects.filter(
+                    video__platform_post__post=post, video__platform_post__trashed_at__isnull=True
+                )
                 .exclude(status=VideoVersion.Status.UPLOADING)
                 .select_related("video__platform_post__social_account__jrc_channel")
                 .order_by(
@@ -219,7 +208,6 @@ def overview_content(request, post_id):
             ),
             "threads": threads,
             "stage_changes": list(post.jrc_stage_changes.select_related("user").order_by("-created_at")[:20]),
-            "is_member": is_member,
             "overview_tab": "board",
         },
     )

@@ -47,9 +47,32 @@ def test_every_registered_writer_has_an_audited_policy():
 
 
 @pytest.fixture
-def workspace(organization, org_owner):
+def org_member(db, user, organization):
+    """P2-B30: the actor is a regular member of the organization, so the workspace role under test decides
+    (an organization owner/admin works as owner in every workspace of the organization)."""
+    from apps.members.models import OrgMembership
+
+    OrgMembership.objects.create(user=user, organization=organization, org_role="member")
+    return user
+
+
+def _issue_key(**kwargs):
+    """Issue a key as the organization owner (the ``manage_api_keys`` gate), then go on as a regular member."""
+    from apps.api_keys.services import issue_api_key
+    from apps.members.models import OrgMembership
+
+    target = OrgMembership.objects.filter(user=kwargs["issued_by"], organization=kwargs["workspace"].organization)
+    target.update(org_role="owner")
+    try:
+        return issue_api_key(**kwargs)
+    finally:
+        target.update(org_role="member")
+
+
+@pytest.fixture
+def workspace(organization, org_member):
     ws = Workspace.objects.create(organization=organization, name="Write audit")
-    WorkspaceMembership.objects.create(workspace=ws, user=org_owner, workspace_role="owner")
+    WorkspaceMembership.objects.create(workspace=ws, user=org_member, workspace_role="owner")
     return ws
 
 
@@ -368,14 +391,13 @@ def test_nonmember_404_keeps_application_layout(client, workspace, user):
 @pytest.mark.parametrize("operation", ["update", "schedule", "cancel", "mcp_cancel", "mcp_schedule"])
 def test_api_and_mcp_enforce_foreign_post_ownership(client, workspace, user, operation):
     from apps.api.auth import VirtualMembership
-    from apps.api_keys.services import issue_api_key
     from apps.mcp.handlers import _cancel_post, _schedule_draft
     from apps.mcp.protocol import JsonRpcError
 
     account = SocialAccount.objects.create(workspace=workspace, platform="instagram", account_name="Test")
     post = Post.objects.create(workspace=workspace, author=User.objects.create_user(email="rest-owner@example.invalid"))
     PlatformPost.objects.create(post=post, social_account=account)
-    issued = issue_api_key(
+    issued = _issue_key(
         workspace=workspace,
         social_accounts=[account],
         issued_by=user,
@@ -498,7 +520,6 @@ def test_generated_rest_role_denials(client, workspace, user, role, settings):
     from django.core.cache import cache
     from django.core.files.uploadedfile import SimpleUploadedFile
 
-    from apps.api_keys.services import issue_api_key
     from apps.members.models import PERMISSION_KEYS
 
     settings.JRC_FEATURES = {}
@@ -506,7 +527,7 @@ def test_generated_rest_role_denials(client, workspace, user, role, settings):
     account = SocialAccount.objects.create(workspace=workspace, platform="instagram", account_name="Test")
     post = Post.objects.create(workspace=workspace, author=user, title="Keep")
     variant = PlatformPost.objects.create(post=post, social_account=account)
-    issued = issue_api_key(
+    issued = _issue_key(
         workspace=workspace, social_accounts=[account], issued_by=user, name="Matrix", permissions=list(PERMISSION_KEYS)
     )
     membership = WorkspaceMembership.objects.get(workspace=workspace, user=user)
@@ -558,7 +579,6 @@ def test_generated_rest_role_denials(client, workspace, user, role, settings):
 def test_generated_mcp_role_denials(client, workspace, user, role, settings):
     from django.core.cache import cache
 
-    from apps.api_keys.services import issue_api_key
     from apps.mcp.tools import all_tools
     from apps.members.models import PERMISSION_KEYS
 
@@ -567,7 +587,7 @@ def test_generated_mcp_role_denials(client, workspace, user, role, settings):
     account = SocialAccount.objects.create(workspace=workspace, platform="instagram", account_name="Test")
     post = Post.objects.create(workspace=workspace, author=user, title="Keep")
     variant = PlatformPost.objects.create(post=post, social_account=account)
-    issued = issue_api_key(
+    issued = _issue_key(
         workspace=workspace,
         social_accounts=[account],
         issued_by=user,

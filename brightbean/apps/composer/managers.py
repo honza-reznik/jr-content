@@ -17,4 +17,11 @@ class ActivePlatformPostManager(WorkspaceScopedManager):
     def get_queryset(self):
         from apps.composer.models import Post
 
-        return super().get_queryset().filter(post_id__in=Post.all_objects.filter(trashed_at__isnull=True).values("pk"))
+        return (
+            super()
+            .get_queryset()
+            .filter(
+                trashed_at__isnull=True,
+                post_id__in=Post.all_objects.filter(trashed_at__isnull=True).values("pk"),
+            )
+        )

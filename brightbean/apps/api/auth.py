@@ -11,7 +11,8 @@ Defense-in-depth checks on every request:
 
 * HMAC compare on the secret part (constant-time)
 * Key not revoked, not expired
-* Issuer still has a ``WorkspaceMembership`` in the key's workspace
+* Issuer still has access to the key's workspace (a ``WorkspaceMembership``, or owner/admin of its
+  organization, ``apps.members.access``)
 * Per-request permission intersection of (key.permissions) ∩
   (issuer's current effective workspace permissions) — silently shrinks
   the key's grants if the issuer is demoted, with no scheduled job
@@ -66,16 +67,14 @@ def _resolve_effective_permissions(api_key: ApiKey) -> dict[str, bool]:
     Demoting the issuer mid-life therefore shrinks the key silently,
     which is the documented contract.
     """
-    from apps.members.models import WorkspaceMembership
+    from apps.members.access import effective_workspace_membership
 
     granted = set(api_key.permissions or [])
     if not granted or api_key.issued_by_id is None:
         return {k: False for k in granted}
-    try:
-        membership = WorkspaceMembership.objects.select_related("custom_role").get(
-            user_id=api_key.issued_by_id, workspace_id=api_key.workspace_id
-        )
-    except WorkspaceMembership.DoesNotExist:
+    # P2-B30: the issuer's effective membership, so an organization owner/admin's key keeps owner rights.
+    membership = effective_workspace_membership(api_key.issued_by, api_key.workspace_id)
+    if membership is None:
         # verify_token already rejects this path, but defend in depth.
         return {k: False for k in granted}
     issuer_perms = {k for k, v in membership.effective_permissions.items() if v}

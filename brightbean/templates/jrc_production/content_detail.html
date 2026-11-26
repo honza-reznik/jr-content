@@ -4,6 +4,7 @@
 {% block extra_head %}
 <link rel="stylesheet" href="{% static 'jrc_production/detail-edit.css' %}">
 <link rel="stylesheet" href="{% static 'jrc_production/content-tabs.css' %}">
+<link rel="stylesheet" href="{% static 'jrc_production/board.css' %}">
 {# P2-B08: tabs switch without a page load, so every tab's styles are here from the start. #}
 <link rel="stylesheet" href="{% static 'jrc_thumbnails/thumbnail.css' %}">
 <link rel="stylesheet" href="{% static 'jrc_production/shotlist.css' %}">
@@ -12,6 +13,10 @@
 {% endblock %}
 {% block page_header %}{% endblock %}
 {% block content %}
+<dialog id="content-trash-dialog" aria-labelledby="content-trash-title" style="width:min(760px,calc(100% - 24px));max-height:85vh;padding:24px;border:1px solid #d6d3d1;border-radius:16px">
+    <form method="dialog"><button class="detail-button" style="float:right">Close</button></form>
+    <h2 id="content-trash-title">Trash</h2><div id="trash-dialog-body"></div>
+</dialog>
 <div class="mx-auto w-full max-w-5xl pb-8">
     <a href="{{ board_url }}" class="inline-flex items-center gap-2 text-sm font-medium text-stone-500 hover:text-stone-800 mb-5" data-back-to-board>
         <span aria-hidden="true">←</span> Content board
@@ -38,7 +43,7 @@
                 {% endif %}
             </div>
             <div class="flex flex-wrap gap-2">
-                <span class="rounded-full bg-orange-50 px-3 py-1.5 text-sm font-medium text-orange-800">{{ pipeline_stage|title }}</span>
+                <span class="rounded-full bg-accent-50 px-3 py-1.5 text-sm font-medium text-accent-800">{{ pipeline_stage|title }}</span>
                 <span class="rounded-full bg-stone-100 px-3 py-1.5 text-sm font-medium text-stone-700">{{ post.get_status_display }}</span>
             </div>
         </div>
@@ -67,7 +72,7 @@
     <nav aria-label="Content sections" class="overflow-x-auto" data-tabs-scroll>
         <div class="flex min-w-max border-b border-stone-200" role="tablist">
             {% for tab in tabs %}
-            <a role="tab" id="content-tab-{{ tab }}" data-tab-link="{{ tab }}" aria-controls="content-tabpanel" aria-selected="{% if active_tab == tab %}true{% else %}false{% endif %}" href="?tab={{ tab }}" class="jrc-tab border-b-2 px-3 py-3 text-sm font-medium capitalize sm:px-5 {% if active_tab == tab %}border-orange-500 text-orange-700{% else %}border-transparent text-stone-500 hover:text-stone-800{% endif %}">{{ tab }}</a>
+            <a role="tab" id="content-tab-{{ tab }}" data-tab-link="{{ tab }}" aria-controls="content-tabpanel" aria-selected="{% if active_tab == tab %}true{% else %}false{% endif %}" href="?tab={{ tab }}" class="jrc-tab border-b-2 px-3 py-3 text-sm font-medium capitalize sm:px-5 {% if active_tab == tab %}border-accent-500 text-accent-700{% else %}border-transparent text-stone-500 hover:text-stone-800{% endif %}">{{ tab }}</a>
             {% endfor %}
         </div>
     </nav>
@@ -90,7 +95,7 @@
 const deleteForm = document.getElementById('content-delete');
 if (deleteForm) deleteForm.addEventListener('submit', async (event) => {
   event.preventDefault();
-  if (!window.confirm(`Move “${deleteForm.dataset.title}” to Trash? Saved work is kept for restoration. Planned publications will be cancelled.`)) return;
+  if (!(await window.jrcUI.confirm(`Move “${deleteForm.dataset.title}” to Trash? Saved work is kept for restoration. Planned publications will be cancelled.`))) return;
   const error = deleteForm.querySelector('[data-delete-error]');
   const button = deleteForm.querySelector('button');
   button.disabled = true;
@@ -100,9 +105,9 @@ if (deleteForm) deleteForm.addEventListener('submit', async (event) => {
     if (response.ok) { window.location.assign(response.headers.get('X-JRC-Redirect') || '{{ board_url|escapejs }}'); return; }
     let message = 'The content was not deleted. Reload the page and try again.';
     try { message = (await response.json()).error || message; } catch (ignored) { /* not JSON */ }
-    error.textContent = message;
+    window.jrcUI.message(error, message, "error");
   } catch (failure) {
-    error.textContent = 'The content was not deleted. Check the connection and try again.';
+    window.jrcUI.message(error, 'The content was not deleted. Check the connection and try again.', 'error');
   }
   error.hidden = false;
   button.disabled = false;

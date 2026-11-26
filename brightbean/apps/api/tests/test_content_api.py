@@ -69,9 +69,15 @@ def make_key(workspace, user, accounts=None, permissions=None):
     if accounts is None:
         accounts = [pp.social_account for pp in PlatformPost.objects.filter(post__workspace=workspace)]
         accounts = accounts or list(workspace.social_accounts.all())
-    return issue_api_key(
+    # P2-B30: the org owner/admin role is needed only to issue a key; kept, it would make the issuer owner
+    # of every workspace. These tests follow the issuer's workspace role: owner while issuing, then a member.
+    org_membership = OrgMembership.objects.get(user=user, organization=workspace.organization)
+    OrgMembership.objects.filter(pk=org_membership.pk).update(org_role="owner")
+    issued = issue_api_key(
         workspace=workspace, social_accounts=accounts, issued_by=user, name="t", permissions=permissions
     )
+    OrgMembership.objects.filter(pk=org_membership.pk).update(org_role="member")
+    return issued
 
 
 def api(key, method, path, data=None):
@@ -295,7 +301,7 @@ def test_no_other_api_path_rewrites_or_deletes_a_versioned_caption(key, content)
         versions_before
     )
 
-    # A whole post has no delete route; a versioned copy cannot be removed (P1-B06).
+    # A whole post has no delete route; an output goes to Trash with its saved work (P2-B26).
     # Shotlist items (P1-B09) are separate rows and never touch captions.
     spec = Client(HTTP_AUTHORIZATION=f"Bearer {key.plaintext_token}").get("/api/v1/openapi.json", secure=True)
     paths = spec.json()["paths"]
@@ -303,9 +309,13 @@ def test_no_other_api_path_rewrites_or_deletes_a_versioned_caption(key, content)
         "/api/v1/posts/{post_id}/channels/{platform_post_id}",
         "/api/v1/posts/{post_id}/shotlist/{item_id}",
     }
-    assert api(key, "delete", f"{content.pk}/channels/{variant.pk}").status_code == 422
+    assert api(key, "delete", f"{content.pk}/channels/{variant.pk}").status_code == 200
     assert api(key, "delete", f"{content.pk}").status_code in (404, 405)
-    assert PlatformPost.objects.filter(pk=variant.pk).exists()
+    assert PlatformPost.all_objects.filter(pk=variant.pk, trashed_at__isnull=False).exists()
+    assert (
+        list(TextVersion.objects.filter(document__platform_post=variant).values_list("pk", "text", "number"))
+        == versions_before
+    )
 
     # Static guard: only the text service writes a channel caption after creation.
     root = pathlib.Path(__file__).resolve().parents[2]
@@ -642,7 +652,11 @@ def test_explicit_api_channel_add_remove_and_allowlist(workspace, user, channel,
     added = api(key, "post", f"{post_id}/channels", {"social_account_id": str(channel.pk)})
     copy_id = added.json()["platform_posts"][0]["id"]
     assert api(key, "post", f"{post_id}/captions/{copy_id}", {"text": "Keep history"}).status_code == 201
-    assert api(key, "delete", f"{post_id}/channels/{copy_id}").status_code == 422
+    removed = api(key, "delete", f"{post_id}/channels/{copy_id}")
+    assert removed.status_code == 200 and removed.json()["platform_posts"] == []
+    output = PlatformPost.all_objects.get(pk=copy_id)
+    assert output.trashed_at is not None
+    assert output.jrc_texts.get().versions.filter(text="Keep history").exists()
 
 
 def test_channel_api_respects_key_and_issuer_permissions(key, workspace, user, channel):

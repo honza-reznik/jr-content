@@ -31,7 +31,7 @@
                         <span>{% if current %}Replace thumbnail{% else %}Upload thumbnail{% endif %}</span>
                         <input type="file" name="image" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" required class="sr-only" data-thumbnail-input aria-describedby="thumbnail-status-{{ variant.id }}" {% if upload_error %}aria-invalid="true"{% endif %}>
                     </label>
-                    <button type="submit" class="rounded-lg bg-orange-600 px-3 py-2 text-sm font-semibold text-white hover:bg-orange-700" data-thumbnail-submit>Upload</button>
+                    <button type="submit" class="rounded-lg bg-accent-600 px-3 py-2 text-sm font-semibold text-on-accent hover:bg-accent-700" data-thumbnail-submit>Upload</button>
                     <span id="thumbnail-status-{{ variant.id }}" class="text-xs {% if upload_error %}text-red-700{% else %}text-stone-500{% endif %}" role="status" aria-live="polite" data-thumbnail-status>{% if upload_error %}{{ upload_error }} {% endif %}JPG, PNG or WebP, up to 20 MB</span>
                 </form>
                 {% endif %}
@@ -41,7 +41,7 @@
                 <summary class="cursor-pointer text-sm font-medium text-stone-700">Earlier versions ({{ history|length }})</summary>
                 <ul class="mt-2 space-y-1">
                     {% for item in history %}
-                    <li class="text-sm text-stone-600"><a href="{{ item.original_url }}" target="_blank" rel="noopener" class="text-orange-700 underline">Version {{ item.thumbnail.number }}</a> · {{ item.thumbnail.created_at|date:"M j, Y · g:i A" }}{% if item.download_url %} · <a href="{{ item.download_url }}" class="text-stone-600 underline">Download</a>{% endif %}</li>
+                    <li class="text-sm text-stone-600"><a href="{{ item.original_url }}" target="_blank" rel="noopener" class="text-accent-700 underline">Version {{ item.thumbnail.number }}</a> · {{ item.thumbnail.created_at|date:"M j, Y · g:i A" }}{% if item.download_url %} · <a href="{{ item.download_url }}" class="text-stone-600 underline">Download</a>{% endif %}</li>
                     {% endfor %}
                 </ul>
             </details>

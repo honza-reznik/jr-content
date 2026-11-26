@@ -17,6 +17,7 @@ from django.views.decorators.http import require_POST
 
 from apps.common.validators import is_valid_hex_color
 from apps.composer.models import ContentCategory, PlatformPost, Post
+from apps.members.access import effective_workspace_membership
 from apps.members.decorators import require_permission
 from apps.members.models import WorkspaceMembership
 from apps.members.permissions import can_schedule, can_unschedule, is_planned
@@ -82,11 +83,7 @@ def _get_workspace(request, workspace_id):
     workspace = get_object_or_404(Workspace, id=workspace_id)
     if not request.user.is_authenticated:
         raise PermissionDenied("Authentication required.")
-    has_membership = WorkspaceMembership.objects.filter(
-        user=request.user,
-        workspace=workspace,
-    ).exists()
-    if not has_membership:
+    if effective_workspace_membership(request.user, workspace) is None:
         raise PermissionDenied("You are not a member of this workspace.")
     return workspace
 
@@ -121,6 +118,8 @@ def _get_channel_filters(request):
 
 def _get_filtered_posts(workspace, request):
     """Apply calendar filters from query params."""
+    from django.db.models import FilteredRelation
+
     qs = (
         Post.objects.for_workspace(workspace.id)
         .select_related("author", "jrc_production")
@@ -132,32 +131,35 @@ def _get_filtered_posts(workspace, request):
             "media_attachments__media_asset",
         )
     )
+    qs = qs.annotate(
+        active_outputs=FilteredRelation("platform_posts", condition=Q(platform_posts__trashed_at__isnull=True))
+    )
     qs = qs.filter(
-        Q(platform_posts__social_account__jrc_channel__is_enabled=True) | Q(platform_posts__isnull=True)
+        Q(active_outputs__social_account__jrc_channel__is_enabled=True) | Q(active_outputs__isnull=True)
     ).distinct()
 
     # Status filter — editorial status now lives on PlatformPost, so match
     # posts that have at least one child carrying the target state.
     statuses = request.GET.getlist("status")
     if statuses:
-        status_q = Q(platform_posts__status__in=statuses)
+        status_q = Q(active_outputs__status__in=statuses)
         if "draft" in statuses:
-            status_q |= Q(platform_posts__isnull=True)
+            status_q |= Q(active_outputs__isnull=True)
         qs = qs.filter(status_q).distinct()
 
     # Platform filter
     platforms = request.GET.getlist("platform")
     if platforms:
-        qs = qs.filter(platform_posts__social_account__platform__in=platforms).distinct()
+        qs = qs.filter(active_outputs__social_account__platform__in=platforms).distinct()
 
     channels = _get_channel_filters(request)
     no_channel = "none" in request.GET.getlist("channel")
     if channels or no_channel:
         channel_q = Q(
-            platform_posts__social_account__jrc_channel__is_enabled=True, platform_posts__social_account_id__in=channels
+            active_outputs__social_account__jrc_channel__is_enabled=True, active_outputs__social_account_id__in=channels
         )
         if no_channel:
-            channel_q |= Q(platform_posts__isnull=True)
+            channel_q |= Q(active_outputs__isnull=True)
         qs = qs.filter(channel_q).distinct()
 
     # Author filter
@@ -263,7 +265,7 @@ def _channel_less_calendar_rows(workspace, request, first_date, last_date):
 
     posts = (
         _get_filtered_posts(workspace, request)
-        .filter(platform_posts__isnull=True)
+        .exclude(pk__in=PlatformPost.objects.values("post_id"))
         .annotate(effective_at=Coalesce("scheduled_at", "proposed_publish_at"))
         .filter(effective_at__date__gte=first_date, effective_at__date__lte=last_date)
     )
@@ -298,9 +300,7 @@ def _stage_for_calendar(post):
 
 def _waiting_for_me(workspace, user):
     """Return this member's workspace-scoped approval queue without note text."""
-    membership = (
-        WorkspaceMembership.objects.filter(user=user, workspace=workspace).select_related("custom_role").first()
-    )
+    membership = effective_workspace_membership(user, workspace)
     if membership is None:
         return []
 
@@ -313,6 +313,7 @@ def _waiting_for_me(workspace, user):
         posts = Post.objects.filter(
             workspace=workspace,
             platform_posts__status__in=statuses,
+            platform_posts__trashed_at__isnull=True,
             platform_posts__social_account__jrc_channel__is_enabled=True,
         ).distinct()
     elif membership.effective_permissions.get("approve_posts", False):
@@ -332,7 +333,10 @@ def _waiting_for_me(workspace, user):
                         id__in=client_change_ids,
                     )
                 )
-                & Q(platform_posts__social_account__jrc_channel__is_enabled=True)
+                & Q(
+                    platform_posts__social_account__jrc_channel__is_enabled=True,
+                    platform_posts__trashed_at__isnull=True,
+                )
             )
             .distinct()
         )
@@ -479,7 +483,7 @@ def _channel_less_posts(workspace, request):
     """Unassigned content belongs to its workspace, independently of client channels."""
     qs = (
         Post.objects.for_workspace(workspace.id)
-        .filter(platform_posts__isnull=True)
+        .exclude(pk__in=PlatformPost.objects.values("post_id"))
         .select_related("author", "jrc_production")
     )
     if _get_channel_filters(request) and "none" not in request.GET.getlist("channel"):
@@ -751,7 +755,7 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
     # Pill counts in one conditional-aggregate query (was 6 separate COUNTs).
     counts = (
         Post.objects.for_workspace(workspace.id)
-        .filter(platform_posts__status__in=approval_statuses)
+        .filter(platform_posts__status__in=approval_statuses, platform_posts__trashed_at__isnull=True)
         .aggregate(
             all=Count("id", distinct=True),
             pending_review=Count("id", filter=Q(platform_posts__status="pending_review"), distinct=True),
@@ -970,6 +974,7 @@ def _month_view_data(request, workspace, target_date, context):
         _get_filtered_posts(workspace, request)
         .filter(
             platform_posts__status="draft",
+            platform_posts__trashed_at__isnull=True,
             scheduled_at__isnull=True,
         )
         .distinct()
@@ -1522,20 +1527,18 @@ def bulk_platform_action(request, workspace_id):
             )
 
     if action == "delete":
-        from apps.jrc_production.trash import trash_content
+        from apps.jrc_production.trash import trash_output
 
         eligible = [pp for pp in pps if pp.status not in PlatformPost.PROTECTED_STATUSES]
-        contents = {pp.post_id: pp.post for pp in eligible}
         try:
             with transaction.atomic():
-                for post_id in sorted(contents):
-                    trash_content(contents[post_id], request.user)
+                for pp in sorted(eligible, key=lambda pp: (pp.post_id, pp.pk)):
+                    trash_output(pp, request.user)
         except (PermissionDenied, ValidationError) as exc:
             reason = " ".join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
             return JsonResponse({"error": f"Nothing was moved to Trash. {reason}"}, status=403)
-        return JsonResponse(
-            {"action": action, "count": len(eligible), "message": f"{len(contents)} content items moved to Trash."}
-        )
+        message = "Output moved to Trash." if len(eligible) == 1 else f"{len(eligible)} outputs moved to Trash."
+        return JsonResponse({"action": action, "count": len(eligible), "message": message})
 
     if action == "publish":
         # Refuse the whole batch rather than skip the rows that can't publish:

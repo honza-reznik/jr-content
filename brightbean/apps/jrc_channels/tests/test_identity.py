@@ -331,7 +331,7 @@ def test_channel_gear_has_44px_touch_target_on_small_screens(owner, user, worksp
 # --- P2-B19 (N-K20-p026rg1-01): the sidebar "New" button and the active menu item on light accents --------
 
 
-@pytest.mark.parametrize("colour", ["#FFE600", "#FFFFFF", "#FFFF00", "#1D4ED8"])
+@pytest.mark.parametrize("colour", LIGHT_AND_DARK + ["#1D4ED8", "#777777", "#FF00FF", "#00FFFF"])
 def test_new_button_and_active_menu_item_are_readable(owner, workspace, colour):
     import re
     from pathlib import Path
@@ -347,6 +347,7 @@ def test_new_button_and_active_menu_item_are_readable(owner, workspace, colour):
     assert f"--primary-text: {accent_link_color(colour)};" in html
     # Button: accent text on the accent, also when hovered (hover darkens the accent by 14 %).
     assert contrast_ratio(colour, accent_text_color(colour)) >= 4.5
+    assert contrast_ratio(_mix(colour, "#000000", 0.14), workspace.accent_hover_text_color) >= 4.5
     # Active menu item: link colour on the soft tint, on the hovered tint and on the sidebar surface.
     link = accent_link_color(colour)
     for surface in (
@@ -368,3 +369,12 @@ def test_new_button_and_active_menu_item_are_readable(owner, workspace, colour):
         transition = next(line for line in block(selector).splitlines() if "transition:" in line)
         assert "all " not in transition
     assert " color " not in block(".btn-brand").split("transition:")[1].split(";")[0]
+
+
+@pytest.mark.parametrize("colour", LIGHT_AND_DARK + ["#777777", "#FF00FF", "#00FFFF"])
+def test_focus_outline_uses_readable_accent_on_field_surfaces(colour):
+    from apps.workspaces.colors import _mix, accent_link_color, contrast_ratio
+
+    outline = accent_link_color(colour)  # --primary-text, also used by the shared select.
+    for surface in ("#FFFFFF", _mix(colour, "#FFFFFF", 0.94)):
+        assert contrast_ratio(outline, surface) >= 3

@@ -7,7 +7,7 @@
 <style>
   .new-content .field-label { display:block; font-size:12px; font-weight:600; color:#57534e; margin-bottom:6px; }
   .new-content .field { width:100%; max-width:100%; border:1px solid #d6d3d1; border-radius:8px; padding:9px 11px; font-size:14px; color:#292524; background:white; min-height:42px; }
-  .new-content .field:focus { outline:2px solid #fdba74; outline-offset:0; border-color:#f97316; }
+  .new-content .field:focus { outline:2px solid var(--primary-text); outline-offset:0; border-color:var(--primary-text); }
   .new-content .field-title { font-size:22px; font-weight:600; letter-spacing:-.3px; }
   .new-content textarea.field { min-height:120px; resize:vertical; line-height:1.5; }
   .new-content .grid-fields { display:grid; grid-template-columns:1fr; gap:16px; margin-top:18px; padding-top:16px; border-top:1px solid #f5f5f4; }
@@ -15,11 +15,11 @@
   .new-content .help { margin-top:6px; font-size:12px; line-height:1.5; color:#78716c; }
   .new-content .channel-list { display:flex; flex-wrap:wrap; gap:8px; }
   .new-content .channel-option { display:inline-flex; align-items:center; gap:8px; max-width:100%; min-height:40px; padding:6px 12px; border:1px solid #e7e5e4; border-radius:8px; font-size:13px; color:#44403c; cursor:pointer; overflow-wrap:anywhere; }
-  .new-content .channel-option:has(input:checked) { border-color:#f97316; background:#fff7ed; }
+  .new-content .channel-option:has(input:checked) { border-color:var(--primary-text); background:var(--primary-soft); }
   .new-content .channel-option input { width:18px; height:18px; flex:none; }
   .new-content .actions { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:20px; }
-  .new-content .btn-primary { display:inline-flex; align-items:center; justify-content:center; min-height:42px; padding:8px 18px; border-radius:8px; background:#ea580c; color:white; font-weight:600; font-size:14px; }
-  .new-content .btn-primary:hover { background:#c2410c; }
+  .new-content .btn-primary { display:inline-flex; align-items:center; justify-content:center; min-height:42px; padding:8px 18px; border-radius:8px; background:var(--primary); color:var(--accent-text); font-weight:600; font-size:14px; }
+  .new-content .btn-primary:hover { background:var(--primary-hover); color:var(--accent-hover-text); }
   .new-content .btn-link { display:inline-flex; align-items:center; min-height:42px; padding:8px 6px; color:#57534e; font-size:14px; text-decoration:underline; }
   .new-content .error { border:1px solid #fecaca; background:#fef2f2; color:#991b1b; padding:12px; border-radius:8px; margin-bottom:14px; font-size:14px; }
   .new-content .tabs-preview { display:flex; min-width:max-content; border-bottom:1px solid #e7e5e4; }
@@ -49,7 +49,7 @@
                 <p class="help">Optional; a proposal until the content is planned. Time zone {{ fixed.workspace.effective_timezone }}.</p></div>
             <fieldset class="span-2"><legend class="field-label">Channels <span class="font-normal text-stone-500">(optional)</span></legend>
                 <div class="channel-list">
-                    {% for account in fixed.channels %}<label class="channel-option"><input type="checkbox" name="channels" value="{{ account.id }}" {% if account.id|stringformat:"s" in chosen_channels %}checked{% endif %}>{% include "jrc_channels/icon.html" with account=account %} <span>{{ account.jrc_channel.display_name|default:account.account_name }}</span></label>{% endfor %}
+                    {% for output in fixed.outputs %}<label class="channel-option"><input type="checkbox" name="channels" value="{{ output.value }}" {% if output.value in chosen_channels %}checked{% endif %}>{% include "jrc_channels/icon.html" with account=output.account %} <span>{{ output.account.jrc_channel.display_name|default:output.account.account_name }} · {{ output.name }}</span></label>{% endfor %}
                 </div>
                 <p class="help" data-no-channels>{% if not fixed.channels %}This client has no enabled channels yet. You can add them later on the content.{% else %}Leave empty for content without a channel; you can add channels later.{% endif %}</p>
             </fieldset>

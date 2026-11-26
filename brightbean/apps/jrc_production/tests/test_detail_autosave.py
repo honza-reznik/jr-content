@@ -511,8 +511,8 @@ def test_removing_a_channel_with_work_is_refused_and_keeps_everything(client, wo
     client.force_login(user)
     caption(post, variant, user, "Work that must stay")
     response = client.post(channels_url(workspace, post), {"action": "remove_channel", "platform_post": variant.pk})
-    assert response.status_code == 400 and "cannot be removed" in response.json()["error"]
-    assert PlatformPost.objects.filter(pk=variant.pk).exists()
+    assert response.status_code == 200 and "Output moved to Trash." in response.json()["message"]
+    assert PlatformPost.all_objects.filter(pk=variant.pk, trashed_at__isnull=False).exists()
     assert finals(post, "caption")[0].text == "Work that must stay"
 
 
@@ -524,7 +524,9 @@ def test_channel_tags_follow_the_editing_rule_and_roles(client, workspace, post,
     assert "Move the content back to Editing to change its channels." in page
     assert "channel-tag-remove" not in page
     refused = client.post(channels_url(workspace, post), {"action": "remove_channel", "platform_post": variant.pk})
-    assert refused.status_code == 400 and PlatformPost.objects.filter(pk=variant.pk).exists()
+    assert (
+        refused.status_code == 200 and PlatformPost.all_objects.filter(pk=variant.pk, trashed_at__isnull=False).exists()
+    )
     for role in ("client", "viewer"):
         client.force_login(member(workspace, role))
         response = client.post(channels_url(workspace, post), {"action": "remove_channel", "platform_post": variant.pk})
@@ -543,5 +545,6 @@ def test_detail_status_message_clears_itself_and_on_tab_change():
     script = (Path(__file__).resolve().parents[1] / "static/jrc_production/detail-edit.js").read_text()
     assert "status.textContent" not in script  # every message goes through setStatus
     assert 'document.addEventListener("jrc:panel-unload", () => setStatus(""))' in script
-    assert 'setTimeout(() => setStatus("")' in script
+    # P2-B22: the lifetime (60 s, errors until closed) is the shared one of jrcUI.message
+    assert 'window.jrcUI.message(statusLine, text, error ? "error" : "info")' in script
     assert 'setStatus(data.proposed_publish_at ? "Proposed date saved."' in script

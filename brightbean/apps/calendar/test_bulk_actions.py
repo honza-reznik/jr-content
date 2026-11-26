@@ -284,18 +284,18 @@ class BulkPlatformActionDeleteTests(BulkActionBase):
         self.assertTrue(PlatformPost.all_objects.filter(id=ordinary.id).exists())
         self.assertTrue(TextVersion.objects.filter(document=document).exists())
 
-    def test_trashing_the_last_row_preserves_content_and_channels(self):
+    def test_trashing_the_last_output_keeps_active_content(self):
         pp = self._pp("draft")
         post_id = pp.post_id
 
         self._bulk("delete", pp)
 
-        self.assertFalse(Post.objects.filter(id=post_id).exists())
-        self.assertTrue(Post.all_objects.filter(id=post_id, trashed_at__isnull=False).exists())
+        self.assertTrue(Post.objects.filter(id=post_id).exists())
+        self.assertTrue(Post.all_objects.filter(id=post_id, trashed_at__isnull=True).exists())
         self.assertTrue(PlatformPost.all_objects.filter(post_id=post_id).exists())
         self.assertFalse(PlatformPost.objects.filter(post_id=post_id).exists())
 
-    def test_trash_of_one_row_cancels_all_sibling_schedules(self):
+    def test_trash_of_one_row_keeps_sibling_schedule(self):
         soon = timezone.now() + timedelta(days=1)
         later = timezone.now() + timedelta(days=5)
         first = self._pp("scheduled", scheduled_at=soon)
@@ -304,11 +304,15 @@ class BulkPlatformActionDeleteTests(BulkActionBase):
         self._bulk("delete", first)
 
         post = Post.all_objects.get(id=second.post_id)
-        self.assertIsNotNone(post.trashed_at)
-        self.assertIsNone(post.scheduled_at)
-        for copy in PlatformPost.all_objects.filter(post=post):
-            self.assertEqual(copy.status, "draft")
-            self.assertIsNone(copy.scheduled_at)
+        self.assertIsNone(post.trashed_at)
+        self.assertEqual(post.scheduled_at, later)
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.assertEqual(first.status, "draft")
+        self.assertIsNotNone(first.trashed_at)
+        self.assertEqual(first.scheduled_at, soon)
+        self.assertEqual(second.status, "scheduled")
+        self.assertEqual(second.scheduled_at, later)
 
 
 class BulkPlatformActionFailedRowTests(BulkActionBase):
@@ -409,8 +413,8 @@ class BulkPlatformActionQueueMirrorTests(BulkActionBase):
 
         self._bulk("delete", pp)
 
-        self.assertFalse(Post.objects.filter(id=pp.post_id).exists())
-        self.assertTrue(Post.all_objects.filter(id=pp.post_id).exists())
+        self.assertTrue(Post.objects.filter(id=pp.post_id).exists())
+        self.assertTrue(PlatformPost.all_objects.filter(id=pp.pk, trashed_at__isnull=False).exists())
         self.assertFalse(QueueEntry.objects.filter(id=entry.id).exists())
 
 

@@ -21,7 +21,7 @@
   function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
 
   function setNotice(text) {
-    notice.textContent = text || "";
+    window.jrcUI.message(notice, text);
     notice.className = "mb-4 rounded-lg px-3 py-2 text-sm bg-emerald-50 text-emerald-800" + (text ? "" : " hidden");
   }
 
@@ -110,7 +110,7 @@
   function errorBox(card) { return card.querySelector("[data-video-error]"); }
 
   function fail(card, message) {
-    var box = errorBox(card); box.textContent = message; show(box, true);
+    var box = errorBox(card); window.jrcUI.message(box, message, "error"); show(box, true);
   }
 
   function clearError(card) { show(errorBox(card), false); }
@@ -439,8 +439,8 @@
     var zone = card.querySelector("[data-video-drop]");
     var depth = 0;
     function highlight(on) {
-      zone.style.backgroundColor = on ? "#fff7ed" : "";
-      zone.style.borderColor = on ? "#ea580c" : "";
+      zone.style.backgroundColor = on ? "var(--primary-soft)" : "";
+      zone.style.borderColor = on ? "var(--primary)" : "";
       zone.dataset.dragging = on ? "1" : "0";
     }
     zone.addEventListener("dragenter", function (event) {
@@ -482,8 +482,8 @@
 
   // P2-B08: the detail switches tabs without a page load. Leaving the Video tab stops this panel's
   // polling; a running upload is only left after the person confirms (it can be continued later).
-  var guard = function () {
-    return !active || window.confirm("A video is uploading. Leave this tab and stop the upload? You can continue it later.");
+  var guard = async function () {
+    return !active || await window.jrcUI.confirm("A video is uploading. Leave this tab and stop the upload? You can continue it later.");
   };
   if (window.jrcAutosave) window.jrcAutosave.guards.add(guard);
   document.addEventListener("jrc:panel-unload", function stop(event) {

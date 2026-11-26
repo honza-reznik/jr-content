@@ -81,12 +81,55 @@ class WorkspaceMembership(models.Model):
         role = self.custom_role.name if self.custom_role else self.workspace_role
         return f"{self.user.email} - {self.workspace.name} ({role})"
 
+    # P2-B30: a stored membership; ``OrgAccessMembership`` (access of an organization owner/admin) says True.
+    is_org_access = False
+
     @property
     def effective_permissions(self):
         """Return the effective permission dict for this membership."""
         if self.custom_role:
             return self.custom_role.permissions
         return BUILTIN_ROLE_PERMISSIONS.get(self.workspace_role, {})
+
+
+class OrgAccessMembership(WorkspaceMembership):
+    """The access an organization owner or admin has to a workspace of their organization (P2-B30, JRC-55).
+
+    Built in memory only by ``apps.members.access.effective_workspace_membership``: the person works in
+    the workspace with the rights of its owner, whether or not they also have a ``WorkspaceMembership``
+    there (``real_membership``, possibly with a lower role). It is never a member row: it cannot be
+    saved or deleted, member lists never show it and nothing can "remove" it. Losing the organization
+    role (or the organization) ends the access.
+    """
+
+    is_org_access = True
+
+    class Meta:
+        proxy = True
+
+    @classmethod
+    def build(cls, user, workspace, org_role, real_membership=None):
+        access = cls(
+            id=real_membership.pk if real_membership is not None else None,
+            user=user,
+            workspace=workspace,
+            workspace_role=WorkspaceMembership.WorkspaceRole.OWNER,
+            custom_role=None,
+        )
+        access.added_at = real_membership.added_at if real_membership is not None else None
+        access.real_membership = real_membership
+        access.org_role = org_role
+        return access
+
+    def __hash__(self):
+        # Equal to the stored row it raises (same pk); without one, by person and workspace.
+        return hash(self.pk) if self.pk is not None else hash((self.user_id, self.workspace_id))
+
+    def save(self, *args, **kwargs):
+        raise TypeError("Organization access is not a workspace membership and cannot be saved.")
+
+    def delete(self, *args, **kwargs):
+        raise TypeError("Organization access is not a workspace membership and cannot be deleted.")
 
 
 class CustomRole(models.Model):

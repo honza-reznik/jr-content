@@ -4,7 +4,7 @@
 .jrc-thumb-small { display: block; height: 6rem; width: auto; max-width: 10rem; object-fit: contain; }
 .jrc-thumb-empty { height: 6rem; width: 100%; }
 @media (min-width: 640px) { .jrc-thumb-empty { width: 10rem; } }
-[data-thumbnail-pick]:focus-within { outline: 2px solid #fdba74; outline-offset: 2px; }
+[data-thumbnail-pick]:focus-within { outline: 2px solid var(--primary-text); outline-offset: 2px; }
 /* Absolutní sr-only vstup musí patřit ke svému štítku. Jeho statická poloha
    za obsahem jinak přeskočí vnitřní scroll a prodlouží celý dokument. */
 [data-thumbnail-pick] { position: relative; }

@@ -16,8 +16,14 @@ from django.core.exceptions import PermissionDenied
 from django.db import transaction
 
 from apps.composer.models import PlatformPost, Post
+from apps.members.access import effective_workspace_membership
 from apps.members.models import WorkspaceMembership
-from apps.members.permissions import can_decide_at_step, client_approval_required, review_available
+from apps.members.permissions import (
+    can_decide_at_step,
+    client_approval_required,
+    decides_for_client,
+    review_available,
+)
 from apps.notifications.audience import (
     active_memberships,
     content_label,
@@ -63,14 +69,15 @@ def _resolve_targets(target, *, eligible_from_states=None):
     return target, children, True
 
 
-def _decision_targets(target, user, workspace, *, eligible_from_states):
-    """Authorize every selected object before the first transition (also bulk)."""
+def _decision_targets(target, user, workspace, *, eligible_from_states, approving=False):
+    """Authorize every selected object before the first transition (also bulk).
+
+    Returns ``(post, targets, bundled, membership)``; ``membership`` is the effective one
+    (``apps.members.access``), so an organization owner/admin decides with owner rights and, when
+    ``approving``, also at the client step on behalf of the client (P2-B30).
+    """
     post, targets, bundled = _resolve_targets(target, eligible_from_states=eligible_from_states)
-    membership = (
-        WorkspaceMembership.objects.select_related("user", "workspace", "custom_role")
-        .filter(workspace=workspace, user=user)
-        .first()
-    )
+    membership = effective_workspace_membership(user, workspace)
     if post.workspace_id != workspace.pk or not membership:
         raise PermissionDenied("You cannot decide on this content.")
     if not membership.user.is_active or workspace.is_archived or membership.workspace_role == "viewer":
@@ -84,10 +91,10 @@ def _decision_targets(target, user, workspace, *, eligible_from_states):
     )
     targets = [pp for pp in locked if pp.status in eligible_from_states]
     if (not targets and membership.workspace_role == "client") or any(
-        not can_decide_at_step(membership, pp.status) for pp in targets
+        not can_decide_at_step(membership, pp.status, approving=approving) for pp in targets
     ):
         raise PermissionDenied("You cannot decide at this review stage.")
-    return post, targets, bundled
+    return post, targets, bundled, membership
 
 
 def _transition_or_skip(pp, target_status):
@@ -103,7 +110,7 @@ def _transition_or_skip(pp, target_status):
     return True
 
 
-def _record_action(post, platform_post, user, action, comment=""):
+def _record_action(post, platform_post, user, action, comment="", *, on_behalf_of_client=False):
     """Create an ApprovalAction row for either a bundled or per-PP action."""
     from apps.members.note_visibility import note_audience
 
@@ -113,6 +120,7 @@ def _record_action(post, platform_post, user, action, comment=""):
         user=user,
         action=action,
         comment=comment,
+        on_behalf_of_client=on_behalf_of_client,
         **note_audience(post.workspace, user),
     )
 
@@ -165,19 +173,33 @@ def _notify_reviewers(workspace, actor, *, post, event_type, title, body, step=N
 
 
 def _is_client(workspace, user):
-    return WorkspaceMembership.objects.filter(
-        workspace=workspace, user=user, workspace_role=WorkspaceMembership.WorkspaceRole.CLIENT
-    ).exists()
+    membership = effective_workspace_membership(user, workspace)
+    return membership is not None and membership.workspace_role == WorkspaceMembership.WorkspaceRole.CLIENT
 
 
-def _decision_recipients(post, workspace, actor):
-    """Who hears about a decision: the author, and the whole team when the client decided (F7-B03)."""
+def _still_has_access(workspace, user):
+    """May ``user`` still open this client (an active account with a membership or organization access)?"""
+    from django.contrib.auth import get_user_model
+
+    if workspace.is_archived:
+        return False
+    # Fresh from the database: the post's author object may predate a deactivation.
+    current = get_user_model().objects.filter(pk=user.pk, is_active=True).first()
+    return current is not None and effective_workspace_membership(current, workspace) is not None
+
+
+def _decision_recipients(post, workspace, actor, *, for_client=False):
+    """Who hears about a decision: the author, and the whole team when the client decided (F7-B03).
+
+    ``for_client``: an organization owner/admin decided the client's step in the client's place
+    (P2-B30); the team hears about it as about the client's own decision.
+    """
     users = {}
     # The author is told only while still an active member of this client (a removed member
     # must not read a caption snippet or a decision about content they can no longer open).
-    if post.author and post.author != actor and active_memberships(workspace).filter(user_id=post.author_id).exists():
+    if post.author and post.author != actor and _still_has_access(workspace, post.author):
         users[post.author.pk] = (post.author, True)
-    if _is_client(workspace, actor):
+    if for_client or _is_client(workspace, actor):
         for user in team_members(workspace, actor):
             users.setdefault(user.pk, (user, False))
     return list(users.values())
@@ -246,35 +268,47 @@ def approve_post(target, user, workspace, comment=""):
     out of ``pending_review``, the target hops to ``approved`` and then to
     ``pending_client`` (the same behaviour as before, just per-target).
     """
-    post, targets, is_bundled = _decision_targets(
+    post, targets, is_bundled, membership = _decision_targets(
         target,
         user,
         workspace,
         eligible_from_states=_APPROVE_FROM,
+        approving=True,
     )
 
     two_stage = client_approval_required(workspace)
     moved = []
-    advanced_to_client = False
+    for_client = {}
+    advanced = set()
     with transaction.atomic():
         for pp in targets:
             from_pending_review = pp.status == "pending_review"
+            # P2-B30: the client's step approved by an organization owner/admin in the client's place.
+            behalf = decides_for_client(membership, pp.status)
             if not _transition_or_skip(pp, "approved"):
                 continue
             moved.append(pp)
+            for_client[pp.pk] = behalf
             if two_stage and from_pending_review and _transition_or_skip(pp, "pending_client"):
-                advanced_to_client = True
+                advanced.add(pp.pk)
 
         if not moved:
             return moved
 
-        if is_bundled:
-            _record_action(post, None, user, ApprovalAction.ActionType.APPROVED, comment)
+        flags = set(for_client.values())
+        if is_bundled and len(flags) == 1:
+            _record_action(
+                post, None, user, ApprovalAction.ActionType.APPROVED, comment, on_behalf_of_client=flags.pop()
+            )
         else:
+            # Per copy also when one bundle mixes the team's step and the client's step, so the
+            # history says exactly which approval was given on behalf of the client.
             for pp in moved:
-                _record_action(post, pp, user, ApprovalAction.ActionType.APPROVED, comment)
+                _record_action(
+                    post, pp, user, ApprovalAction.ActionType.APPROVED, comment, on_behalf_of_client=for_client[pp.pk]
+                )
 
-        if advanced_to_client:
+        if advanced:
             ApprovalReminder.objects.update_or_create(
                 post=post,
                 stage="pending_client",
@@ -282,14 +316,22 @@ def approve_post(target, user, workspace, comment=""):
             )
             _notify_clients(post, workspace)
 
-    # Only tell the author "approved" when the post actually reached approved —
-    # in two-stage mode an internal approval that advances to pending_client is
-    # not done yet (the client still has to sign off, which re-enters this fn).
-    if not advanced_to_client:
-        for recipient, is_author in _decision_recipients(post, workspace, user):
+    # Tell the author "approved" for the copies that actually reached approved. In two-stage mode an
+    # internal approval that advances a copy to pending_client is not done yet (the client was asked
+    # above and signs off later, which re-enters this function). One decision may do both (P2-B30: an
+    # owner/admin approves one copy for the client and passes another to the client): each part is
+    # announced on its own, so the approval on behalf of the client is never swallowed.
+    final = [pp for pp in moved if pp.pk not in advanced]
+    if final:
+        behalf = any(for_client[pp.pk] for pp in final)
+        by = f"{user.display_name} on behalf of the client" if behalf else user.display_name
+        for recipient, is_author in _decision_recipients(post, workspace, user, for_client=behalf):
             if is_author:
                 title = "Post approved"
-                body = f'Your post "{content_label(post)}" was approved by {user.display_name}.'
+                body = f'Your post "{content_label(post)}" was approved by {by}.'
+            elif behalf:
+                title = "Approved on behalf of the client"
+                body = f'{by} approved "{content_label(post)}".'
             else:
                 title = "Client approved a post"
                 body = f'{user.display_name} approved "{content_label(post)}".'
@@ -310,7 +352,9 @@ def request_changes(target, user, workspace, comment):
     if not comment.strip():
         raise ValueError("A comment is required when requesting changes.")
 
-    post, targets, is_bundled = _decision_targets(target, user, workspace, eligible_from_states=_DECIDE_FROM)
+    post, targets, is_bundled, _membership = _decision_targets(
+        target, user, workspace, eligible_from_states=_DECIDE_FROM
+    )
 
     moved = []
     with transaction.atomic():
@@ -344,7 +388,9 @@ def reject_post(target, user, workspace, comment):
     if not comment.strip():
         raise ValueError("A comment is required when rejecting a post.")
 
-    post, targets, is_bundled = _decision_targets(target, user, workspace, eligible_from_states=_DECIDE_FROM)
+    post, targets, is_bundled, _membership = _decision_targets(
+        target, user, workspace, eligible_from_states=_DECIDE_FROM
+    )
 
     moved = []
     with transaction.atomic():
@@ -467,14 +513,14 @@ def resubmit_post(target, user, workspace):
     return post
 
 
-def _authorize_bulk(posts, user, workspace, eligible_from_states):
+def _authorize_bulk(posts, user, workspace, eligible_from_states, *, approving=False):
     """Authorize every selected post before the first transition or notification.
 
     A single post the member may not decide on refuses the whole batch, so nothing is
     half-applied and no notification about an undone change can leave the system.
     """
     for post in posts:
-        _decision_targets(post, user, workspace, eligible_from_states=eligible_from_states)
+        _decision_targets(post, user, workspace, eligible_from_states=eligible_from_states, approving=approving)
 
 
 @transaction.atomic
@@ -486,9 +532,10 @@ def bulk_approve(post_ids, user, workspace):
             id__in=post_ids,
             workspace=workspace,
             platform_posts__status__in=["pending_review", "pending_client"],
+            platform_posts__trashed_at__isnull=True,
         ).distinct()
     )
-    _authorize_bulk(posts, user, workspace, _APPROVE_FROM)
+    _authorize_bulk(posts, user, workspace, _APPROVE_FROM, approving=True)
 
     for post in posts:
         try:
@@ -512,6 +559,7 @@ def bulk_reject(post_ids, user, workspace, comment):
             id__in=post_ids,
             workspace=workspace,
             platform_posts__status__in=["pending_review", "pending_client"],
+            platform_posts__trashed_at__isnull=True,
         ).distinct()
     )
     _authorize_bulk(posts, user, workspace, _DECIDE_FROM)

@@ -6,7 +6,7 @@ Read-only helpers. Every decision goes through ``services.move_content`` (approv
 
 from apps.approvals.models import ApprovalAction
 from apps.jrc_texts.services import latest_saved_captions
-from apps.members.permissions import approval_required, client_approval_required
+from apps.members.permissions import approval_required, client_approval_required, decides_for_client
 
 from .services import can_decide
 
@@ -46,8 +46,20 @@ def is_waiting_for(post, membership):
     return membership.workspace_role == "client" and can_decide(post, membership)
 
 
+def approves_on_behalf(post, membership, statuses=None):
+    """Would this member's approval now be given on behalf of the client (P2-B30, JRC-52)?"""
+    statuses = post_statuses(post) if statuses is None else statuses
+    return (
+        "pending_client" in statuses
+        and decides_for_client(membership, "pending_client")
+        and can_decide(post, membership, statuses, approving=True)
+    )
+
+
 def status_text(post, membership):
     statuses = post_statuses(post)
+    if approves_on_behalf(post, membership, statuses):
+        return "Waiting for the client's approval. You can approve it on behalf of the client."
     if can_decide(post, membership, statuses):
         return "Waiting for your decision."
     if (
@@ -137,6 +149,7 @@ def _latest_decision(post, can_view_internal_notes):
         return None
     return {
         "label": action.get_action_display(),
+        "on_behalf": action.on_behalf_of_client,
         "kind": action.action,
         "actor": (action.user.display_name or action.user.email) if action.user else "System",
         "at": action.created_at,
@@ -148,11 +161,15 @@ def approval_context(post, membership, outputs, *, can_view_internal_notes):
     """Everything the Approval tab shows: summary of what is approved and the allowed decisions."""
     statuses = post_statuses(post)
     decide = can_decide(post, membership, statuses)
+    on_behalf = approves_on_behalf(post, membership, statuses)
     return {
         "approval_captions": _caption_summaries(post, outputs),
         "approval_videos": _video_summaries(post, outputs),
         "approval_status": status_text(post, membership),
-        "approval_can_decide": decide,
+        # P2-B30: an organization owner/admin may approve the client's step for the client, nothing else there.
+        "approval_can_decide": decide or on_behalf,
+        "approval_can_request_changes": decide,
+        "approval_on_behalf": on_behalf,
         "approval_latest": _latest_decision(post, can_view_internal_notes),
         "approval_two_stage": client_approval_required(post.workspace),
     }

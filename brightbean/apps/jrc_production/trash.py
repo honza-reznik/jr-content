@@ -1,7 +1,7 @@
 """Reversible content deletion. Row locks follow the publisher: content, then copies."""
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
+from django.db import models, transaction
 from django.utils import timezone
 
 from apps.calendar.models import QueueEntry
@@ -38,6 +38,8 @@ def trash_content(post, user):
     if any(copy.status == "publishing" for copy in copies):
         raise ValidationError("This content is publishing. Wait until publishing finishes before moving it to Trash.")
     for copy in copies:
+        if copy.trashed_at:
+            continue
         # A restore never requeues a cancelled publication or a failed retry.
         if copy.status in {"scheduled", "failed"}:
             copy.transition_to("draft")
@@ -48,6 +50,72 @@ def trash_content(post, user):
     post.trashed_at = timezone.now()
     post.scheduled_at = None
     post.save(update_fields=["trashed_at", "scheduled_at", "updated_at"])
+    return post
+
+
+@transaction.atomic
+def trash_output(output, user):
+    """Keep the output and all its children, cancel delivery while retaining its saved date."""
+    from apps.composer.services import sync_post_scheduled_at
+
+    post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=output.post_id)
+    membership = content_membership(post.workspace, user)
+    output = PlatformPost.objects.select_for_update().get(pk=output.pk, post=post)
+    blocker = content_delete_blocker(membership, post, [output])
+    if blocker:
+        raise PermissionDenied(blocker)
+    if output.status in PlatformPost.PROTECTED_STATUSES:
+        raise ValidationError("A published or publishing output cannot be moved to Trash.")
+    if output.status in {"scheduled", "failed"}:
+        output.transition_to("draft")
+    output.next_retry_at = None
+    output.trashed_at = timezone.now()
+    output.save(update_fields=[*PlatformPost.TRANSITION_FIELDS, "trashed_at", "updated_at"])
+    if not PlatformPost.objects.filter(post=post, social_account_id=output.social_account_id).exists():
+        QueueEntry.objects.filter(post=post, queue__social_account_id=output.social_account_id).delete()
+    sync_post_scheduled_at(post)
+    post.save(update_fields=["updated_at"])
+    return output
+
+
+@transaction.atomic
+def manage_output_trash(output_id, user, *, permanently=False):
+    from apps.composer.services import sync_post_scheduled_at
+
+    parent_id = PlatformPost.all_objects.values_list("post_id", flat=True).get(pk=output_id, trashed_at__isnull=False)
+    post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=parent_id)
+    output = PlatformPost.all_objects.select_for_update().get(pk=output_id, post=post, trashed_at__isnull=False)
+    membership = content_membership(post.workspace, user)
+    blocker = content_delete_blocker(membership, post, [output])
+    if blocker:
+        raise PermissionDenied(blocker)
+    if permanently:
+        from apps.jrc_video.models import VideoAsset
+
+        for asset_id in VideoAsset.objects.filter(platform_post=output).values_list("ff_asset_id", flat=True):
+            VideoDeletionRequest.objects.get_or_create(ff_asset_id=asset_id)
+            transaction.on_commit(lambda asset_id=asset_id: delete_remote_video(asset_id))
+        # Texts and thumbnails restrict deleting a lone output (they only go with the whole content).
+        # Permanent deletion in Trash is the explicit choice to drop them, so remove them first; the
+        # restricting relations are read from the model, so a later kind (B28/B29) needs no change here.
+        for relation in PlatformPost._meta.related_objects:
+            if relation.on_delete is models.RESTRICT:
+                relation.related_model._base_manager.filter(**{relation.field.name: output}).delete()
+        output.delete()
+    else:
+        # Content without active outputs wrote its list unformatted; the restored first output adopts it.
+        first_output = not PlatformPost.objects.filter(post=post).exists()
+        output.trashed_at = None
+        output.save(update_fields=["trashed_at", "updated_at"])
+        if first_output:
+            from .models import ShotlistItem
+            from .shotlist import adopt_unformatted_versions
+
+            adopt_unformatted_versions(post, output.output_format)
+            ShotlistItem.objects.filter(post=post, kind=ShotlistItem.Kind.ITEM, output_format="").update(
+                output_format=output.output_format
+            )
+    sync_post_scheduled_at(post)
     return post
 
 

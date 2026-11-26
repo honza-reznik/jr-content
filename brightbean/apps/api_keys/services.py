@@ -173,7 +173,8 @@ def issue_api_key(
         effective workspace permissions (so an admin can't grant a
         permission they don't transitively hold).
     """
-    from apps.members.models import OrgMembership, WorkspaceMembership, has_org_permission
+    from apps.members.access import effective_workspace_membership
+    from apps.members.models import OrgMembership, has_org_permission
 
     sa_list = list(social_accounts)
     if not sa_list:
@@ -195,13 +196,12 @@ def issue_api_key(
         )
 
     # Permission intersection check — the issuer can only grant what they hold.
-    try:
-        membership = WorkspaceMembership.objects.get(user=issued_by, workspace=workspace)
-        granter_perms = {k for k, v in membership.effective_permissions.items() if v}
-    except WorkspaceMembership.DoesNotExist as exc:
+    membership = effective_workspace_membership(issued_by, workspace)
+    if membership is None:
         raise ValueError(
             f"User {issued_by} has no membership in workspace {workspace}; cannot issue an API key on their behalf."
-        ) from exc
+        )
+    granter_perms = {k for k, v in membership.effective_permissions.items() if v}
 
     requested = set(permissions or [])
     ungrantable = requested - granter_perms
@@ -254,10 +254,10 @@ def update_api_key(api_key: ApiKey, *, editor, permissions: list[str], social_ac
     """
     from django.db import transaction
 
+    from apps.members.access import effective_workspace_membership
     from apps.members.models import (
         PERMISSION_KEYS,
         OrgMembership,
-        WorkspaceMembership,
         has_org_permission,
     )
 
@@ -272,12 +272,9 @@ def update_api_key(api_key: ApiKey, *, editor, permissions: list[str], social_ac
             f"for organization {workspace.organization_id}; cannot edit API keys."
         )
 
-    try:
-        membership = WorkspaceMembership.objects.get(user=editor, workspace=workspace)
-    except WorkspaceMembership.DoesNotExist as exc:
-        raise ValueError(
-            f"User {editor} has no membership in workspace {workspace}; cannot edit an API key there."
-        ) from exc
+    membership = effective_workspace_membership(editor, workspace)
+    if membership is None:
+        raise ValueError(f"User {editor} has no membership in workspace {workspace}; cannot edit an API key there.")
 
     # Accounts: non-empty, all in the key's workspace (mirrors issue_api_key).
     sa_list = list(social_accounts)
@@ -414,8 +411,8 @@ def verify_token(raw: str) -> ApiKey | None:
 
 
 def _issuer_still_authorized(api_key: ApiKey) -> bool:
-    """True iff ``api_key.issued_by`` still has a WorkspaceMembership in the
-    key's workspace.
+    """True iff ``api_key.issued_by`` still has access to the key's workspace
+    (a WorkspaceMembership, or owner/admin of its organization, P2-B30).
 
     Returns False when the issuer was deleted (FK set to NULL by
     ``on_delete=SET_NULL``), when their workspace membership has been
@@ -426,15 +423,16 @@ def _issuer_still_authorized(api_key: ApiKey) -> bool:
     permission intersection in the Ninja auth class — this function only
     gates *any* access at all.
     """
-    from apps.members.models import WorkspaceMembership
+    from apps.members.access import effective_workspace_membership
 
     if api_key.issued_by_id is None:
         return False
-    return WorkspaceMembership.objects.filter(
-        user_id=api_key.issued_by_id,
-        user__is_active=True,
-        workspace_id=api_key.workspace_id,
-    ).exists()
+    from django.contrib.auth import get_user_model
+
+    # Fresh from the database: ``api_key`` may come from the row cache with a stale issuer.
+    issuer = get_user_model().objects.filter(pk=api_key.issued_by_id, is_active=True).first()
+    # P2-B30: a membership or the organization owner/admin access (``apps.members.access``).
+    return issuer is not None and effective_workspace_membership(issuer, api_key.workspace_id) is not None
 
 
 # ---------------------------------------------------------------------------

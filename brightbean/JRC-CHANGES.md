@@ -1,5 +1,26 @@
 # Úpravy JR Content
 
+## 2026-11-25 — P2-B30 (oprávnění ownera a admina organizace, schválení za klienta, název 2FA)
+
+- **Jedno pravidlo přístupu do workspace** `apps/members/access.py`: `effective_workspace_membership(user, workspace)`
+  vrací skutečné `WorkspaceMembership`, nebo pro **ownera a admina organizace** `OrgAccessMembership` (proxy model, jen
+  v paměti, role owner, `save()`/`delete()` vyhodí `TypeError`) i bez řádku členství a i když mají řádek s nižší rolí
+  (ten je v `real_membership`). Běžný člen organizace bez členství nic (404), cizí organizace nikdy, smazaná organizace nikdy.
+  Přepojeno: `RBACMiddleware`, `member_workspaces`, `default_workspace_membership` (web i OAuth/MCP), nástěnka, detail,
+  kalendář, komentáře, texty, náhledy, kanály, video (FreeFrame synchronizace včetně ownerů/adminů, kontrola přístupu,
+  nahrávání), soukromé soubory, API klíče (vydání, úprava, ověření při každém požadavku, oprávnění), admin přehled.
+  Zrušeno pravidlo P2-B13 „admin bez členství vidí v přehledu jen to, co klient“. Seznamy členů, pozvánky a příjemci
+  upozornění dál čtou jen skutečná členství; stránka Members u ownera/admina píše „Full access to every workspace…“.
+- Změna role v organizaci (`OrgMembership`) zařadí synchronizaci FreeFrame všech workspace organizace; migrace
+  `jrc_video.0010` ji po nasazení zařadí pro všechny workspace s video projektem (worker `--pending`).
+- **Schválení za klienta** (P-024): `can_decide_at_step(..., approving=True)` pustí ownera/admina organizace na krok
+  `pending_client` dvoustupňového režimu, jen ke schválení (ne žádost o změny ani zamítnutí). `ApprovalAction.on_behalf_of_client`
+  (migrace `approvals.0007`), historie „Approved by <jméno> on behalf of the client“, upozornění týmu jako po schválení klientem.
+  Platí v detailu, na nástěnce (i hromadně), v REST (`_KeyMembership.is_org_access`) a MCP.
+- **2FA**: odkaz `otpauth://totp/JR%20Content%3A%20<jméno nebo e-mail>?secret=…&issuer=JR%20Content&image=<https logo>`;
+  `image` jen když `JRC_PUBLIC_ORIGIN` je HTTPS (`static/img/jrc-logo-256.png`, PNG z `jrc-logo.svg`). Stávající tajemství beze změny.
+- Testy: `members/tests/test_org_full_access.py`, `accounts/tests/test_two_factor.py` (URI), upravené testy dřívějšího pravidla.
+
 ## 2026-11-15 — P2-FABLE (celková kontrola kódu)
 
 - Deaktivovaný účet (`User.is_active=False`) ztrácí přístup i přes REST/MCP: klíč `bb_studio_…`, který vydal,
@@ -981,3 +1002,13 @@ Editor v rozhraní, porovnání verzí, kopie popisku do Brightbean a HTTP/MCP r
   „Same file as v2 · YouTube · Video · … · comments kept“. History: „Used video v2 · … for YouTube · Shorts · … as v1 ·
   comments kept / without comments“; upozornění o nové verzi říká, odkud video je. Schvalování podle `approvals.edits`
   (rozhoduje finální verze). Testy `apps/jrc_video/tests/test_reuse.py`, živý průchod `scripts/P2-B15/`.
+
+
+### P2-B26 — formáty kanálu a koš výstupů (25. 11. 2026)
+
+- `ChannelProfile.output_formats` (migrace `jrc_channels.0005`): uspořádaný seznam `{format, allows_images}`, první je výchozí. Počáteční hodnoty zachovávají `PLATFORM_FORMATS`; Post/Story povolují obrázky. Nastavení dovolí přidat, odebrat, přesunout, zvolit výchozí a změnit obrázky; poslední formát nelze odebrat. Odebrané používané formáty zůstávají na výstupech a mají upozornění s počtem. Společné funkce `channel_formats`, `channel_default`, `channel_allows_images` v `composer/output_formats.py` jsou vstup pro další bloky (B28). UI detailu, nové tvorby včetně kalendáře a API používají kanál; API `/accounts` vrací i jeho formáty.
+- `PlatformPost.trashed_at` (migrace `composer.0026`): aktivní správce vynechá výstupy v koši. Kalendář a křížek detailu přesunou jen vybraný výstup; rodič i poslední příspěvek bez kanálu zůstávají. Zachová se popisek, video, thumbnail i datum, ruší se fronta a automatická publikace; obnova nezapíná zrušené odeslání. Opakované pokusy publisheru znovu ověřují aktivní výstup pod zámkem.
+- `jrc_production/trash_views.py`: jeden koš klienta, typy Content/Output a filtr příspěvku/typu. Typový registr `TRASH_TYPES` umožňuje B24 připojit Version (název, načtení řádků, služba obnovy/mazání). Detail používá HTMX a nativní dialog, obnova aktualizuje štítky i aktuální záložku bez navigace. Registrace nových zápisů v `jrc_ui/write_access.py`. Zpětné migrace odmítnou zahodit vlastní nastavení nebo výstupy v koši; standardní přechod zpět a znovu vpřed zachová data.
+- Regrese `jrc_production/tests/test_channel_formats_trash.py`, aktualizovaná očekávání kalendáře/odebírání. Živě ověřeno v Chromiu (jen vlastní projekt, vymyšlená data), snímky `ops/screenshoty/kolo2/P2-B26/`.
+
+- Opravy po review: koš se vynechává i ve schvalovacích připomínkách, hromadných rozhodnutích, klientském portálu a přehledu videí. Publikované a právě publikované výstupy nelze přesunout do koše žádnou cestou. Fronta zůstává, má-li účet další aktivní výstup. Koš detailu nese klienta v adrese i při filtrování a akcích; neplatné uložené formáty se přeskočí a prázdné nastavení použije výchozí hodnoty platformy.

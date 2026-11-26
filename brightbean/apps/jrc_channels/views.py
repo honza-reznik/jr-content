@@ -2,10 +2,11 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
+from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_http_methods, require_POST
 
-from apps.members.models import WorkspaceMembership
+from apps.members.access import effective_workspace_membership
 from apps.social_accounts.models import SocialAccount
 from apps.workspaces.colors import PALETTE
 
@@ -17,13 +18,9 @@ from .tasks import schedule_website_icon
 
 
 def _membership(request, workspace_id, *, editing=False):
-    membership = get_object_or_404(
-        WorkspaceMembership.objects.select_related("workspace", "custom_role"),
-        user=request.user,
-        workspace_id=workspace_id,
-        workspace__is_archived=False,
-        workspace__organization__deleted_at__isnull=True,
-    )
+    membership = effective_workspace_membership(request.user, workspace_id)
+    if membership is None or membership.workspace.is_archived:
+        raise Http404
     if membership.workspace_role not in {"owner", "manager"}:
         raise PermissionDenied("You do not have permission to manage workspace settings.")
     if editing and not membership.effective_permissions.get("manage_social_accounts"):
@@ -58,8 +55,35 @@ def _profile(
     )
     channels = []
     for account in accounts:
+        from django.db.models import Count
+
+        from apps.composer.models import PlatformPost
+        from apps.composer.output_formats import channel_settings, default_allows_images, formats_for
+
+        names = formats_for(account.platform)
+        settings = channel_settings(account)
+        enabled = {row["format"] for row in settings}
+        used = dict(
+            PlatformPost.all_objects.filter(social_account=account)
+            .values("output_format")
+            .annotate(n=Count("pk"))
+            .values_list("output_format", "n")
+        )
         channels.append(
             {
+                "formats": [
+                    {**row, "name": names[row["format"]], "used": used.get(row["format"], 0)} for row in settings
+                ],
+                "available_formats": [
+                    {
+                        "format": value,
+                        "name": name,
+                        "used": used.get(value, 0),
+                        "allows_images": default_allows_images(value),
+                    }
+                    for value, name in names.items()
+                    if value not in enabled
+                ],
                 "account": account,
                 "profile": account.jrc_channel,
                 "is_editing": account.pk == editing_id,
@@ -95,6 +119,27 @@ def _profile(
             "add_form": add_form if add_form is not None else AddChannelForm(auto_id="add-%s"),
         },
     )
+
+
+@login_required
+@require_POST
+def channel_formats(request, workspace_id, account_id):
+    from .services import change_channel_format
+
+    _membership(request, workspace_id, editing=True)
+    account = _account(workspace_id, account_id)
+    try:
+        change_channel_format(
+            account,
+            request.POST.get("action"),
+            request.POST.get("format"),
+            allows_images=request.POST.get("allows_images") == "1",
+        )
+    except ValidationError as exc:
+        messages.error(request, " ".join(exc.messages))
+    else:
+        messages.success(request, "Channel formats saved.")
+    return redirect("jrc_channels:profile", workspace_id=workspace_id)
 
 
 @login_required

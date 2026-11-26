@@ -413,7 +413,8 @@ def test_shared_comment_labels_and_board_counts_respect_visibility(client, post,
 
 
 def test_readded_format_appends_unformatted_history_without_losing_comments(client, post, user):
-    from apps.jrc_production.services import add_content_channel, remove_content_channel
+    from apps.jrc_production.services import remove_content_channel
+    from apps.jrc_production.trash import manage_output_trash
 
     output = post.platform_posts.first()
     original = shotlist.snapshot(post)
@@ -422,7 +423,7 @@ def test_readded_format_appends_unformatted_history_without_losing_comments(clie
     unformatted = shotlist.snapshot(post)
     second_comment = comments.create_comment(post, user, "Without outputs", shotlist_version_id=unformatted.pk)
     content_before = unformatted.content
-    add_content_channel(post, output.social_account_id, user, output_format=output.output_format)
+    manage_output_trash(output.pk, user)
     original.refresh_from_db()
     unformatted.refresh_from_db()
     assert original.number == 1

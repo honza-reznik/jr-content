@@ -24,7 +24,7 @@
         position: relative;
     }
     .cross-cal-day:hover { background: #FAFAF9; }
-    .cross-cal-day.today { background: #FFF7ED; }
+    .cross-cal-day.today { background: var(--primary-soft); }
     .cross-cal-day.past { background: #F5F5F4; }
     .cross-cal-day.past:hover { background: #EEEEEC; }
     .cross-cal-day.other-month { opacity: 0.4; }
@@ -35,7 +35,7 @@
         margin-bottom: 4px;
     }
     .cross-cal-day.today .day-num {
-        background: #F97316; color: white;
+        background: var(--primary); color: var(--accent-text);
     }
     .cross-cal-day.past .day-num { color: #78716C; }
 
@@ -53,7 +53,7 @@
 
     /* Status colors */
     .status-draft      { background: #F5F5F4; color: #57534E; }
-    .status-pending_review, .status-pending_client { background: #FFF7ED; color: #C2410C; }
+    .status-pending_review, .status-pending_client { background: var(--primary-soft); color: var(--primary-text); }
     .status-scheduled  { background: #EFF6FF; color: #1D4ED8; }
     .status-published  { background: #F0FDF4; color: #15803D; }
     .status-partially_published { background: #F0FDF4; color: #15803D; }
@@ -79,14 +79,14 @@
         display: none;
         position: absolute; top: 4px; right: 4px;
         width: 20px; height: 20px; border-radius: 50%;
-        background: #F97316; color: white; border: none;
+        background: var(--primary); color: var(--accent-text); border: none;
         align-items: center; justify-content: center;
         cursor: pointer; font-size: 14px; line-height: 1;
-        box-shadow: 0 2px 6px rgba(249,115,22,0.35);
+        box-shadow: 0 2px 6px color-mix(in srgb, var(--primary) calc(0.35 * 100%), transparent);
         transition: transform 100ms ease, background 100ms ease;
         z-index: 5;
     }
-    .cal-add-btn:hover { background: #EA580C; transform: scale(1.1); }
+    .cal-add-btn:hover { background: var(--primary); transform: scale(1.1); }
     .cal-add-cell:hover .cal-add-btn { display: flex; }
 
     /* Filter selects */
@@ -102,7 +102,7 @@
         transition: border-color 150ms ease;
     }
     .org-filter-select:hover { border-color: #A8A29E; }
-    .org-filter-select:focus { outline: none; border-color: #F97316; box-shadow: 0 0 0 2px rgba(249,115,22,0.15); }
+    .org-filter-select:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) calc(0.15 * 100%), transparent); }
     .org-filter-select.has-icon { padding-left: 26px; }
 
     .org-filter-icon {
@@ -148,17 +148,17 @@
                  x-transition:enter-end="opacity-100 translate-y-0"
                  class="absolute left-0 top-full mt-1 bg-white rounded-lg shadow-lg ring-1 ring-stone-200 py-1 z-50 min-w-[100px]">
                 <a href="?view=month&date={{ target_date|date:'Y-m-d' }}{% for sid in selected_workspace_ids %}&workspace={{ sid }}{% endfor %}"
-                   class="block w-full text-left px-3 py-1.5 text-xs font-medium text-stone-600 hover:bg-stone-50 transition-colors no-underline {% if view_type == 'month' %}text-orange-600 bg-orange-50{% endif %}"
+                   class="block w-full text-left px-3 py-1.5 text-xs font-medium text-stone-600 hover:bg-stone-50 transition-colors no-underline {% if view_type == 'month' %}text-accent-600 bg-accent-50{% endif %}"
                    @click="viewOpen = false">
                     Month
                 </a>
                 <a href="?view=week&date={{ target_date|date:'Y-m-d' }}{% for sid in selected_workspace_ids %}&workspace={{ sid }}{% endfor %}"
-                   class="block w-full text-left px-3 py-1.5 text-xs font-medium text-stone-600 hover:bg-stone-50 transition-colors no-underline {% if view_type == 'week' %}text-orange-600 bg-orange-50{% endif %}"
+                   class="block w-full text-left px-3 py-1.5 text-xs font-medium text-stone-600 hover:bg-stone-50 transition-colors no-underline {% if view_type == 'week' %}text-accent-600 bg-accent-50{% endif %}"
                    @click="viewOpen = false">
                     Week
                 </a>
                 <a href="?view=day&date={{ target_date|date:'Y-m-d' }}{% for sid in selected_workspace_ids %}&workspace={{ sid }}{% endfor %}"
-                   class="block w-full text-left px-3 py-1.5 text-xs font-medium text-stone-600 hover:bg-stone-50 transition-colors no-underline {% if view_type == 'day' %}text-orange-600 bg-orange-50{% endif %}"
+                   class="block w-full text-left px-3 py-1.5 text-xs font-medium text-stone-600 hover:bg-stone-50 transition-colors no-underline {% if view_type == 'day' %}text-accent-600 bg-accent-50{% endif %}"
                    @click="viewOpen = false">
                     Day
                 </a>
@@ -209,7 +209,7 @@
             <div class="relative" @click.away="wsOpen = false">
                 <button @click="wsOpen = !wsOpen"
                         class="flex items-center gap-1.5 px-3 py-1 text-xs font-semibold border border-stone-200 rounded-md hover:bg-stone-50 transition-all duration-150
-                               {% if selected_workspace_ids %}text-orange-600 border-orange-200 bg-orange-50{% else %}text-stone-600{% endif %}">
+                               {% if selected_workspace_ids %}text-accent-600 border-accent-200 bg-accent-50{% else %}text-stone-600{% endif %}">
                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"/></svg>
                     Clients{% if selected_workspace_ids %} ({{ selected_workspace_ids|length }}){% endif %}
                     <svg class="w-3 h-3 text-stone-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
@@ -222,7 +222,7 @@
                     <!-- Show all (clear filter) -->
                     <a href="?view={{ view_type }}&date={{ target_date|date:'Y-m-d' }}{% if request.GET.status %}&status={{ request.GET.status }}{% endif %}{% if request.GET.channel %}&channel={{ request.GET.channel }}{% endif %}{% if request.GET.tag %}&tag={{ request.GET.tag }}{% endif %}"
                        class="block px-3 py-1.5 text-xs font-medium transition-colors no-underline
-                              {% if not selected_workspace_ids %}text-orange-600 bg-orange-50{% else %}text-stone-600 hover:bg-stone-50{% endif %}">
+                              {% if not selected_workspace_ids %}text-accent-600 bg-accent-50{% else %}text-stone-600 hover:bg-stone-50{% endif %}">
                         All clients
                     </a>
                     <div class="border-t border-stone-100 my-1"></div>
@@ -232,7 +232,7 @@
                         <span class="w-3 h-3 rounded-full flex-shrink-0" style="background: {{ ws.accent_color }};"></span>
                         <span class="flex-1">{{ ws.name }}</span>
                         {% if ws.id|stringformat:'s' in selected_workspace_ids or not selected_workspace_ids %}
-                        <svg class="w-3.5 h-3.5 text-orange-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
+                        <svg class="w-3.5 h-3.5 text-accent-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
                         {% endif %}
                     </a>
                     {% endfor %}

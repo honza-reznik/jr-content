@@ -10,6 +10,8 @@
     <title>{% block title %}{% block page_title %}JR Content{% endblock %}{% endblock %}</title>
     <link rel="icon" type="image/svg+xml" href="{% static 'img/jrc-logo.svg' %}">
     <link rel="stylesheet" href="{% static 'css/dist/styles.css' %}">
+    <link rel="stylesheet" href="{% static 'jrc_ui/ui.css' %}">
+    <script src="{% static 'jrc_ui/ui.js' %}" nonce="{{ request.csp_nonce }}"></script>
     <link rel="stylesheet" href="{% static 'vendor/flatpickr/flatpickr.min.css' %}">
     {% if request.workspace %}<style nonce="{{ request.csp_nonce }}">
         :root {
@@ -22,7 +24,19 @@
             --brand-600: color-mix(in srgb, {{ request.workspace.accent_color }}, black 14%);
             --brand-700: {{ request.workspace.accent_link_color }};
             --primary-text: {{ request.workspace.accent_link_color }};
+            --brand-50: var(--primary-soft);
+            --brand-100: var(--primary-muted);
+            --brand-200: var(--primary-ring);
+            --brand-300: var(--primary-ring);
+            --brand-400: var(--primary);
+            --brand-800: var(--primary-text);
+            --brand-900: var(--primary-text);
+            --brand-green-100: var(--primary-soft);
+            --brand-green-200: var(--primary-muted);
+            --brand-green-500: var(--primary);
+            --brand-green-600: var(--primary-text);
             --accent-text: {{ request.workspace.accent_text_color }};
+            --accent-hover-text: {{ request.workspace.accent_hover_text_color }};
         }
         :focus-visible { outline-color: var(--primary-text); }
     </style>{% endif %}
@@ -205,7 +219,7 @@
         .idea-selected-tags .idea-tag-chip {
             display: inline-flex; align-items: center; gap: 3px; padding: 2px 8px; border-radius: 9999px;
             font-size: 0.6875rem; font-weight: 600;
-            background: var(--primary-soft, #FFF7ED); color: var(--primary-text); border: 1px solid var(--primary-muted, #FED7AA);
+            background: var(--primary-soft); color: var(--primary-text); border: 1px solid var(--primary-muted);
         }
         .idea-selected-tags .idea-tag-chip button {
             display: flex; align-items: center; justify-content: center;
@@ -247,7 +261,7 @@
       server's error text would otherwise be silently dropped (only a console
       error remains). This listener reads that text (XSS-safe via DOMParser)
       and either routes it to a form's inline container (via
-      data-inline-error="#selector") or shows the dismissible toast below.
+      data-inline-error="#selector") or shows the shared dismissible notification from jrcUI.
 
       An element that surfaces every one of its own failures opts out with
       data-no-error-toast (the composer form does, via onFormSaved). That
@@ -258,22 +272,6 @@
       form and would fail completely silently. Put the attribute on each
       element that really does handle its own errors.
     {% endcomment %}
-    <div x-data="{ show: false, message: '', timer: null }"
-         x-show="show"
-         x-cloak
-         x-transition.opacity
-         @htmx-error.window="message = $event.detail.message; show = true; clearTimeout(timer); timer = setTimeout(() => show = false, 6000)"
-         class="fixed top-4 right-4 z-[100] max-w-sm"
-         role="alert" aria-live="assertive">
-        <div class="flex items-start gap-3 rounded-lg px-4 py-3 shadow-lg"
-             style="background: #FEF2F2; border: 1px solid #FCA5A5; color: #991B1B;">
-            <svg class="w-5 h-5 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-            <p class="text-sm flex-1" x-text="message"></p>
-            <button type="button" @click="show = false" class="flex-shrink-0 cursor-pointer" style="color: #DC2626;" aria-label="Dismiss">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-            </button>
-        </div>
-    </div>
     <script nonce="{{ request.csp_nonce }}">
         document.body.addEventListener('htmx:responseError', function(event) {
             var elt = event.detail.elt;
@@ -288,7 +286,7 @@
             var inline = elt && elt.closest('[data-inline-error]');
             if (inline) {
                 var target = document.querySelector(inline.getAttribute('data-inline-error'));
-                if (target) { target.textContent = message; return; }
+                if (target) { window.jrcUI.message(target, message, 'error'); return; }
             }
             window.dispatchEvent(new CustomEvent('htmx-error', { detail: { message: message } }));
         });
@@ -530,7 +528,7 @@
                                                 </div>
                                                 <template x-for="tag in filteredCreateTags" :key="tag">
                                                     <label>
-                                                        <input type="checkbox" class="rounded accent-orange-500"
+                                                        <input type="checkbox" class="rounded accent-accent-500"
                                                                :checked="createSelectedTags.includes(tag)"
                                                                @change="toggleCreateTag(tag)">
                                                         <span x-text="tag"></span>
@@ -551,7 +549,7 @@
                                                 <div class="border-t border-stone-100 px-1 py-1">
                                                     <button type="button" @click="createTagDropdownOpen = false; showCreateTagModal = true; newTagName = createTagSearch; createTagSearch = ''; $nextTick(() => $refs.sidebarNewTagNameInput.focus())"
                                                             class="flex items-center gap-2 w-full px-2.5 py-1.5 text-sm text-stone-600 hover:bg-stone-50 rounded-md cursor-pointer transition-colors">
-                                                        <svg class="w-3.5 h-3.5 text-orange-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
+                                                        <svg class="w-3.5 h-3.5 text-accent-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
                                                         Create new tag
                                                     </button>
                                                 </div>
@@ -664,7 +662,7 @@
                             <h3 class="text-base font-semibold text-stone-800 mb-4">Create new tag</h3>
                             <input type="text" x-ref="sidebarNewTagNameInput" x-model="newTagName"
                                    @keydown.enter.prevent="createTagFromModal()"
-                                   class="w-full text-sm px-3 py-2.5 rounded-xl border border-stone-200 outline-none focus:border-orange-400 focus:ring-2 focus:ring-orange-100 transition-all"
+                                   class="w-full text-sm px-3 py-2.5 rounded-xl border border-stone-200 outline-none focus:border-accent-400 focus:ring-2 focus:ring-accent-100 transition-all"
                                    placeholder="Tag name...">
                             <div class="flex justify-end gap-2 mt-4">
                                 <button type="button" @click="closeCreateTagModal()"
@@ -695,6 +693,12 @@
                     <span class="sidebar-nav-label">Content board</span>
                 </a>
                 {% endif %}
+                {% if request.workspace %}
+                <a href="{% url 'calendar:calendar' workspace_id=request.workspace.id %}" class="mb-1 sidebar-nav-item {% if request.resolver_match.url_name == 'calendar' %}active{% endif %}">
+                    <svg class="flex-shrink-0" width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+                    <span class="sidebar-nav-label">Calendar</span>
+                </a>
+                {% endif %}
                 {% if jrc_app_name and can_manage_organization %}
                 {# P2-B13: admin overview of every client, for organization owners and admins only. #}
                 <a href="{% url 'jrc_production:overview_board' %}" class="mb-1 sidebar-nav-item {% if 'overview' in request.resolver_match.url_name or request.resolver_match.view_name == 'organizations:cross_workspace_calendar' %}active{% endif %}">
@@ -703,10 +707,6 @@
                 </a>
                 {% endif %}
                 {% if request.workspace %}
-                <a href="{% url 'calendar:calendar' workspace_id=request.workspace.id %}" class="mb-1 sidebar-nav-item {% if request.resolver_match.url_name == 'calendar' %}active{% endif %}">
-                    <svg class="flex-shrink-0" width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
-                    <span class="sidebar-nav-label">Publish</span>
-                </a>
                 {% if jrc_features.ideas %}<a href="{% url 'composer:create_landing' workspace_id=request.workspace.id %}" class="mb-1 sidebar-nav-item {% if request.resolver_match.url_name == 'create_landing' or request.resolver_match.url_name == 'compose' %}active{% endif %}">
                     <svg class="flex-shrink-0" width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a7 7 0 00-4 12.73V16a1 1 0 001 1h6a1 1 0 001-1v-1.27A7 7 0 0012 2z"/><path d="M9 18h6"/><path d="M10 22h4"/><path d="M10 8.5c0 1.5 2 2.5 2 4"/><path d="M14 8.5c0 1.5-2 2.5-2 4"/></svg>
                     <span class="sidebar-nav-label">Create Idea</span>
@@ -816,7 +816,7 @@
                     {% else %}<span class="sidebar-nav-label truncate flex-1 text-stone-400 opacity-60">{{ channel.account_name|default:channel.account_handle }}</span>{% endif %}
                     {% if jrc_features.connections %}<form method="post" action="{% url 'social_accounts:reconnect' workspace_id=request.workspace.id account_id=channel.id %}" class="sidebar-nav-label">
                         {% csrf_token %}
-                        <button type="submit" class="inline-flex items-center px-2 py-0.5 text-[11px] font-semibold text-orange-700 bg-orange-50 rounded-full hover:bg-orange-100 transition-colors cursor-pointer" title="Reconnect {{ channel.account_name|default:channel.account_handle }}">
+                        <button type="submit" class="inline-flex items-center px-2 py-0.5 text-[11px] font-semibold text-accent-700 bg-accent-50 rounded-full hover:bg-accent-100 transition-colors cursor-pointer" title="Reconnect {{ channel.account_name|default:channel.account_handle }}">
                             Reconnect
                         </button>
                     </form>{% endif %}
@@ -834,7 +834,7 @@
                         <div class="w-4 h-4 flex items-center justify-center rounded-lg bg-stone-100">
                             {% include "partials/_platform_icon.html" with platform=platform_key size="sm" %}
                         </div>
-                        <div class="absolute -bottom-1 -right-1 w-2.5 h-2.5 rounded-full bg-orange-500 flex items-center justify-center ring-1 ring-white">
+                        <div class="absolute -bottom-1 -right-1 w-2.5 h-2.5 rounded-full bg-accent-500 flex items-center justify-center ring-1 ring-white">
                             <svg viewBox="0 0 24 24" fill="none" width="6" height="6" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12H19M12 5V19"/></svg>
                         </div>
                     </div>
@@ -858,10 +858,10 @@
             {% include "partials/_review_banner.html" %}
             {% endif %}
 
-            <a href="{% url 'jrc_ui:about' %}" class="px-3 py-2 text-xs text-stone-500" aria-label="About JR Content">
-                <img src="{% static 'img/jrc-logo.svg' %}" width="20" height="20" alt="" class="inline-block align-middle"> JR Content · About &amp; license
+            <a href="{% url 'jrc_ui:about' %}" class="jrc-about px-3 py-2 text-xs text-stone-500" aria-label="About JR Content" title="JR Content · About &amp; license · {{ jrc_source_version }}">
+                <img src="{% static 'img/jrc-logo.svg' %}" width="20" height="20" alt="" class="inline-block align-middle"><span class="jrc-about-label">JR Content · About &amp; license</span>
             </a>
-            {% if user.is_authenticated %}<a href="{% url 'jrc_ui:source_code' %}" class="px-3 pb-2 text-[11px] text-stone-400 hover:text-stone-600">Source code · <code>{{ jrc_source_version }}</code></a>{% endif %}
+            {% if user.is_authenticated %}<a href="{% url 'jrc_ui:source_code' %}" class="jrc-source px-3 pb-2 text-[11px] text-stone-400 hover:text-stone-600">Source code · <code>{{ jrc_source_version }}</code></a>{% endif %}
 
             <!-- Organization footer -->
             <div class="sidebar-org-footer border-t border-stone-100 relative px-3 py-3" x-data="{ orgMenuOpen: false }"
@@ -913,7 +913,7 @@
                      x-transition:leave="transition ease-in duration-75"
                      x-transition:leave-start="opacity-100 scale-100"
                      x-transition:leave-end="opacity-0 scale-95"
-                     class="absolute bottom-full left-3 right-3 mb-2 bg-white rounded-xl shadow-lg ring-1 ring-stone-200 z-50 overflow-hidden">
+                     class="jrc-profile-menu absolute bottom-full left-3 mb-2 bg-white rounded-xl shadow-lg ring-1 ring-stone-200 z-50">
 
                     <!-- User info -->
                     <div class="px-4 pt-4 pb-3">
@@ -1009,7 +1009,7 @@
                 {% if messages %}
                 <div class="mb-4 space-y-2">
                     {% for message in messages %}
-                    <div class="rounded-md p-4 {% if message.tags == 'error' %}bg-red-50 text-red-800{% elif message.tags == 'success' %}bg-green-50 text-green-800{% else %}bg-blue-50 text-blue-800{% endif %}">
+                    <div data-jrc-notice="{% if message.level >= 40 %}error{% else %}info{% endif %}" role="{% if message.level >= 40 %}alert{% else %}status{% endif %}" class="rounded-md p-4 {% if message.tags == 'error' %}bg-red-50 text-red-800{% elif message.tags == 'success' %}bg-green-50 text-green-800{% else %}bg-blue-50 text-blue-800{% endif %}">
                         {{ message }}
                     </div>
                     {% endfor %}
@@ -1109,7 +1109,7 @@
                 data = JSON.parse(canvas.dataset.series || '[]');
                 labels = JSON.parse(canvas.dataset.labels || '[]');
             } catch (e) { return; }
-            var color = '#F97316';
+            var color = getComputedStyle(document.documentElement).getPropertyValue('--primary').trim();
             if (window._bbHeroChart) { window._bbHeroChart.destroy(); }
             var ctx = canvas.getContext('2d');
             var gradient = ctx.createLinearGradient(0, 0, 0, 260);
@@ -1227,7 +1227,7 @@
                 if (!url) return Promise.resolve(false);
                 var csrfToken = this.getCsrfToken();
                 if (!csrfToken) {
-                    window.alert('Security token missing. Please reload the page.');
+                    window.jrcUI.alert('Security token missing. Please reload the page.');
                     return Promise.resolve(false);
                 }
                 var formData = new FormData(formEl);
@@ -1245,7 +1245,7 @@
                         return true;
                     })
                     .catch(() => {
-                        window.alert('Could not save the idea. Please try again.');
+                        window.jrcUI.alert('Could not save the idea. Please try again.');
                         return false;
                     });
             },
@@ -1482,7 +1482,7 @@
                             }
                         )
                         .catch(() => {
-                            window.alert('One of the files failed to upload. Please try again.');
+                            window.jrcUI.alert('One of the files failed to upload. Please try again.');
                         })
                         .finally(() => {
                             this.createMediaUploadCount = Math.max(0, this.createMediaUploadCount - 1);

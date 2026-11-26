@@ -13,6 +13,7 @@ from apps.common.mail import transactional
 from apps.common.outbox import cancel_pending, queue_email
 from apps.workspaces.models import Workspace
 
+from .access import accessible_workspaces, effective_workspace_membership
 from .models import Invitation, OrgMembership, WorkspaceMembership
 
 logger = logging.getLogger(__name__)
@@ -21,49 +22,55 @@ INVITE_EXPIRY_DAYS = 7
 
 
 def member_workspaces(user, organization):
-    """Workspaces of ``organization`` the user can work in (P1-B29).
+    """Workspaces of ``organization`` the user can work in (P1-B29, P2-B30).
 
     The one rule behind every list that offers a workspace to a person: the
     sidebar switcher, the workspace list, the dashboard fallback, the shared
-    calendar and the API-key form. A workspace belongs here only if the user
-    has a ``WorkspaceMembership`` in it and it is not archived. Organization
-    role alone (owner/admin) never adds a workspace, so a list built from this
-    cannot show a workspace - or the names of its channels - to someone who is
-    not a member of it. Returns a queryset ordered by name.
+    calendar and the API-key form. A workspace belongs here if the user may
+    open it (``access.accessible_workspaces``: a ``WorkspaceMembership``, or
+    owner/admin of the organization, P2-B30) and it is not archived. A regular
+    organization member never sees a workspace they are not a member of, nor
+    the names of its channels. Returns a queryset ordered by name.
     """
     if user is None or organization is None or not getattr(user, "is_authenticated", False):
         return Workspace.objects.none()
-    return Workspace.objects.filter(
-        organization=organization,
-        is_archived=False,
-        memberships__user=user,
-    ).order_by("name", "id")
+    return accessible_workspaces(user, organization).order_by("name", "id")
 
 
 def default_workspace_membership(user, organization=None):
-    """The workspace a person works in when nothing names one (P2-B13, review R2).
+    """The workspace a person works in when nothing names one (P2-B13, review R2; P2-B30).
 
     The one rule for the web (``RBACMiddleware``), the REST API's OAuth callers and MCP: the
-    ``last_workspace_id`` of the user while it is a usable membership (not archived, organization
-    not deleted, inside ``organization`` when one is given), otherwise the earliest-joined usable
-    membership. Returns the ``WorkspaceMembership`` or None. Callers that serve a page store the
-    result in ``last_workspace_id`` so the web and MCP keep working in the same client.
+    ``last_workspace_id`` of the user while they may still open it (not archived, organization
+    not deleted, inside ``organization`` when one is given), otherwise the earliest-joined stored
+    membership, otherwise (organization owner/admin, P2-B30) the first workspace by name of the
+    earliest organization they administer. Returns the effective membership (``access``) or None.
+    Callers that serve a page store the result in ``last_workspace_id`` so the web and MCP keep
+    working in the same client.
     """
     if user is None or not getattr(user, "is_authenticated", False):
         return None
-    base = WorkspaceMembership.objects.select_related("workspace__organization", "custom_role").filter(
+    usable = accessible_workspaces(user, organization)
+    last_id = getattr(user, "last_workspace_id", None)
+    if last_id and usable.filter(pk=last_id).exists():
+        return effective_workspace_membership(user, last_id)
+    base = WorkspaceMembership.objects.filter(
         user=user,
         workspace__is_archived=False,
         workspace__organization__deleted_at__isnull=True,
     )
     if organization is not None:
         base = base.filter(workspace__organization=organization)
-    last_id = getattr(user, "last_workspace_id", None)
-    if last_id:
-        current = base.filter(workspace_id=last_id).first()
-        if current is not None:
-            return current
-    return base.order_by("added_at", "workspace_id").first()
+    first = base.order_by("added_at", "workspace_id").values_list("workspace_id", flat=True).first()
+    if first is None:
+        first = (
+            usable.order_by("organization__created_at", "organization_id", "name", "id")
+            .values_list("pk", flat=True)
+            .first()
+        )
+    if first is None:
+        return None
+    return effective_workspace_membership(user, first)
 
 
 # Role hierarchies (must match decorators.py).
@@ -92,17 +99,15 @@ def _inviter_org_level(inviter, org):
 def _inviter_workspace_level(inviter, org, workspace_id):
     """Return inviter's effective workspace role level in *workspace_id*.
 
-    Org owners are treated as workspace owners across every workspace in their
-    org (matches the spirit of `@require_org_role("owner")` gating org-wide
-    actions). Org admins are bounded by their actual workspace membership; if
-    they aren't a member, they have zero authority on that workspace.
+    The workspace role the inviter works with (``access.effective_workspace_membership``):
+    organization owners and admins act as workspace owners in every workspace of their
+    organization (P2-B30, JRC-55); anyone else is bounded by their actual workspace
+    membership and has zero authority where they are not a member.
     """
-    if _inviter_org_level(inviter, org) >= ORG_ROLE_LEVEL[OrgMembership.OrgRole.OWNER]:
-        return WS_ROLE_LEVEL[WorkspaceMembership.WorkspaceRole.OWNER]
-    ws_membership = WorkspaceMembership.objects.filter(user=inviter, workspace_id=workspace_id).first()
-    if not ws_membership:
+    membership = effective_workspace_membership(inviter, workspace_id)
+    if membership is None or membership.workspace.organization_id != org.pk:
         return 0
-    return WS_ROLE_LEVEL.get(ws_membership.workspace_role, 0)
+    return WS_ROLE_LEVEL.get(membership.workspace_role, 0)
 
 
 def _ensure_can_accept(email):

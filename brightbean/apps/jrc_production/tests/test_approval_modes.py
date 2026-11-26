@@ -48,9 +48,12 @@ PUBLISHERS = {"owner", "manager", "client"}  # mark as published, download final
 TEAM_DECIDERS = {"owner", "manager"}
 
 
-def decides(mode, role, step):
+def decides(mode, role, step, decision="approve"):
     if mode == "required_internal_and_client":
-        return role == "client" if step == "pending_client" else role in TEAM_DECIDERS
+        if step == "pending_client":
+            # P2-B30 (JRC-52): the "owner" of this matrix is also the organization owner and approves for the client.
+            return role == "client" or (role == "owner" and decision == "approve")
+        return role in TEAM_DECIDERS
     return role in TEAM_DECIDERS
 
 
@@ -106,7 +109,7 @@ def test_mode_role_action_matrix(client, setup, mode, role):
             url = reverse("jrc_production:approval_decision", kwargs={"workspace_id": workspace.pk, "post_id": post.pk})
             response = client.post(url, {"decision": decision, "expected_stage": "review", "comment": "Please fix"})
             variant.refresh_from_db()
-            if decides(mode, role, step):
+            if decides(mode, role, step, decision):
                 assert response.status_code == 302, (step, decision)
                 assert variant.status != step, (step, decision)
             else:

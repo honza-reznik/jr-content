@@ -336,6 +336,7 @@ class Post(models.Model):
 
 
 class PlatformPost(models.Model):
+    trashed_at = models.DateTimeField(blank=True, null=True, db_index=True)
     youtube_video_checked_at = models.DateTimeField(null=True, blank=True, db_index=True)
 
     """A per-platform variant of a Post.

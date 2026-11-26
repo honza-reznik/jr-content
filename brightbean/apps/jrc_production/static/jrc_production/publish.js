@@ -13,19 +13,13 @@ document.addEventListener("click", async (event) => {
 
     try {
         await navigator.clipboard.writeText(caption.value);
-        status.textContent = "Caption copied.";
+        window.jrcUI.message(status, "Caption copied.");
     } catch {
         caption.focus();
         caption.select();
-        status.textContent = "Select and copy the caption.";
+        window.jrcUI.message(status, "Select and copy the caption.");
     }
 });
 
-// The form submits only after one explicit confirmation, including on touch devices.
-document.addEventListener("submit", (event) => {
-    const form = event.target.closest("[data-confirm-publication]");
-    if (form && !window.confirm(`Mark ${form.dataset.confirmPublication} as published? Confirm that you have published it on the channel.`)) {
-        event.preventDefault();
-    }
-});
+// Publication confirmations are handled centrally by jrcUI.
 }
