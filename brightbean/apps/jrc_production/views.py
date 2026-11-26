@@ -32,6 +32,7 @@ from apps.jrc_texts.editor_colors import TEXT_COLORS
 from apps.jrc_texts.models import TextDocument, TextVersion, TextVersionNameChange
 from apps.jrc_texts.services import ConflictError
 from apps.jrc_video.downloads import can_download_final, missing_for_publication
+from apps.members.access import accessible_workspaces, effective_memberships, effective_workspace_membership
 from apps.members.models import WorkspaceMembership
 from apps.members.permissions import (
     can_comment,
@@ -86,11 +87,9 @@ _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 
 
 def _memberships(user):
-    return list(
-        WorkspaceMembership.objects.filter(user=user, workspace__is_archived=False)
-        .select_related("workspace", "custom_role")
-        .order_by("workspace__name")
-    )
+    """The memberships of every active client the user may work in (P2-B30: also as organization owner/admin)."""
+    found = effective_memberships(user, accessible_workspaces(user).values_list("pk", flat=True))
+    return sorted(found.values(), key=lambda membership: (membership.workspace.name, str(membership.workspace_id)))
 
 
 def current_membership(request):
@@ -118,17 +117,8 @@ def open_workspace(request, workspace_id):
     current = current_membership(request)
     if current is not None and str(current.workspace_id) == str(workspace_id):
         return current
-    membership = (
-        WorkspaceMembership.objects.filter(
-            user=request.user,
-            workspace_id=workspace_id,
-            workspace__is_archived=False,
-            workspace__organization__deleted_at__isnull=True,
-        )
-        .select_related("workspace__organization", "custom_role")
-        .first()
-    )
-    if membership is None:
+    membership = effective_workspace_membership(request.user, workspace_id)
+    if membership is None or membership.workspace.is_archived:
         raise Http404
     request.workspace = membership.workspace
     request.workspace_membership = membership
@@ -211,7 +201,7 @@ def _board_card(post, membership, comment_count=0):
     moves = available_moves(post, membership)
     if PipelineStage.APPROVED not in moves and can_request_approval(post, membership):
         moves.append(PipelineStage.APPROVED)
-    can_approve = can_decide(post, membership) or (
+    can_approve = can_decide(post, membership, approving=True) or (
         PipelineStage.REVIEW in moves and can_decide_at_step(membership, "pending_review")
     )
     can_trash = can_delete_content(membership, post, list(variants)) and not any(
@@ -294,7 +284,7 @@ def _board_context(request):
         request.session[BOARD_QUERY_KEY] = board_query
     posts = Post.objects.filter(workspace_id__in=workspace_ids)
     if channel == "none":
-        posts = posts.filter(platform_posts__isnull=True)
+        posts = posts.exclude(pk__in=PlatformPost.objects.values("post_id"))
     elif channel:
         # A subquery, not a join: one channel may carry several outputs of a content (P2-B14).
         posts = posts.filter(pk__in=PlatformPost.objects.filter(social_account_id=channel).values("post_id"))
@@ -357,30 +347,6 @@ def board(request):
     return render(request, "jrc_production/board.html", context)
 
 
-@login_required
-@require_GET
-def trash(request):
-    """Trash of the current workspace (P2-B09, P2-B13): one client, like the board."""
-    membership = current_membership(request)
-    cards = []
-    if membership is not None:
-        posts = Post.all_objects.filter(workspace_id=membership.workspace_id, trashed_at__isnull=False).select_related(
-            "workspace"
-        )
-        for post in posts.order_by("-trashed_at", "pk"):
-            copies = list(PlatformPost.all_objects.filter(post=post))
-            cards.append({"post": post, "can_manage": can_delete_content(membership, post, copies)})
-    return render(
-        request,
-        "jrc_production/trash.html",
-        {
-            "cards": cards,
-            "can_empty": any(card["can_manage"] for card in cards),
-            "workspace": membership.workspace if membership else None,
-        },
-    )
-
-
 def creation_options(membership):
     """What may be created in the current workspace (P2-B03, P2-B13, P2-B23): the New content window and page.
 
@@ -396,14 +362,17 @@ def creation_options(membership):
         .select_related("jrc_channel")
         .order_by("account_name", "id")
     )
-    # P2-B23 (JRC-50): the window offers each channel with its formats, as the detail's output tags do.
-    by_account = {}
-    for option in output_options(membership.workspace):
-        by_account.setdefault(option["account"].pk, []).append(option)
+    # P2-B26/P2-B23: the formats each channel offers (its settings), the same list as the detail's output tags;
+    # ``outputs`` flat for the New content page, ``output_groups`` per channel for the window (JRC-50).
+    outputs = output_options(membership.workspace)
     entry = {
         "workspace": membership.workspace,
         "channels": channels,
-        "outputs": [{"account": account, "formats": by_account.get(account.pk, [])} for account in channels],
+        "outputs": outputs,
+        "output_groups": [
+            {"account": account, "formats": [o for o in outputs if o["account"].pk == account.pk]}
+            for account in channels
+        ],
         "stages": [(value, PipelineStage(value).label) for value in initial_stages(membership)],
         # Clients start content with a concept only; the script and the shotlist are team work.
         "can_write_texts": bool(membership.effective_permissions.get("create_posts", False)),
@@ -461,18 +430,27 @@ def created_message(post, detail_url):
 
 
 def _new_content_page(request, *, values=None, error="", status=200):
+    from apps.composer.output_formats import channel_default
+
     options = creation_options(current_membership(request))
     if not options["clients"]:
         raise PermissionDenied("You cannot create content.")
     values = values or {}
     chosen = values.get("channels") or []
+    accounts = {str(account.pk): account for account in options["fixed"]["channels"]}
+    chosen_outputs = []
+    for value in chosen:
+        account_id, output_format = parse_output_choice(value)
+        if not output_format and account_id in accounts:
+            output_format = channel_default(accounts[account_id])
+        chosen_outputs.append(f"{account_id}:{output_format}")
     return render(
         request,
         "jrc_production/content_new.html",
         {
             **options,
             "values": values,
-            "chosen_channels": [str(value) for value in chosen],
+            "chosen_channels": chosen_outputs,
             "error": error,
             "board_url": _board_url(request),
         },
@@ -626,7 +604,7 @@ def move(request, workspace_id, post_id):
 def rename(request, workspace_id, post_id):
     """Rename content from its detail page. The one rule is ``services.rename_content``."""
     workspace = get_object_or_404(Workspace, pk=workspace_id)
-    if not WorkspaceMembership.objects.filter(user=request.user, workspace=workspace).exists():
+    if effective_workspace_membership(request.user, workspace) is None:
         raise Http404
     post = get_object_or_404(Post, pk=post_id, workspace=workspace)
     ajax = request.headers.get("Accept") == "application/json"
@@ -718,9 +696,9 @@ def _enabled_caption_accounts(post):
 
     Reading or saving a caption must never attach another client channel implicitly.
     """
-    accounts = SocialAccount.objects.filter(workspace_id=post.workspace_id, platform_posts__post=post).select_related(
-        "jrc_channel"
-    )
+    accounts = SocialAccount.objects.filter(
+        workspace_id=post.workspace_id, platform_posts__post=post, platform_posts__trashed_at__isnull=True
+    ).select_related("jrc_channel")
     return [
         account
         for account in accounts.order_by("account_name")
@@ -823,7 +801,7 @@ def _create_missing_copy(post, account_id):
 def content_detail(request, workspace_id, post_id):
     """Show a workspace member the shared content page and its audit history."""
     workspace = get_object_or_404(Workspace, pk=workspace_id)
-    membership = WorkspaceMembership.objects.filter(user=request.user, workspace=workspace).first()
+    membership = effective_workspace_membership(request.user, workspace)
     if membership is None:
         raise Http404
 
@@ -957,7 +935,8 @@ def content_detail(request, workspace_id, post_id):
         {
             "kind": "approval",
             "created_at": action.created_at,
-            "label": action.get_action_display(),
+            # P2-B30: "Approved by Jana on behalf of the client" when an owner/admin approved for the client.
+            "label": action.summary() if action.on_behalf_of_client else action.get_action_display(),
             "actor": action.user,
             "note": action.comment,
             "can_view_note": can_view_internal_notes or action.note_visibility == "external",
@@ -1264,7 +1243,10 @@ def content_detail(request, workspace_id, post_id):
 
 def _channel_tags_context(post, membership):
     """The channel tags in the detail header (P2-B08); the same rules as the services that change them."""
+    from .trash_views import content_trash_count
+
     return {
+        "trash_count": content_trash_count(post, membership),
         "can_manage_channels": can_manage_channels(post, membership),
         # ``_lock_channel_content``: channels change only while every copy is still in Editing.
         "channels_locked": post.platform_posts.exclude(status=PlatformPost.Status.DRAFT).exists(),
@@ -1285,7 +1267,7 @@ def _json_body(request):
 
 
 @login_required
-@require_POST
+@require_http_methods(["GET", "POST"])
 def channels(request, workspace_id, post_id):
     """Add or remove a channel of the content from its tags, without a page load (P2-B08).
 
@@ -1293,16 +1275,18 @@ def channels(request, workspace_id, post_id):
     answers with the re-rendered tags so the page shows exactly what is stored.
     """
     workspace = get_object_or_404(Workspace, pk=workspace_id)
-    membership = WorkspaceMembership.objects.filter(user=request.user, workspace=workspace).first()
+    membership = effective_workspace_membership(request.user, workspace)
     if membership is None:
         raise Http404
     post = get_object_or_404(Post.objects.filter(workspace=workspace), pk=post_id)
-    if not can_manage_channels(post, membership):
+    if request.method == "POST" and not can_manage_channels(post, membership):
         return JsonResponse({"error": "You cannot change channels for this content."}, status=403)
     action = request.POST.get("action")
     status, message = 200, ""
     try:
-        if action == "add_channel":
+        if request.method == "GET":
+            pass
+        elif action == "add_channel":
             account_id, output_format = parse_output_choice(request.POST.get("channel"))
             account = SocialAccount.objects.filter(pk=account_id, workspace=workspace).first()
             if account is None:
@@ -1314,7 +1298,7 @@ def channels(request, workspace_id, post_id):
             if variant is None:
                 raise ValidationError("This channel is no longer part of the content. Reload the page.")
             remove_content_channel(post, variant.pk, request.user)
-            message = "Output removed."
+            message = "Output moved to Trash."
         else:
             return HttpResponseBadRequest("Unknown action.")
     except ValidationError as exc:
@@ -1341,7 +1325,7 @@ def channels(request, workspace_id, post_id):
 def caption_autosave(request, workspace_id, post_id, platform_post_id):
     """Automatic saving of one channel caption (P2-B08); the version rule is in ``autosave_caption``."""
     workspace = get_object_or_404(Workspace, pk=workspace_id)
-    membership = WorkspaceMembership.objects.filter(user=request.user, workspace=workspace).first()
+    membership = effective_workspace_membership(request.user, workspace)
     if membership is None:
         raise Http404
     post = get_object_or_404(Post.objects.filter(workspace=workspace), pk=post_id)
@@ -1464,7 +1448,7 @@ def shotlist_action(request, workspace_id, post_id):
     the re-rendered list instead, so ticking items on a phone does not reload the page.
     """
     workspace = get_object_or_404(Workspace, pk=workspace_id)
-    membership = WorkspaceMembership.objects.filter(user=request.user, workspace=workspace).first()
+    membership = effective_workspace_membership(request.user, workspace)
     if membership is None:
         raise Http404
     post = get_object_or_404(Post.objects.select_related("workspace"), pk=post_id, workspace=workspace)
@@ -1569,7 +1553,7 @@ def mark_published(request, workspace_id, post_id):
 
 def _comment_post_for_member(request, workspace_id, post_id):
     workspace = get_object_or_404(Workspace, pk=workspace_id)
-    membership = WorkspaceMembership.objects.filter(user=request.user, workspace=workspace).first()
+    membership = effective_workspace_membership(request.user, workspace)
     if membership is None:
         # The same answer RBACMiddleware gives a stranger on every jrc_* URL (P2-FABLE).
         raise Http404
@@ -1661,8 +1645,13 @@ def approval_decision(request, workspace_id, post_id):
     expected_stage = request.POST.get("expected_stage", "")
     try:
         if decision == "approve":
+            from .approval import approves_on_behalf
+
+            on_behalf = approves_on_behalf(post, request.workspace_membership)
             moved = move_content(post, PipelineStage.APPROVED, request.user, expected_stage=expected_stage)
-            if pipeline_stage(moved) == PipelineStage.APPROVED:
+            if pipeline_stage(moved) == PipelineStage.APPROVED and on_behalf:
+                messages.success(request, "Approved on behalf of the client.")
+            elif pipeline_stage(moved) == PipelineStage.APPROVED:
                 messages.success(request, "Approved. Thank you.")
             else:
                 messages.success(request, "Approved by the team. It now waits for the client's approval.")

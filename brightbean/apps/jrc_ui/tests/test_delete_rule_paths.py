@@ -13,7 +13,7 @@ import ast
 
 from apps.jrc_ui.tests.test_reviewed_content_writers import _calls, _functions, _own_nodes, _source_files
 
-DELETE_RECEIVERS = {"post", "pp", "variant", "platform_post", "child", "copy"}
+DELETE_RECEIVERS = {"post", "pp", "variant", "platform_post", "child", "copy", "output"}
 
 # function (module:qualified name) -> why it does not apply the rule itself.
 NOT_A_MEMBER_DELETION = {
@@ -78,14 +78,18 @@ def test_the_guard_sees_the_known_deletion_paths():
     for key in (
         "composer/views.py:post_delete",
         "jrc_production/trash.py:manage_trash",
-        "jrc_production/services.py:remove_content_channel",
+        "jrc_production/trash.py:manage_output_trash",
     ):
         assert key in deleters, key
+    # Moving one output to Trash is the removal path of the detail, the API and the calendar (P2-B26).
+    trees = dict(_source_files())
+    assert _calls(dict(_functions(trees["jrc_production/trash.py"]))["trash_output"], "content_delete_blocker")
+    assert _calls(dict(_functions(trees["jrc_production/services.py"]))["remove_content_channel"], "trash_output")
 
     # Calendar deletion is reversible and must use the same authorization service as the board.
     tree = next(tree for rel, tree in _source_files() if rel == "calendar/views.py")
     functions = dict(_functions(tree))
-    assert _calls(functions["bulk_platform_action"], "trash_content")
+    assert _calls(functions["bulk_platform_action"], "trash_output")
 
 
 def test_deselection_helper_is_only_called_after_the_rule():

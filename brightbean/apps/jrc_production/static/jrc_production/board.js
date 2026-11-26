@@ -1,4 +1,4 @@
-// JR Content board and Trash (F3-B02, P2-B09, P2-B23), AGPL-3.0.
+// JR Content board (F3-B02, P2-B09, P2-B23), AGPL-3.0. Trash has its own panel (P2-B26).
 // P2-B23: no checkboxes, "⋯" or drag handles. A click opens a card; Shift / Cmd / Ctrl select; the whole
 // card drags (a movement threshold tells a drag from a click; on touch only after holding the card);
 // a held finger starts selecting on a phone. Every change goes through the one batch endpoint, whose
@@ -60,24 +60,6 @@
   function reloadWith(rows, summary) {
     try { sessionStorage.setItem(storageKey, JSON.stringify({ rows, summary })); } catch { /* Shown below instead. */ }
     location.reload();
-  }
-
-  if (root.hasAttribute('data-trash-page')) {
-    const trashItem = row => ({ id: row.dataset.post, stage: '', title: row.querySelector('.board-trash-title strong')?.textContent || 'Content' });
-    async function manage(rows, action) {
-      const results = await send(rows.map(trashItem), action);
-      if (!results) return;
-      if (results.some(row => row.ok)) reloadWith(results); else report(results);
-    }
-    root.addEventListener('click', async event => {
-      const row = event.target.closest('[data-post]');
-      if (event.target.closest('[data-restore]')) manage([row], 'restore');
-      if (event.target.closest('[data-purge]') && await ui.confirm('Permanently delete this content and its saved work? This cannot be undone.', { title: 'Delete permanently', confirmLabel: 'Delete permanently' })) manage([row], 'purge');
-      if (event.target.closest('#empty-trash') && await ui.confirm('Permanently delete all content you may delete in Trash? This cannot be undone.', { title: 'Empty trash', confirmLabel: 'Delete permanently' })) {
-        manage([...root.querySelectorAll('[data-post]:has([data-purge])')], 'purge');
-      }
-    });
-    return;
   }
 
   const grid = root.querySelector('.board-grid');

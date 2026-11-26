@@ -577,7 +577,8 @@ def _notes(post):
     PostComment.objects.create(post=post, author=post.author, body="CLIENT VISIBLE NOTE", visibility="external")
 
 
-def test_admin_reads_content_of_a_client_without_membership(org_admin, posts, secret):
+def test_admin_reads_and_opens_content_of_a_client_without_membership(org_admin, posts, secret):
+    """P2-B30 (JRC-55): the organization admin has full team access, no "client view" any more."""
     post = posts["secret"]
     _notes(post)
     client = login(org_admin)
@@ -585,19 +586,19 @@ def test_admin_reads_content_of_a_client_without_membership(org_admin, posts, se
     html = response.content.decode()
     assert response.status_code == 200
     assert "Secret launch teaser" in html and "Secret client" in html
-    # R1: without membership an organization admin sees what a client sees, not the Team only notes.
-    assert "CLIENT VISIBLE NOTE" in html and "TEAM ONLY NOTE" not in html
-    assert "You are not a member of this client" in html and detail_url(post) not in html
+    assert "CLIENT VISIBLE NOTE" in html and "TEAM ONLY NOTE" in html
+    assert "You are not a member of this client" not in html and detail_url(post) in html
     assert "<form" not in html.split('class="ovc"', 1)[1].split("</main>", 1)[0]
-    # The regular detail and every write still need the membership.
-    assert client.get(detail_url(post)).status_code == 404
-    rename = reverse("jrc_production:rename", kwargs={"workspace_id": secret.id, "post_id": post.pk})
-    assert client.post(rename, {"title": "Hijacked"}).status_code == 404
-    post.refresh_from_db()
-    assert post.title == "Secret launch teaser"
     # Reading the overview never makes a client current.
     org_admin.refresh_from_db()
     assert org_admin.last_workspace_id != secret.id
+    # The regular detail and the writes work with owner rights, without any membership row.
+    assert client.get(detail_url(post)).status_code == 200
+    rename = reverse("jrc_production:rename", kwargs={"workspace_id": secret.id, "post_id": post.pk})
+    assert client.post(rename, {"title": "Renamed by the admin"}).status_code < 400
+    post.refresh_from_db()
+    assert post.title == "Renamed by the admin"
+    assert not WorkspaceMembership.objects.filter(user=org_admin, workspace=secret).exists()
 
 
 def test_org_owner_without_membership_sees_team_only_notes(org_owner, posts):
@@ -609,22 +610,29 @@ def test_org_owner_without_membership_sees_team_only_notes(org_owner, posts):
 @pytest.mark.parametrize(
     ("org_role", "ws_role", "sees_internal"),
     [
-        ("owner", "client", False),
-        ("owner", "viewer", False),
-        ("admin", "client", False),
-        ("admin", "viewer", False),
+        # P2-B30: the organization owner/admin works with owner rights, whatever their stored row says.
+        ("owner", "client", True),
+        ("owner", "viewer", True),
+        ("admin", "client", True),
+        ("admin", "viewer", True),
         ("admin", "manager", True),
-        ("admin", "editor", True),
         ("owner", "manager", True),
+        ("member", "client", False),
+        ("member", "viewer", False),
+        ("member", "editor", True),
     ],
 )
 def test_overview_follows_the_workspace_role_for_members(org, posts, ella, org_role, ws_role, sees_internal):
-    """R1: a member sees what the workspace role sees, whatever the organization role is."""
+    """R1: the overview and the detail give the same answer for every role (P2-B30: owner/admin see all)."""
     _notes(posts["ella"])
     person = member(make_user(f"{org_role}-{ws_role}@example.invalid"), org, ella, org_role=org_role, role=ws_role)
-    overview = login(person).get(overview_url(posts["ella"])).content.decode()
-    assert "CLIENT VISIBLE NOTE" in overview
-    assert ("TEAM ONLY NOTE" in overview) is sees_internal
+    response = login(person).get(overview_url(posts["ella"]))
+    if org_role == "member":
+        assert response.status_code == 404  # the overview is for the organization owner/admin only
+    else:
+        overview = response.content.decode()
+        assert "CLIENT VISIBLE NOTE" in overview
+        assert ("TEAM ONLY NOTE" in overview) is sees_internal
     # The regular detail's comment selector gives the same answer.
     from apps.approvals.comments import get_comments_for_post
 
@@ -768,9 +776,9 @@ def test_overview_summary_labels_comments_on_versions_and_keeps_visibility(org_a
     discussion = owner_html.split('id="ovc-discussion"', 1)[1].split("</section>", 1)[0]
     assert "TEAM SHOTLIST NOTE" in discussion and "CLIENT SHOTLIST NOTE" in discussion
     assert discussion.count("Shotlist · V1") == 3 and "SHOTLIST REPLY" in discussion
-    # An organization admin without membership still reads only what a client reads.
+    # P2-B30: an organization admin without membership reads what the team reads.
     admin_html = login(org_admin).get(overview_url(post)).content.decode()
-    assert "CLIENT SHOTLIST NOTE" in admin_html and "TEAM SHOTLIST NOTE" not in admin_html
+    assert "CLIENT SHOTLIST NOTE" in admin_html and "TEAM SHOTLIST NOTE" in admin_html
 
 
 def test_overview_calendar_names_the_format_of_each_output(org_owner, two_outputs):

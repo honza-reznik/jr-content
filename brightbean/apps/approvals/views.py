@@ -11,6 +11,7 @@ from django.views.decorators.http import require_GET, require_POST
 
 from apps.common.htmx import toast_response
 from apps.composer.models import Post, PostVersion
+from apps.members.access import effective_workspace_membership
 from apps.members.decorators import require_permission, require_workspace_role
 from apps.workspaces.models import Workspace
 
@@ -22,12 +23,10 @@ from .models import PostComment
 def _get_workspace(request, workspace_id):
     from django.core.exceptions import PermissionDenied
 
-    from apps.members.models import WorkspaceMembership
-
     workspace = get_object_or_404(Workspace, id=workspace_id)
     if not request.user.is_authenticated:
         raise PermissionDenied("Authentication required.")
-    if not WorkspaceMembership.objects.filter(user=request.user, workspace=workspace).exists():
+    if effective_workspace_membership(request.user, workspace) is None:
         raise PermissionDenied("You do not have access to this workspace.")
     return workspace
 

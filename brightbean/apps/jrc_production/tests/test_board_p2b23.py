@@ -268,7 +268,7 @@ def test_window_saves_outputs_concept_script_and_shotlist(workspace, user, chann
 @pytest.mark.parametrize(
     "extra,error",
     [
-        ({"outputs": ["{channel}:long_form"]}, "Choose a format the channel offers."),
+        ({"outputs": ["{channel}:long_form"]}, "Choose a format this channel offers."),
         ({"outputs": ["not-a-channel:post"]}, "Choose enabled channels of this client."),
         ({"shotlist": "x" * 301}, "Keep the item under 300 characters."),
         ({"stage": "review"}, "Add a channel"),

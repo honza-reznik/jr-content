@@ -13,6 +13,42 @@ MANUAL_PLATFORMS = frozenset(
 
 
 @transaction.atomic
+def change_channel_format(account, action, value, *, allows_images=None):
+    """Serialize changes on the profile also locked by output creation; never leave it empty."""
+    from apps.composer.output_formats import channel_settings, default_allows_images, formats_for
+
+    profile = ChannelProfile.objects.select_for_update().get(social_account=account)
+    rows = list(channel_settings(profile.social_account))
+    if value not in formats_for(account.platform):
+        raise ValidationError("Choose a format supported by this platform.")
+    index = next((i for i, row in enumerate(rows) if row["format"] == value), None)
+    if action == "add" and index is None:
+        rows.append(
+            {"format": value, "allows_images": default_allows_images(value) if allows_images is None else allows_images}
+        )
+    elif index is None:
+        raise ValidationError("This format is no longer enabled.")
+    elif action == "remove":
+        if len(rows) == 1:
+            raise ValidationError("A channel must have at least one format.")
+        rows.pop(index)
+    elif action == "default":
+        rows.insert(0, rows.pop(index))
+    elif action in {"up", "down"}:
+        target = index + (-1 if action == "up" else 1)
+        if 0 <= target < len(rows):
+            rows[index], rows[target] = rows[target], rows[index]
+    elif action == "images":
+        rows[index] = {**rows[index], "allows_images": bool(allows_images)}
+    elif action != "add":
+        raise ValidationError("Choose a valid format action.")
+    profile.output_formats = rows
+    profile.save(update_fields=["output_formats", "updated_at"])
+    account._state.fields_cache.pop("jrc_channel", None)
+    return profile
+
+
+@transaction.atomic
 def create_manual_channel(workspace, platform, name, handle="", *, display_name="", profile_url=""):
     """Create a local channel without OAuth, credentials or analytics backfill."""
     if platform not in MANUAL_PLATFORMS:
@@ -28,11 +64,14 @@ def create_manual_channel(workspace, platform, name, handle="", *, display_name=
     account._skip_analytics_backfill = True
     account.full_clean()
     account.save()
+    from apps.composer.output_formats import initial_channel_formats
+
     profile = ChannelProfile(
         social_account=account,
         kind=ChannelProfile.Kind.CUSTOM if platform == "custom" else ChannelProfile.Kind.MANUAL,
         display_name=display_name,
         profile_url=profile_url,
+        output_formats=initial_channel_formats(platform),
     )
     profile.full_clean()
     profile.save()

@@ -89,12 +89,15 @@ def portal_dashboard(request):
     workspace = request.portal_workspace
 
     pending_count = (
-        Post.objects.for_workspace(workspace.id).filter(platform_posts__status="pending_client").distinct().count()
+        Post.objects.for_workspace(workspace.id)
+        .filter(platform_posts__status="pending_client", platform_posts__trashed_at__isnull=True)
+        .distinct()
+        .count()
     )
 
     recent_published = (
         Post.objects.for_workspace(workspace.id)
-        .filter(platform_posts__status="published")
+        .filter(platform_posts__status="published", platform_posts__trashed_at__isnull=True)
         .distinct()
         .order_by("-published_at")[:5]
     )
@@ -133,13 +136,15 @@ def portal_approval_queue(request):
         .prefetch_related("platform_posts__social_account", "media_attachments__media_asset")
     )
     pending_posts = list(
-        base.filter(platform_posts__status="pending_client").distinct().order_by("scheduled_at", "-created_at")
+        base.filter(platform_posts__status="pending_client", platform_posts__trashed_at__isnull=True)
+        .distinct()
+        .order_by("scheduled_at", "-created_at")
     )
     # nulls_first so approved-but-not-yet-scheduled posts (scheduled_at IS NULL)
     # are not the first rows dropped by the [:50] cap — they're exactly the ones a
     # client may still want to hold.
     decided_posts = list(
-        base.filter(platform_posts__status__in=["approved", "on_hold"])
+        base.filter(platform_posts__status__in=["approved", "on_hold"], platform_posts__trashed_at__isnull=True)
         .distinct()
         .order_by(F("scheduled_at").asc(nulls_first=True), "-created_at")[:50]
     )
@@ -275,7 +280,7 @@ def portal_published(request):
 
     posts = (
         Post.objects.for_workspace(workspace.id)
-        .filter(platform_posts__status="published")
+        .filter(platform_posts__status="published", platform_posts__trashed_at__isnull=True)
         .distinct()
         .select_related("author")
         .prefetch_related("platform_posts__social_account", "media_attachments__media_asset")

@@ -36,6 +36,18 @@ body.board-is-dragging, body.board-is-dragging * { cursor:grabbing !important; -
 .board-trash-list li { display:flex; align-items:center; flex-wrap:wrap; gap:8px; border:1px solid #d6d3d1; border-radius:8px; padding:12px; margin-bottom:8px; }
 .board-trash-title { flex:1 1 240px; min-width:0; overflow-wrap:anywhere; }
 .board-trash-title strong { display:block; }
+#trash-panel { margin-top:16px; }
+#trash-panel form { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px; }
+#trash-panel button, #trash-panel select { min-height:44px; max-width:100%; padding:8px 12px; border:1px solid #d6d3d1; border-radius:8px; background:white; font-size:14px; color:#292524; }
+#trash-panel button { font-weight:600; cursor:pointer; }
+#trash-panel button:hover { background:#f5f5f4; }
+#trash-panel button[value="restore"] { background:var(--primary, #c2410c); color:var(--accent-text, white); }
+#trash-panel :is(button, select):focus-visible { outline:3px solid var(--primary, #c2410c); outline-offset:2px; }
+#trash-panel .board-trash-list { margin-top:16px; }
+#trash-panel .board-trash-list form { margin:0; }
+#content-trash-dialog { margin:auto; color:#292524; }
+#content-trash-dialog::backdrop { background:#0005; }
+#content-trash-title { font-size:20px; font-weight:700; }
 .content-board-page [hidden] { display:none !important; }
 /* Results of a batch action list one item per line in the shared notice. */
 .jrc-toast p { white-space:pre-line; }

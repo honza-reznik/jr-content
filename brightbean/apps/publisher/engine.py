@@ -452,7 +452,7 @@ class PublishEngine:
             # Never publish a post that has any platform on hold — a client hold
             # parks the whole post out of the publish path even if a sibling
             # platform is already scheduled.
-            .exclude(post__platform_posts__status=PlatformPost.Status.ON_HOLD)
+            .exclude(post_id__in=PlatformPost.objects.filter(status=PlatformPost.Status.ON_HOLD).values("post_id"))
             .select_related("post__workspace", "social_account")
             .order_by("effective_at")[: _max_concurrent_publishes()]
         )
@@ -1199,16 +1199,34 @@ class PublishEngine:
                 next_retry_at__lte=now,
             )
             .exclude(social_account__jrc_channel__kind__in=["manual", "custom"])
-            .exclude(post__platform_posts__status=PlatformPost.Status.ON_HOLD)
+            .exclude(post_id__in=PlatformPost.objects.filter(status=PlatformPost.Status.ON_HOLD).values("post_id"))
             .select_related("social_account", "post")
         )
 
         for pp in retry_posts:
-            if pp.post.platform_posts.filter(status=PlatformPost.Status.ON_HOLD).exists():
-                continue
             try:
-                pp.status = PlatformPost.Status.PUBLISHING
-                pp.save(update_fields=["status", "updated_at"])
+                # The retry list is a snapshot. Claim under the same parent/copy locks as
+                # normal publication and Trash; a meanwhile deleted output must stay cancelled.
+                with transaction.atomic():
+                    list(Post.objects.select_for_update().filter(pk=pp.post_id).values_list("pk"))
+                    current = (
+                        PlatformPost.objects.select_for_update()
+                        .filter(
+                            pk=pp.pk,
+                            status=PlatformPost.Status.SCHEDULED,
+                            retry_count__gt=0,
+                            next_retry_at__lte=now,
+                        )
+                        .first()
+                    )
+                    if (
+                        current is None
+                        or current.post.platform_posts.filter(status=PlatformPost.Status.ON_HOLD).exists()
+                    ):
+                        continue
+                    pp = current
+                    pp.status = PlatformPost.Status.PUBLISHING
+                    pp.save(update_fields=["status", "updated_at"])
                 result = self._publish_platform_post(pp)
                 if result.get("async_publish"):
                     # Left in ``publishing`` on purpose — the confirmation sweep

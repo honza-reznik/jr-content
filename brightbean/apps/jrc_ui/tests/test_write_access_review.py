@@ -16,11 +16,16 @@ from apps.workspaces.models import Workspace
 
 
 @pytest.fixture
-def data(organization, org_owner):
+def data(organization, user):
+    from apps.members.models import OrgMembership
+
+    # P2-B30: a regular member of the organization, so the workspace role under test decides
+    # (an organization owner/admin works as owner everywhere and approves on behalf of the client).
+    OrgMembership.objects.create(user=user, organization=organization, org_role="member")
     workspace = Workspace.objects.create(
         organization=organization, name="Review", approval_workflow_mode="required_internal_and_client"
     )
-    member = WorkspaceMembership.objects.create(workspace=workspace, user=org_owner, workspace_role="owner")
+    member = WorkspaceMembership.objects.create(workspace=workspace, user=user, workspace_role="owner")
     author = User.objects.create_user(email="review-author@example.invalid")
     post = Post.objects.create(workspace=workspace, author=author, title="Keep", caption="Keep caption")
     PostProduction.objects.create(post=post)

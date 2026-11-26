@@ -72,6 +72,11 @@ def test_all_channel_removal_paths_protect_saved_work(client, workspace, user, e
         assert response.status_code == 409, response.content
     else:
         assert response.status_code == 200, response.content
+    if endpoint == "detail":
+        assert not PlatformPost.objects.filter(pk=variant.pk).exists()
+        assert PlatformPost.all_objects.filter(pk=variant.pk, trashed_at__isnull=False).exists()
+        assert PlatformPost.objects.filter(pk=sibling.pk).exists()
+        return
     assert (
         b"caption history, video or thumbnails" in response.content
         or b"captionSelectionConflict" in response.headers.get("HX-Trigger", "").encode()
@@ -130,8 +135,12 @@ def test_explicit_whole_content_trash_preserves_channel_work(client, workspace, 
     else:
         response = client.post(reverse("composer:post_delete", args=[workspace.pk, post.pk]))
         assert response.status_code == 204
-    assert not Post.objects.filter(pk=post.pk).exists()
-    assert Post.all_objects.get(pk=post.pk).trashed_at is not None
+    if endpoint == "calendar":
+        assert Post.objects.filter(pk=post.pk).exists()
+        assert PlatformPost.all_objects.get(pk=variant.pk).trashed_at is not None
+    else:
+        assert not Post.objects.filter(pk=post.pk).exists()
+        assert Post.all_objects.get(pk=post.pk).trashed_at is not None
     assert PlatformPost.all_objects.filter(pk=variant.pk).exists()
     assert variant.jrc_texts.get().versions.exists()
     assert VideoAsset.objects.filter(pk=video.pk).exists()

@@ -25,6 +25,7 @@ Without JavaScript the same forms post to the detail page (action add_channel / 
     </li>
     {% endif %}
 </ul>
+{% if trash_count %}<a href="{% url 'jrc_production:trash' %}?client={{ post.workspace_id }}&amp;post={{ post.pk }}" data-open-trash hx-get="{% url 'jrc_production:trash' %}?client={{ post.workspace_id }}&amp;post={{ post.pk }}&amp;dialog=1" hx-target="#trash-dialog-body">Trash ({{ trash_count }})</a>{% endif %}
 {% if channel_error %}<p role="alert" class="channel-tags-error" data-channel-error>{{ channel_error }}</p>{% else %}<p role="status" aria-live="polite" class="channel-tags-status" data-channel-status></p>{% endif %}
 {% if can_manage_channels and channels_locked %}<p class="channel-tags-hint">Move the content back to Editing to change its channels.</p>
 {% elif can_manage_channels and not addable_outputs and not post.platform_posts.all %}<p class="channel-tags-hint">No enabled channels. Enable a channel in the client profile first.</p>

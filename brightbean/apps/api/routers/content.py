@@ -76,6 +76,8 @@ class _KeyMembership:
         self.user_id = membership.user_id
         self.workspace_role = membership.workspace_role
         self.custom_role_id = membership.custom_role_id
+        # P2-B30: the access of an organization owner/admin (approving on behalf of the client) as in the UI.
+        self.is_org_access = membership.is_org_access
         self.effective_permissions = {
             key: bool(value and key_permissions.get(key, False))
             for key, value in membership.effective_permissions.items()
@@ -691,7 +693,7 @@ class ChannelWrite(Schema):
     social_account_id: uuid.UUID = Field(description="Enabled client channel in the key's account allowlist.")
     output_format: str = Field(
         "",
-        description="Format of the new output (long_form, short_form, story, post); empty = the platform default. "
+        description="Format of the new output (long_form, short_form, story, post); empty = the channel default. "
         "One channel may carry one output per format.",
     )
 
@@ -717,7 +719,7 @@ def channel_add(request, post_id: uuid.UUID, payload: ChannelWrite):
 @router.delete(
     "/{post_id}/channels/{platform_post_id}",
     response=PostResponse,
-    summary="Remove a draft channel copy without caption history, video or thumbnails",
+    summary="Move one output to Trash, preserving its caption history, video, thumbnails and date",
 )
 def channel_remove(request, post_id: uuid.UUID, platform_post_id: uuid.UUID):
     enforce_http_rate_limits(request, is_write=True)

@@ -12,6 +12,7 @@ from django.views.decorators.http import require_POST
 from apps.composer.models import Post
 from apps.members.permissions import can_decide_at_step
 
+from .approval import approves_on_behalf
 from .models import PipelineStage
 from .services import (
     available_moves,
@@ -65,7 +66,7 @@ def board_move(post, stage, user, *, expected_stage, scheduled_at=None, comment=
     membership = content_membership(post.workspace, user)
     if pipeline_stage(post) != expected_stage:
         raise ValidationError("This content changed. Refresh the board and try again.")
-    if stage == PipelineStage.APPROVED and not can_decide(post, membership):
+    if stage == PipelineStage.APPROVED and not can_decide(post, membership, approving=True):
         if not can_request_approval(post, membership):
             raise PermissionDenied(approval_refusal(post, membership))
         already_waiting = pipeline_stage(post) == PipelineStage.REVIEW
@@ -73,16 +74,19 @@ def board_move(post, stage, user, *, expected_stage, scheduled_at=None, comment=
             if approval_only and not can_decide_at_step(membership, "pending_review"):
                 raise PermissionDenied(_approve_only_refusal(membership, post))
             post = move_content(post, PipelineStage.REVIEW, user, expected_stage=expected_stage)
-        if not can_decide(post, membership):
+        if not can_decide(post, membership, approving=True):
             if approval_only:
                 raise PermissionDenied(_approve_only_refusal(membership, post))
             if already_waiting:
                 return post, "Nothing changed. This content is already waiting for approval."
             return post, "Approval requested. It is waiting for the person who approves this step."
         expected_stage = pipeline_stage(post)
+    on_behalf = stage == PipelineStage.APPROVED and approves_on_behalf(post, membership)
     moved = move_content(post, stage, user, expected_stage=expected_stage, scheduled_at=scheduled_at, comment=comment)
     if stage == PipelineStage.APPROVED and pipeline_stage(moved) == PipelineStage.REVIEW:
         return moved, "Approved by the team. It now waits for the client's approval."
+    if on_behalf and pipeline_stage(moved) == PipelineStage.APPROVED:
+        return moved, "Approved on behalf of the client."
     return moved, f"Content moved to {PipelineStage(pipeline_stage(moved)).label}."
 
 
