@@ -72,9 +72,9 @@ def org_membership_changed(sender, instance, using, raw=False, origin=None, **kw
     if getattr(origin, "model", type(origin)) in {Organization, get_user_model()}:
         # Deleting the organization revokes through its workspaces; deleting the person revokes the account.
         return
-    previous = getattr(instance, "_jrc_previous_org_role", None)
-    deleted = kwargs.get("signal") is post_delete
-    roles = {previous, None if deleted else instance.org_role}
+    # The role before the change (saves only) and the role of the row now saved or just deleted: a deleted
+    # owner/admin row loses the access with its own role, whether or not pre_save ever saw it.
+    roles = {getattr(instance, "_jrc_previous_org_role", None), instance.org_role}
     if not roles & set(FULL_ACCESS_ORG_ROLES):
         return
     for workspace_id in (

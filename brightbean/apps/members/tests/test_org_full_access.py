@@ -442,6 +442,90 @@ def test_oauth_mcp_actor_works_in_the_admins_default_workspace(org, ella, bruno)
 # ---- FreeFrame: the admin is a project member of every workspace ------------------------------------
 
 
+def _fake_freeframe():
+    import uuid
+    from unittest.mock import Mock
+
+    service_id, project_id, accounts, members = str(uuid.uuid4()), str(uuid.uuid4()), {}, {}
+
+    def request(method, path, payload=None):
+        if path.startswith("/jrc-sync/projects/"):
+            return {"id": project_id, "service_user_id": service_id}
+        if path.startswith("/jrc-sync/accounts/"):
+            return {"id": accounts.setdefault(path, str(uuid.uuid4()))}
+        if method == "GET":
+            return [{"user_id": key, "role": value} for key, value in members.items()]
+        if method == "POST":
+            members[payload["user_id"]] = payload["role"]
+        if method == "DELETE":
+            members.pop(path.rsplit("/", 1)[-1])
+
+    api = Mock()
+    api.request.side_effect = request
+    api.members = members
+    return api
+
+
+@pytest.mark.parametrize("org_role", ["owner", "admin"])
+@pytest.mark.parametrize("how", ["remove_member", "queryset_delete"])
+def test_removing_a_freshly_loaded_owner_or_admin_revokes_freeframe(org, ella, bruno, settings, org_role, how):
+    """Review P2-B30 (VYSOKÁ): a removed owner/admin without a WorkspaceMembership must leave FreeFrame.
+
+    The row deleted is loaded fresh (no pre_save ever saw it), as the Members page and the admin do.
+    """
+    from unittest.mock import patch
+
+    from apps.jrc_video.models import VideoAccount, VideoSyncRequest
+    from apps.jrc_video.services import sync_workspace
+    from apps.members.services import remove_member
+
+    remover = person(org, "owner", email=f"remover-{org_role}-{how}@example.invalid")
+    leaving = person(org, org_role, email=f"leaving-{org_role}-{how}@example.invalid")
+    api = _fake_freeframe()
+    sync_workspace(ella.pk, api=api)
+    remote_id = str(VideoAccount.objects.get(user=leaving).ff_user_id)
+    assert api.members[remote_id] == "editor"
+    assert not WorkspaceMembership.objects.filter(user=leaving).exists()
+
+    settings.JRC_FF_SYNC_ENABLED = True
+    VideoSyncRequest.objects.all().delete()
+    fresh = OrgMembership.objects.get(user=leaving, organization=org)
+    with patch("apps.jrc_video.services.try_sync_workspace"):
+        if how == "remove_member":
+            remove_member(org, fresh, removed_by=remover)
+        else:
+            OrgMembership.objects.filter(pk=fresh.pk).delete()
+    assert set(VideoSyncRequest.objects.values_list("workspace_id", flat=True)) == {ella.pk, bruno.pk}
+
+    settings.JRC_FF_SYNC_ENABLED = False
+    sync_workspace(ella.pk, api=api)
+    assert remote_id not in api.members
+    assert effective_workspace_membership(leaving, ella) is None
+
+
+@pytest.mark.parametrize("org_role", ["owner", "admin"])
+def test_demoting_a_freshly_loaded_owner_or_admin_revokes_freeframe(org, ella, settings, org_role):
+    from unittest.mock import patch
+
+    from apps.jrc_video.models import VideoAccount, VideoSyncRequest
+    from apps.jrc_video.services import sync_workspace
+    from apps.members.services import update_member_org_role
+
+    caller = person(org, "owner", email=f"caller-{org_role}@example.invalid")
+    leaving = person(org, org_role, email=f"demoted-{org_role}@example.invalid")
+    api = _fake_freeframe()
+    sync_workspace(ella.pk, api=api)
+    remote_id = str(VideoAccount.objects.get(user=leaving).ff_user_id)
+    settings.JRC_FF_SYNC_ENABLED = True
+    VideoSyncRequest.objects.all().delete()
+    with patch("apps.jrc_video.services.try_sync_workspace"):
+        update_member_org_role(org, OrgMembership.objects.get(user=leaving, organization=org), "member", caller=caller)
+    assert VideoSyncRequest.objects.filter(workspace=ella).exists()
+    settings.JRC_FF_SYNC_ENABLED = False
+    sync_workspace(ella.pk, api=api)
+    assert remote_id not in api.members
+
+
 def test_freeframe_sync_adds_the_admin_and_role_changes_queue_the_workspaces(org, ella, bruno, settings):
     import uuid
     from unittest.mock import Mock
