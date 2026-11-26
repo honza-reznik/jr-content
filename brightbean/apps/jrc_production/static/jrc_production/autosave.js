@@ -65,7 +65,7 @@
     function setStatus(element, state, text) {
         if (!element) return;
         element.dataset.state = state;
-        window.jrcUI.message(element, text, state === "error" ? "error" : "info");
+        element.textContent = text || "";
     }
 
     /**

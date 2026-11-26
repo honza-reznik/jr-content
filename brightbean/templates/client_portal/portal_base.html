@@ -7,6 +7,8 @@
     <link rel="icon" type="image/svg+xml" href="{% static 'img/jrc-logo.svg' %}">
     <title>{% block title %}Client Portal{% endblock %}</title>
     <link rel="stylesheet" href="{% static 'css/dist/styles.css' %}">
+    <link rel="stylesheet" href="{% static 'jrc_ui/ui.css' %}">
+    <script src="{% static 'jrc_ui/ui.js' %}" nonce="{{ request.csp_nonce }}"></script>
     {% block extra_head %}{% endblock %}
 </head>
 <body class="min-h-screen" style="background: var(--surface-1); font-family: var(--font-body); color: var(--text-primary);">

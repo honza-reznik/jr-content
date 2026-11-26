@@ -13,7 +13,7 @@
       var error = panel.querySelector("[data-comment-error]");
       if (button.disabled) return;
       button.disabled = true;
-      error.textContent = "";
+      window.jrcUI.message(error, "");
       try {
         // Finish edits in this tab before selecting the commented version.
         if (window.jrcAutosave && !(await window.jrcAutosave.flushAll())) throw new Error("Save your changes before commenting.");
@@ -51,7 +51,7 @@
         panel.replaceWith(next);
         // Same script is executed on tab switches; initialize only the newly returned panel.
         mount();
-      } catch (err) { error.textContent = err.message || "Connection lost. Your comment is kept here."; }
+      } catch (err) { window.jrcUI.message(error, err.message || "Connection lost. Your comment is kept here.", "error"); }
       finally { button.disabled = false; }
     });
     panel.querySelectorAll("[data-comment-version-url]").forEach(function (details) {

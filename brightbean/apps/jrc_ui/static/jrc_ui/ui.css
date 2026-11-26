@@ -17,8 +17,8 @@
 .jrc-select-trigger:disabled { opacity: .55; cursor: not-allowed; }
 .jrc-select-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jrc-select-arrow { flex: none; font-size: 1rem; line-height: 1; color: #78716c; }
-.jrc-select-list { position: fixed; margin: 0; padding: .3rem; border: 1px solid #e7e5e4; border-radius: .75rem; background: white; color: #292524; box-shadow: 0 10px 30px #17141226; overflow: auto; overscroll-behavior: contain; z-index: 1000; font: 14px/1.4 var(--font-body, system-ui); }
-.jrc-select-list:focus { outline: 2px solid var(--accent-link); }
+.jrc-select-list { box-sizing: border-box; position: fixed; margin: 0; padding: .3rem; border: 1px solid #e7e5e4; border-radius: .75rem; background: white; color: #292524; box-shadow: 0 10px 30px #17141226; overflow: auto; overscroll-behavior: contain; z-index: 1000; font: 14px/1.4 var(--font-body, system-ui); }
+.jrc-select-list:focus-within { outline: 2px solid var(--accent-link); }
 .jrc-select-option { display: flex; align-items: center; gap: .7rem; padding: .55rem .65rem; border-radius: .4rem; cursor: pointer; overflow-wrap: anywhere; }
 .jrc-select-option > :first-child { flex: 1; min-width: 0; }
 .jrc-select-option:hover, .jrc-select-option.is-active { background: var(--accent-soft); color: var(--accent-link); }
@@ -26,7 +26,7 @@
 .jrc-select-option[aria-disabled=true] { opacity: .5; cursor: not-allowed; }
 .jrc-select-check { flex: none; width: 1rem; color: var(--accent-link); font-weight: 700; }
 .jrc-select-group { padding: .5rem .65rem .25rem; color: #57534e; font-size: .75rem; font-weight: 700; }
-.jrc-dialog { width: min(440px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; padding: 1.5rem; border: 1px solid #e7e5e4; border-radius: 1rem; box-shadow: 0 20px 60px #17141240; background: white; color: #292524; }
+.jrc-dialog { box-sizing: border-box; margin: auto; width: min(440px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; padding: 1.5rem; border: 1px solid #e7e5e4; border-radius: 1rem; box-shadow: 0 20px 60px #17141240; background: white; color: #292524; }
 .jrc-dialog::backdrop { background: #17141266; }
 .jrc-dialog h2 { font-size: 1.125rem; font-weight: 700; margin-bottom: .75rem; }
 .jrc-dialog p { overflow-wrap: anywhere; white-space: pre-wrap; font-size: .9375rem; }
@@ -77,9 +77,9 @@
 .focus-within\:border-accent-500:focus-within { border-color: var(--primary-text); }
 .focus\:border-accent-400:focus { border-color: var(--primary-text); }
 .focus\:border-accent-500:focus { border-color: var(--primary-text); }
-.focus\:ring-accent-100:focus { --tw-ring-color: var(--primary-ring); }
-.focus\:ring-accent-200:focus { --tw-ring-color: var(--primary-ring); }
-.focus\:ring-accent-300:focus { --tw-ring-color: var(--primary-ring); }
+.focus\:ring-accent-100:focus { --tw-ring-color: var(--primary-text); }
+.focus\:ring-accent-200:focus { --tw-ring-color: var(--primary-text); }
+.focus\:ring-accent-300:focus { --tw-ring-color: var(--primary-text); }
 .focus\:ring-accent-400:focus { --tw-ring-color: var(--primary-text); }
 .focus\:ring-accent-500:focus { --tw-ring-color: var(--primary-text); }
 .hover\:bg-accent-100:hover { background-color: var(--primary-soft); }
@@ -97,7 +97,7 @@
 .hover\:text-accent-700:hover { color: var(--primary-text); }
 .hover\:text-accent-800:hover { color: var(--primary-text); }
 .peer:checked ~ .peer-checked\:bg-accent-500 { background-color: var(--primary); }
-.peer:focus-visible ~ .peer-focus-visible\:ring-accent-200 { --tw-ring-color: var(--primary-ring); }
+.peer:focus-visible ~ .peer-focus-visible\:ring-accent-200 { --tw-ring-color: var(--primary-text); }
 .ring-accent-100 { --tw-ring-color: var(--primary-ring); }
 .ring-accent-500 { --tw-ring-color: var(--primary-text); }
 .ring-accent-500\/20 { --tw-ring-color: color-mix(in srgb, var(--primary-text) 20%, transparent); }
@@ -111,9 +111,9 @@
 .btn-brand:hover { color: var(--accent-hover-text); box-shadow: 0 6px 20px color-mix(in srgb, var(--primary) 35%, transparent); }
 .sidebar-new-wrap .btn-brand:hover { box-shadow: none; }
 input[type=checkbox], input[type=radio] { accent-color: var(--primary); }
-.bg-accent-700, .bg-accent-800 { color: var(--accent-hover-text); }
-/* The desktop sidebar must form a layer above scrolling page content. */
-@media (min-width: 1024px) { #jrc-navigation { z-index: 80; } }
+.bg-accent-700, .bg-accent-800 { background-color: var(--primary-hover); color: var(--accent-hover-text); }
+/* The desktop sidebar must form a layer above page content and below modal overlays (z-index 50+). */
+@media (min-width: 1024px) { #jrc-navigation { z-index: 40; } }
 .btn-primary-hover:hover, .btn-primary-lift:hover { color: var(--accent-hover-text) !important; }
 .btn-primary-tint:hover { background: color-mix(in srgb, var(--primary) 20%, transparent) !important; }
 .jrc-accent-shadow { box-shadow: var(--shadow-primary); }
@@ -125,3 +125,13 @@ span[data-jrc-notice] { display: inline-block; vertical-align: middle; }
 html.sidebar-is-collapsed .sidebar-initial .jrc-about-label,
 html.sidebar-is-collapsed .sidebar-initial .jrc-source { display: none; }
 html.sidebar-is-collapsed .sidebar-initial .jrc-about { justify-content: center; padding: .5rem; }
+
+.jrc-select.is-selected > .jrc-select-trigger { border-color: var(--primary-text); color: var(--primary-text); background: var(--primary-soft); }
+.jrc-select-clear { display: block; width: 100%; text-align: left; padding: .55rem .65rem; color: var(--primary-text); border-bottom: 1px solid #e7e5e4; cursor: pointer; }
+.jrc-select-clear:disabled { opacity: .5; cursor: default; }
+.jrc-select-clear:focus-visible { outline: 2px solid var(--primary-text); outline-offset: -2px; }
+.jrc-select-icon { display: inline-flex; align-items: center; justify-content: center; border-radius: .2rem; color: white; background: #57534e; width: 1rem; height: 1rem; margin-right: .5rem; vertical-align: middle; }
+
+.jrc-select-trigger > .cal-filter-icon { position: static; transform: none; flex: none; width: 14px; height: 14px; }
+
+.jrc-select-list [role=listbox]:focus { outline: none; }
