@@ -1,4 +1,4 @@
-"""Bounded UTF-8 SubRip transcripts, stored privately alongside a video version."""
+"""Bounded SubRip transcripts normalized to UTF-8, stored privately alongside a video version."""
 
 import logging
 import re
@@ -24,6 +24,38 @@ TIMING = re.compile(
 logger = logging.getLogger(__name__)
 
 
+# Legacy single-byte encodings overlap. Accept only one plausible Czech/Western
+# decoding; a short ambiguous word must not silently acquire different letters.
+# Identical candidates (e.g. ASCII) are harmless. Never replace bad bytes.
+_CZECH = frozenset("čďěňřšťůžČĎĚŇŘŠŤŮŽ")
+_LATIN = frozenset("áäéíóöúüýÁÄÉÍÓÖÚÜÝàâæçèêëîïñôœùûÿåãõÀÂÆÇÈÊËÎÏÑÔŒÙÛŸÅÃÕß")
+_PUNCTUATION = frozenset("‘’‚“”„–—…€£©®°«»")
+_LEGACY_CHARACTERS = _CZECH | _LATIN | _PUNCTUATION
+
+
+def decode_srt(data):
+    try:
+        if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+            return data.decode("utf-16")
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        if data.startswith((b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")):
+            raise UploadError("Cannot read the SRT encoding. Save the file as UTF-8 and try again.") from None
+    candidates = set()
+    for encoding in ("cp1250", "iso8859-2", "cp1252"):
+        try:
+            text = data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        if any((ord(c) < 32 and c not in "\n\r\t") or 127 <= ord(c) < 160 for c in text):
+            continue
+        if all(ord(c) < 128 or c.isspace() or c in _LEGACY_CHARACTERS for c in text):
+            candidates.add(text)
+    if len(candidates) != 1:
+        raise UploadError("Cannot identify the SRT encoding reliably. Save the file as UTF-8 and try again.")
+    return candidates.pop()
+
+
 def validate_srt(file):
     name = str(file.name).replace("\\", "/").rsplit("/", 1)[-1]
     name = "".join(c for c in name if c.isprintable() and c not in '<>:"|?*').strip(" .")
@@ -34,11 +66,9 @@ def validate_srt(file):
     data = file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise UploadError("The SRT file must be at most 1 MB.", 413)
-    try:
-        text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n").strip()
-    except UnicodeDecodeError:
-        raise UploadError("The SRT file must use UTF-8 encoding.") from None
-    if not text or any(ord(c) < 32 and c not in "\n\t" for c in text):
+    decoded = decode_srt(data)
+    text = decoded.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text or any((ord(c) < 32 and c not in "\n\t") or 127 <= ord(c) < 160 for c in text):
         raise UploadError("The file is not valid SRT.")
     for block in re.split(r"\n(?:[ \t]*\n)+", text):
         lines = block.splitlines()
@@ -50,7 +80,10 @@ def validate_srt(file):
         end = ((values[4] * 60 + values[5]) * 60 + values[6]) * 1000 + values[7]
         if end <= start or not "\n".join(lines[2:]).strip():
             raise UploadError("The file is not valid SRT. Check cue times and text.")
-    return name, data
+    normalized = decoded.encode("utf-8")
+    if len(normalized) > MAX_BYTES:
+        raise UploadError("The converted SRT file must be at most 1 MB.", 413)
+    return name, normalized
 
 
 def delete_file(storage, name):

@@ -80,7 +80,7 @@ def test_contributor_may_upload_own_content_and_custom_role_may_not(client, work
         (b"", "x.srt", 400),
         (SRT, "x.txt", 400),
         (b"not subtitles", "x.srt", 400),
-        (SRT.decode().encode("cp1250"), "x.srt", 400),
+        (b"\xff\xfe\x00", "x.srt", 400),
         (SRT.replace(b"00:00:01,500", b"00:60:01,500"), "x.srt", 400),
         (b"1\n00:00:01,000 --> 00:00:00,500\nText", "x.srt", 400),
         (b"1\n00:00:00,000 --> 00:00:01,000\n", "x.srt", 400),
@@ -119,7 +119,7 @@ def test_round_trip_preview_and_private_response(client, workspace, setup, versi
     path = address(workspace, setup, versions[0])
     assert upload(client, path, data).status_code == 200
     response = client.get(path)
-    assert response.content == data
+    assert response.content == data.decode("utf-8-sig").encode("utf-8")
     assert response["X-Content-Type-Options"] == "nosniff"
     assert "no-store" in response["Cache-Control"]
     assert response["Content-Disposition"].startswith("attachment;")
@@ -210,3 +210,40 @@ def test_transcript_uses_video_download_rule(client, workspace, setup, versions,
     rows = client.get(url("upload_status", workspace, setup)).json()["channels"][0]["versions"]
     row = next(row for row in rows if row["id"] == str(version.pk))
     assert bool(row["download_url"]) is (status == 200)
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "utf-16-be", "cp1250", "iso8859-2", "cp1252"])
+def test_legacy_encodings_are_stored_and_previewed_as_utf8(client, workspace, setup, versions, encoding):
+    text = (
+        "Příliš žluťoučký kůň úpěl ďábelské ódy. Červený ŘEŘICHA ŠŤÁVA"
+        if encoding != "cp1252"
+        else "Café déjà vu – coût £, naïve façade, mañana, Straße"
+    )
+    srt = "1\r\n00:00:00,000 --> 00:00:01,500\r\n" + text + "\r\n"
+    data = srt.encode(encoding)
+    if encoding == "utf-16-be":
+        data = b"\xfe\xff" + data
+    path = address(workspace, setup, versions[0])
+    response = upload(client, path, data)
+    assert response.status_code == 200, response.content
+    assert client.get(path).content == srt.encode("utf-8")
+    assert client.get(path + "?preview=1").json()["text"] == srt
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"\xff\xfe\x00",
+        b"\xef\xbb\xbf\xff",
+        b"1\n00:00:00,000 --> 00:00:01,000\n\x81\x90\x98",
+        "1\n00:00:00,000 --> 00:00:01,000\nnaïve".encode("cp1252"),
+        "1\n00:00:00,000 --> 00:00:01,000\nélève".encode("cp1252"),
+    ],
+)
+def test_unrecognizable_encoding_keeps_old_srt(client, workspace, setup, versions, data):
+    path = address(workspace, setup, versions[0])
+    assert upload(client, path).status_code == 200
+    result = upload(client, path, data)
+    assert result.status_code == 400
+    assert "encoding" in result.json()["error"]
+    assert client.get(path).content == SRT

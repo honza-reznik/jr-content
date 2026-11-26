@@ -243,6 +243,7 @@ READ_VIEWS = {
     "jrc_production:overview_content",
     "jrc_video:final_download",
     "jrc_video:version_download",
+    "jrc_video:version_poster",
     "jrc_thumbnails:download",
     "apps.media_library.file_views.private_media",
     "jrc_private_file",

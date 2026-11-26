@@ -118,13 +118,16 @@
         actions.appendChild(download);
         actions.appendChild(element("button", "Preview text", actionClasses, "data-transcript-preview"));
         if (c.can_upload) {
-          var label = element("label", "Upload or replace SRT (UTF-8, max 1 MB)", "block w-full text-sm text-stone-700");
-          var input = element("input", "", "mt-2 block w-full min-w-0 text-sm", "data-transcript-file");
+          var label = element("label", "Upload, replace or drop SRT (max 1 MB)", "block w-full text-sm text-stone-700");
+          var input = element("input", "", "sr-only", "data-transcript-file");
           input.type = "file"; input.accept = ".srt";
-          label.appendChild(input); actions.appendChild(label);
+          input.setAttribute("aria-label", "Choose SRT file for v" + v.number);
+          var pick = element("button", "Choose file", actionClasses, "data-transcript-pick");
+          label.appendChild(input); actions.appendChild(label); actions.appendChild(pick);
           actions.appendChild(element("button", "Delete SRT", actionClasses, "data-transcript-delete"));
         }
         srt.appendChild(actions);
+        srt.appendChild(element("button", "Close preview", "hidden " + actionClasses, "data-transcript-close"));
         var error = element("p", "", "hidden text-sm text-red-800", "data-transcript-error");
         error.setAttribute("role", "alert"); srt.appendChild(error);
         var preview = element("pre", "", "hidden max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-stone-50 p-3 text-sm", "data-transcript-text");
@@ -171,6 +174,7 @@
         var el = srt.querySelector("[data-transcript-" + action + "]");
         if (el) show(el, !!v.transcript_filename && (action === "delete" || !!v.download_url));
       });
+      show(srt.querySelector("[data-transcript-close]"), !srt.querySelector("[data-transcript-text]").classList.contains("hidden"));
       row.querySelector("details").open = !!selected && selected.id === v.id;
       if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
     });
@@ -187,6 +191,10 @@
     var version = selectedVersion(c);
 
     renderRows(c, panel, version);
+    var drop = panel.querySelector("[data-video-drop]");
+    if (drop) drop.hidden = c.versions.length > 0;
+    panel.dataset.selectedVersion = version ? version.id : "";
+    panel.dataset.selectedNumber = version ? String(version.number) : "";
     var player = panel.querySelector("[data-video-player]");
     var target = version && panel.querySelector('[data-version="' + CSS.escape(version.id) + '"] [data-version-detail]');
     if (target && player.parentElement !== target) target.prepend(player);
@@ -307,7 +315,10 @@
       if (!response.ok || response.redirected) throw new Error(data.error || "The request failed.");
       var v = byId(card(row.closest("[data-video-channel]").dataset.videoChannel), row.dataset.version);
       var preview = section.querySelector("[data-transcript-text]");
-      if (method === "GET") { preview.textContent = data.text; show(preview, true); }
+      if (method === "GET") {
+        preview.textContent = data.text; show(preview, true);
+        show(section.querySelector("[data-transcript-close]"), true);
+      }
       else {
         v.transcript_filename = data.filename;
         show(preview, false);
@@ -320,8 +331,35 @@
   root.addEventListener("click", function (event) {
     var target = event.target.closest("button");
     if (!target) return;
+    if (target.hasAttribute("data-transcript-pick")) target.closest("[data-transcript]").querySelector("[data-transcript-file]").click();
+    if (target.hasAttribute("data-transcript-close")) closePreview(target.closest("[data-transcript]"));
     if (target.hasAttribute("data-transcript-preview")) transcriptRequest(target, "GET");
     if (target.hasAttribute("data-transcript-delete")) transcriptRequest(target, "DELETE");
+  });
+  function closePreview(section) {
+    show(section.querySelector("[data-transcript-text]"), false);
+    show(section.querySelector("[data-transcript-close]"), false);
+    section.querySelector("[data-transcript-preview]").focus();
+  }
+  function escapePreview(event) {
+    if (event.key !== "Escape" || !root.isConnected || document.querySelector("dialog[open]")) return;
+    root.querySelectorAll("[data-transcript]").forEach(function (section) {
+      if (!section.querySelector("[data-transcript-text]").classList.contains("hidden")) closePreview(section);
+    });
+  }
+  document.addEventListener("keydown", escapePreview);
+  document.addEventListener("jrc:panel-unload", function unloadPreview(event) {
+    if (event.detail && event.detail.panel && !event.detail.panel.contains(root)) return;
+    document.removeEventListener("keydown", escapePreview);
+    document.removeEventListener("jrc:panel-unload", unloadPreview);
+  });
+  root.addEventListener("jrc-video:srt", function (event) {
+    var target = event.detail.target;
+    if (!target) return;
+    var input = target.querySelector("[data-transcript-file]");
+    if (!input || input.disabled) return;
+    var body = new FormData(); body.append("file", event.detail.file);
+    transcriptRequest(input, "POST", body);
   });
   root.addEventListener("change", function (event) {
     var input = event.target;

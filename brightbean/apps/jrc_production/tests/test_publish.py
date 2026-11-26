@@ -840,3 +840,31 @@ def test_version_download_does_not_serve_another_post_or_an_unready_version(clie
             )
             assert response.status_code == 404
         call.assert_not_called()
+
+
+@pytest.mark.parametrize("role", ["owner", "manager", "editor", "contributor", "client", "viewer"])
+def test_publish_sections_preview_and_download_roles(client, workspace, user, post, role):
+    from apps.jrc_video.models import VideoProject
+
+    variant = approved_post(post)
+    video = VideoAsset.objects.create(platform_post=variant, ff_asset_id=uuid.uuid4())
+    version = VideoVersion.objects.create(video=video, number=3, ff_version_id=uuid.uuid4(), status="ready")
+    video.final_version = version
+    video.save()
+    VideoProject.objects.create(workspace=workspace, ff_project_id=uuid.uuid4(), synced_at=timezone.now())
+    WorkspaceMembership.objects.filter(workspace=workspace, user=user).update(workspace_role=role)
+    # The test user must exercise the workspace role, without the organization-owner bypass.
+    from apps.members.models import OrgMembership
+
+    OrgMembership.objects.filter(organization=workspace.organization, user=user).update(org_role="member")
+    client.force_login(user)
+    detail = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.pk, "post_id": post.pk})
+    response = client.get(detail, {"tab": "publish"})
+    assert response.status_code == 200
+    html = response.content.decode()
+    assert "data-publish-caption" in html and "data-publish-content" in html and "data-channel-thumbnail" in html
+    assert "data-publish-preview=" in html
+    assert f"version={version.ff_version_id}" in html
+    assert "bg-accent-600" in html.split("Copy caption")[0].rsplit("<button", 1)[1]
+    assert ("Download final video</a>" in html) is (role in {"owner", "manager", "client"})
+    assert ("Mark as published</button>" in html) is (role in {"owner", "manager", "client"})

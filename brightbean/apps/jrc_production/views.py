@@ -1134,7 +1134,10 @@ def content_detail(request, workspace_id, post_id):
     publish_channels = []
     can_publish = can_publish_directly(membership)
     if active_tab == "publish":
-        from apps.jrc_video.models import VideoAsset, VideoVersion
+        from apps.jrc_video.models import VideoAccount, VideoAsset, VideoProject, VideoVersion
+
+        video_project = VideoProject.objects.filter(workspace=workspace).first()
+        preview_ready = video_project and VideoAccount.objects.filter(user=request.user).exists()
 
         videos = {
             item.platform_post_id: item
@@ -1183,6 +1186,18 @@ def content_detail(request, workspace_id, post_id):
                         initial={"scheduled_at": scheduled_at.strftime("%Y-%m-%dT%H:%M") if scheduled_at else ""},
                         auto_id=f"date-{variant.pk}-%s",
                     ),
+                    "preview_path": (
+                        f"/projects/{video_project.ff_project_id}/assets/{video.ff_asset_id}"
+                        f"?embed=1&version={video.final_version.ff_version_id}"
+                    )
+                    if preview_ready and video_final
+                    else "",
+                    "poster_url": reverse(
+                        "jrc_video:version_poster",
+                        kwargs={"workspace_id": workspace.id, "post_id": post.id, "version_id": video.final_version_id},
+                    )
+                    if preview_ready and video_final
+                    else "",
                     "video_final": video_final,
                     "video_number": video.final_version.number if video_final else None,
                     "has_video": bool(video),

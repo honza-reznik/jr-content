@@ -230,3 +230,43 @@ def _video_download(request, asset_id, version_id):
     response["Cache-Control"] = "no-store"
     response["Referrer-Policy"] = "no-referrer"
     return response
+
+
+@_secure
+@require_GET
+def version_poster(request, workspace_id, post_id, version_id):
+    """Small still from this exact version, under the player's membership rule.
+
+    Use the person's FreeFrame client, never the service account or a caller-supplied
+    storage key. Watching a preview does not grant downloading the original video.
+    """
+    from urllib.parse import quote
+
+    from apps.jrc_storage.views import proxy_video_file
+
+    from .client import FreeFrameError, FreeFrameUserClient
+    from .models import VideoAccount, VideoVersion
+
+    _workspace, _membership, post = _context(request, workspace_id, post_id)
+    version = get_object_or_404(
+        VideoVersion.objects.select_related("video"),
+        pk=version_id,
+        video__platform_post__post=post,
+        status=VideoVersion.Status.READY,
+    )
+    if not VideoAccount.objects.filter(user=request.user).exists():
+        raise Http404
+    api = FreeFrameUserClient(request.user)
+    try:
+        versions = api.request("GET", f"/assets/{version.video.ff_asset_id}/versions")
+        selected = next((v for v in versions if v["id"] == str(version.ff_version_id)), None)
+        key = (
+            next((f["s3_key_thumbnail"] for f in selected.get("files", []) if f.get("s3_key_thumbnail")), None)
+            if selected
+            else None
+        )
+        if not key:
+            raise Http404
+        return proxy_video_file(request, api, "/files/" + quote(key, safe="/"))
+    except FreeFrameError:
+        return HttpResponse("Video preview is unavailable.", status=503, content_type="text/plain")
