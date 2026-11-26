@@ -36,12 +36,12 @@ from django.views.decorators.http import require_http_methods
 
 from apps.api_keys import services
 from apps.api_keys.models import ApiKey
+from apps.members.access import effective_workspace_membership
 from apps.members.decorators import ensure_org_write_target
 from apps.members.middleware import activate_organization
 from apps.members.models import (
     PERMISSION_KEYS,
     OrgMembership,
-    WorkspaceMembership,
     has_org_permission,
 )
 from apps.members.services import member_workspaces
@@ -303,9 +303,8 @@ def _grantable_permissions(user, workspace, *, include_hidden: bool = False) -> 
     slug ("create_posts" → "Create posts") gives a friendly-enough
     label for the modal without us having to maintain a parallel dict.
     """
-    try:
-        membership = WorkspaceMembership.objects.select_related("custom_role").get(user=user, workspace=workspace)
-    except WorkspaceMembership.DoesNotExist:
+    membership = effective_workspace_membership(user, workspace)
+    if membership is None:
         return []
     held = {k for k, v in membership.effective_permissions.items() if v}
     return [

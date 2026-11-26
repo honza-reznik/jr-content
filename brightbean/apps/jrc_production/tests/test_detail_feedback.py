@@ -11,7 +11,7 @@ from apps.composer.models import ContentCategory, PlatformPost, Post
 from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production.models import ContentCategoryChange, ContentProposalChange, ContentRename
 from apps.jrc_texts import services
-from apps.jrc_texts.models import TextVersion, TextVersionNameChange
+from apps.jrc_texts.models import TextVersion, TextVersionEvent, TextVersionNameChange
 from apps.members.models import WorkspaceMembership
 from apps.notifications.audience import content_path
 from apps.workspaces.models import Workspace
@@ -246,3 +246,25 @@ def test_proposal_affects_board_order_without_channel(data, user, client):
     cards = next(column["cards"] for column in response.context["columns"] if column["value"] == "idea")
     assert [card["post"].pk for card in cards] == [other.pk, post.pk]
     assert cards[0]["date_label"] == "Proposed"
+
+
+def test_version_history_limits_events_to_newest_hundred_in_database(data, user, client):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    post, _ = data
+    document = services.create_document(post.pk, user, kind="concept", markdown="History")
+    TextVersionEvent.objects.bulk_create(
+        TextVersionEvent(post=post, document=document, kind="concept", number=n, action="duplicate", user=user)
+        for n in range(1, 104)
+    )
+    with CaptureQueriesContext(connection) as queries:
+        response = client.get(detail(post, "history"))
+    assert response.status_code == 200
+    events = [row for row in response.context["history"] if row["kind"] == "text_version"]
+    assert len(events) == 100
+    assert events[0]["label"] == "Created new Concept V103"
+    assert events[-1]["label"] == "Created new Concept V4"
+    event_reads = [row["sql"] for row in queries if 'FROM "jrc_texts_textversionevent"' in row["sql"]]
+    assert len(event_reads) == 1
+    assert "LIMIT 100" in event_reads[0]

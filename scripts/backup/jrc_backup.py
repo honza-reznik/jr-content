@@ -315,36 +315,68 @@ def verify_references(directory, manifest):
                     raise BackupError(f"HLS odkazuje na chybějící segment: {target}")
 
 
-def cmd_references(args):
-    """Zpracuje COPY z pg_restore --data-only daného dumpu. Žádný dotaz do živé DB."""
-    directory = backup_root(args.workspace, args.project) / f"{args.stamp}.partial" / "postgres"
-    source = safe_path(directory / f"{args.database}.data.sql", directory)
-    references = set()
-    columns = None
+def dump_copy_rows(source):
+    """Čte řádky COPY postupně; neúplný výpis nikdy nesmí vytvořit seznam odkazů."""
+    names = None
     seen_copy = False
     with source.open(encoding="utf-8") as stream:
         for line in stream:
             match = re.match(r'COPY public\.([^ ]+) \((.+)\) FROM stdin;', line)
             if match:
+                if names is not None:
+                    raise BackupError("Neúplný výpis COPY; chybí konec tabulky.")
                 seen_copy = True
                 table = match[1].strip('"')
                 names = [name.strip(' "') for name in match[2].split(",")]
-                columns = [i for i, name in enumerate(names) if (
-                    (args.database == "brightbean" and name in {"file", "thumbnail", "avatar", "icon", "attachment"})
-                    or (args.database == "freeframe" and ("s3_key" in name or (table == "instance_branding" and name.endswith("_key")))))]
                 continue
             if line.rstrip("\n") == "\\.":
-                columns = None
-            elif columns is not None:
+                names = None
+            elif names is not None:
                 values = line.rstrip("\n").split("\t")
-                for i in columns:
-                    value = values[i]
-                    if value and value != r"\N":
-                        value = re.sub(r"\\([0-7]{1,3}|.)", lambda m: chr(int(m[1], 8)) if m[1].isdigit()
-                                       else {"t": "\t", "n": "\n", "r": "\r", "b": "\b", "f": "\f", "v": "\v"}.get(m[1], m[1]), value)
-                        references.add(value)
-    if not seen_copy or columns is not None:
+                if len(values) != len(names):
+                    raise BackupError("Neplatný počet hodnot v řádku COPY.")
+                yield table, dict(zip(names, values))
+    if not seen_copy or names is not None:
         raise BackupError("Neúplný nebo neznámý výpis COPY; odkazy nelze bezpečně ověřit.")
+
+
+def cmd_references(args):
+    """Zpracuje COPY z pg_restore --data-only daného dumpu. Žádný dotaz do živé DB."""
+    directory = backup_root(args.workspace, args.project) / f"{args.stamp}.partial" / "postgres"
+    source = safe_path(directory / f"{args.database}.data.sql", directory)
+    references = set()
+    versions = {}
+    if args.database == "freeframe":
+        # Pořadí COPY tabulek není podmínkou. Uchováváme jen stav verzí, nikoli celý dump.
+        for table, row in dump_copy_rows(source):
+            if table == "asset_versions":
+                if not row.get("id") or row.get("processing_status") not in {"uploading", "processing", "ready", "failed"}:
+                    raise BackupError("Neznámý stav verze FreeFrame; odkazy nelze bezpečně ověřit.")
+                versions[row["id"]] = row["processing_status"]
+    pending = set()
+    for table, row in dump_copy_rows(source):
+        for name, value in row.items():
+            if not ((args.database == "brightbean" and name in {"file", "thumbnail", "avatar", "icon", "attachment"})
+                    or (args.database == "freeframe" and ("s3_key" in name or (table == "instance_branding" and name.endswith("_key"))))):
+                continue
+            if not value or value == r"\N":
+                continue
+            if args.database == "freeframe" and table == "media_files" and name == "s3_key_raw":
+                version_id = row.get("version_id")
+                if version_id not in versions:
+                    raise BackupError("Soubor FreeFrame nemá známou verzi; odkazy nelze bezpečně ověřit.")
+                # Raw klíč se rezervuje před uploadem. Další klíče vznikají až po zápisu
+                # objektu a zůstávají povinné i u uploading. Failed není bezpečná výjimka:
+                # může znamenat chybu převodu již dokončeného originálu.
+                if versions[version_id] == "uploading":
+                    pending.add(version_id)
+                    continue
+            value = re.sub(r"\\([0-7]{1,3}|.)", lambda m: chr(int(m[1], 8)) if m[1].isdigit()
+                           else {"t": "\t", "n": "\n", "r": "\r", "b": "\b", "f": "\f", "v": "\v"}.get(m[1], m[1]), value)
+            references.add(value)
+    if pending:
+        print(f"VAROVÁNÍ: nedokončené uploady FreeFrame ({len(pending)}), raw objekt nemusí existovat. "
+              f"ID verzí: {', '.join(sorted(pending))}", file=sys.stderr)
     bucket = "jrc-app" if args.database == "brightbean" else "jrc-video"
     target = safe_path(directory / f"{args.database}.references.json", directory)
     digest, size = sha256_file(safe_path(directory / f"{args.database}.dump", directory))

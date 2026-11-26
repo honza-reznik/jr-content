@@ -75,6 +75,8 @@ class _KeyMembership:
         self.user_id = membership.user_id
         self.workspace_role = membership.workspace_role
         self.custom_role_id = membership.custom_role_id
+        # P2-B30: the access of an organization owner/admin (approving on behalf of the client) as in the UI.
+        self.is_org_access = membership.is_org_access
         self.effective_permissions = {
             key: bool(value and key_permissions.get(key, False))
             for key, value in membership.effective_permissions.items()

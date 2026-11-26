@@ -18,6 +18,7 @@ from apps.approvals.edits import return_edited_to_review, reviewed_content
 from apps.composer.models import PlatformPost, Post
 from apps.jrc_production.notifications import notify_text_version
 from apps.jrc_production.services import content_membership
+from apps.members.access import effective_workspace_membership
 from apps.members.models import WorkspaceMembership
 
 from .content import normalize_content
@@ -59,9 +60,8 @@ def can_recover_orphan(draft, user):
     """Only workspace administrators may remove a draft whose owner has left."""
     if (
         draft.draft_owner_id is not None
-        and WorkspaceMembership.objects.filter(
-            workspace_id=draft.document.post.workspace_id, user_id=draft.draft_owner_id
-        ).exists()
+        # P2-B30: an organization owner/admin keeps access without a membership row.
+        and effective_workspace_membership(draft.draft_owner, draft.document.post.workspace_id) is not None
     ):
         return False
     membership = content_membership(draft.document.post.workspace, user)
@@ -735,6 +735,11 @@ def version_action(version_id, user, action, *, device=None):
     device = clean_device(device) if device is not None else ""
     version = _action_version(version_id, user)
     document = version.document
+    if (
+        action == "latest"
+        and document.versions.filter(state=TextVersion.State.FINAL).order_by("-number").first() == version
+    ):
+        raise ValidationError("This version is already the latest.")
     if action == "trash":
         if document.versions.filter(state=TextVersion.State.FINAL).count() <= 1:
             raise ValidationError("The only saved version cannot be moved to Trash.")

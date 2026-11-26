@@ -95,22 +95,27 @@
     }
 
     // Only in-memory, per detail page. At most two background reads at once. A mutation
-    // invalidates both fragments and text snapshots, including requests already in flight.
+    // invalidates affected fragments and snapshots, including requests already in flight.
     const panels = new Map(), snapshots = new Map();
     let epoch = 0, warming = null, warmingTask = null, warmTimer = null, cacheBytes = 0;
+    const CACHE_TTL = 45000, WRITE_IDLE = 8000;
+    let writes = 0, warmAfter = 0;
+    const fresh = value => value && performance.now() - value.loadedAt < CACHE_TTL;
     const keyOf = url => { const value = new URL(url, location.href); value.hash = ""; return value.href; };
     const nativeFetch = window.fetch.bind(window);
     const entry = async (url, signal = AbortSignal.timeout(15000)) => {
+        const loadedAt = performance.now();
         const response = await nativeFetch(url, {
             credentials: "same-origin", cache: "no-store", signal, headers: {"X-JRC-Tab": "1", "X-Requested-With": "XMLHttpRequest", Accept: "text/html"},
         });
         if (!response.ok || response.redirected || !response.headers.get("X-JRC-Tab")) throw new Error("Tab unavailable");
         const html = await response.text();
         if (html.length > 1500000) throw new Error("Tab too large to preload");
-        return {html, bytes: html.length, tab: response.headers.get("X-JRC-Tab")};
+        return {html, bytes: html.length, tab: response.headers.get("X-JRC-Tab"), loadedAt};
     };
     async function warm() {
-        if (document.hidden) return;
+        if (document.hidden || writes) return;
+        if (performance.now() < warmAfter) { scheduleWarm(); return; }
         if (warming === epoch) return warmingTask;
         const generation = epoch; warming = generation;
         const current = holder.querySelector("[data-tab]")?.dataset.tab;
@@ -119,7 +124,8 @@
         async function worker() {
             while (queue.length && generation === epoch) {
                 const url = queue.shift();
-                if (panels.has(url)) continue;
+                if (fresh(panels.get(url))) continue;
+                evict(panels, url);
                 try {
                     const panel = await entry(url);
                     if (generation !== epoch) return;
@@ -129,6 +135,7 @@
                     const urls = [...parsed.querySelectorAll("#script-panel[data-url], [data-versions-url]")]
                         .map(node => keyOf(node.dataset.url || node.dataset.versionsUrl));
                     for (const target of urls) {
+                        const loadedAt = performance.now();
                         const response = await nativeFetch(target, {credentials: "same-origin", cache: "no-store", headers: {"X-Requested-With": "XMLHttpRequest"}, signal: AbortSignal.timeout(15000)});
                         if (!response.ok || response.redirected) continue;
                         const text = await response.text();
@@ -136,7 +143,7 @@
                         const data = JSON.parse(text);
                         if (generation === epoch && "can_edit" in data && cacheBytes + text.length <= 8000000) {
                             cacheBytes -= snapshots.get(target)?.bytes || 0;
-                            snapshots.set(target, {data, bytes: text.length}); cacheBytes += text.length;
+                            snapshots.set(target, {data, bytes: text.length, loadedAt, tab: panel.tab}); cacheBytes += text.length;
                         }
                     }
                 } catch { /* A failed speculative read never replaces the active panel. */ }
@@ -146,27 +153,60 @@
         await warmingTask;
         if (generation === epoch) warming = null;
     }
-    function scheduleWarm() { clearTimeout(warmTimer); warmTimer = setTimeout(warm, 600); }
-    function invalidate() {
-        epoch += 1; panels.clear(); snapshots.clear(); cacheBytes = 0; scheduleWarm();
+    function evict(cache, key) {
+        cacheBytes -= cache.get(key)?.bytes || 0;
+        cache.delete(key);
     }
-    // Covers autosave, menus, inline header edits, uploads and other fetch-based writers.
+    function scheduleWarm() {
+        clearTimeout(warmTimer);
+        warmTimer = setTimeout(warm, Math.max(600, warmAfter - performance.now()));
+    }
+    function invalidate(tabs = null, {idle = false} = {}) {
+        // DOM event listeners and callers without an explicit scope invalidate everything.
+        if (!Array.isArray(tabs)) tabs = null;
+        epoch += 1;
+        for (const [key, value] of panels) if (!tabs || tabs.includes(value.tab)) evict(panels, key);
+        for (const [key, value] of snapshots) if (!tabs || tabs.includes(value.tab)) evict(snapshots, key);
+        if (idle) warmAfter = performance.now() + WRITE_IDLE;
+        scheduleWarm();
+    }
+    function affectedTabs(input) {
+        const path = new URL(typeof input === "string" || input instanceof URL ? input : input.url, location.href).pathname;
+        if (/\/concept\/$/.test(path)) return ["concept", "history"];
+        if (/\/script\/$/.test(path)) return ["script", "shotlist", "history"];
+        if (/\/captions\/[^/]+\/autosave\/$/.test(path)) return ["caption", "approval", "publish", "history"];
+        if (/\/versions\/[^/]+\/(action|name)\/$/.test(path)) {
+            const tab = holder.querySelector("[data-tab]")?.dataset.tab;
+            if (["concept", "script", "caption"].includes(tab)) {
+                return tab === "caption" ? [tab, "approval", "publish", "history"] : [tab, "shotlist", "history"];
+            }
+        }
+        return null; // Unknown writes can change permissions, outputs or the whole detail.
+    }
+    function beginWrite(tabs) { writes += 1; invalidate(tabs, {idle: true}); }
+    function endWrite(tabs) { writes = Math.max(0, writes - 1); invalidate(tabs, {idle: true}); }
+    // Invalidate before and after a write to reject both older and concurrent reads. No
+    // speculative requests run during a write or until eight seconds after the last one.
     window.fetch = async function(input, options) {
         const method = (options?.method || input?.method || "GET").toUpperCase();
         const mutation = !["GET", "HEAD", "OPTIONS"].includes(method);
-        if (mutation) invalidate();
+        const tabs = mutation ? affectedTabs(input) : null;
+        if (mutation) beginWrite(tabs);
         try { return await nativeFetch(input, options); }
-        finally { if (mutation) invalidate(); }
+        finally { if (mutation) endWrite(tabs); }
     };
-    document.addEventListener("htmx:beforeRequest", event => {
-        if (event.detail?.requestConfig?.verb?.toUpperCase() !== "GET") invalidate();
+    // beforeRequest can be cancelled; beforeSend only fires for requests actually sent.
+    document.addEventListener("htmx:beforeSend", event => {
+        if (["POST", "PUT", "PATCH", "DELETE"].includes(event.detail?.requestConfig?.verb?.toUpperCase())) beginWrite(null);
     });
     document.addEventListener("htmx:afterRequest", event => {
-        if (event.detail?.requestConfig?.verb?.toUpperCase() !== "GET") invalidate();
+        if (["POST", "PUT", "PATCH", "DELETE"].includes(event.detail?.requestConfig?.verb?.toUpperCase())) endWrite(null);
     });
-    document.addEventListener("jrc:trash-changed", invalidate);
-    // A page returning from background must re-check permissions and current values.
+    document.addEventListener("jrc:trash-changed", event => invalidate(event.detail?.type === "version"
+        ? ["concept", "script", "caption", "shotlist", "approval", "publish", "history"] : null, {idle: true}));
+    // Returning to the page rechecks permissions/data on the next switch, keeping unsaved text.
     document.addEventListener("visibilitychange", () => { if (!document.hidden) invalidate(); });
+    window.addEventListener("focus", () => invalidate());
 
     let loading = null;
     async function show(url, {push = false, focus = false} = {}) {
@@ -176,7 +216,13 @@
         if (!(window.jrcAutosave ? await window.jrcAutosave.canLeave() : true)) { loading = null; return false; }
         if (loading !== controller) return false;
         holder.setAttribute("aria-busy", "true");
-        let panel = panels.get(keyOf(url));
+        const key = keyOf(url);
+        let panel = panels.get(key);
+        if (panel && !fresh(panel)) {
+            evict(panels, key);
+            for (const [target, value] of snapshots) if (value.tab === panel.tab) evict(snapshots, target);
+            panel = null;
+        }
         if (!panel) {
             try { panel = await entry(url, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)])); }
             catch {
@@ -203,7 +249,12 @@
         return true;
     }
     window.jrcTabs = { show, invalidate, preload: warm, reload: () => { invalidate(); return show(location.href); },
-        readJSON: url => { const cached = snapshots.get(keyOf(url)); return cached ? structuredClone(cached.data) : null; } };
+        readJSON: url => {
+            const key = keyOf(url), cached = snapshots.get(key);
+            if (fresh(cached)) return structuredClone(cached.data);
+            evict(snapshots, key);
+            return null;
+        } };
     scheduleWarm();
 
     const current = holder.querySelector("[data-tab]");

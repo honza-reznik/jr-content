@@ -57,6 +57,24 @@ def test_duplicate_and_latest_keep_content_identity_and_labels(versions, user):
             cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
 
 
+def test_make_latest_rejects_current_latest_at_service_and_http_boundary(versions, user, client):
+    post, first, second = versions
+    count = TextVersion.objects.count()
+    events = TextVersionEvent.objects.count()
+    with pytest.raises(ValidationError, match="already the latest"):
+        services.version_action(second.pk, user, "latest")
+    client.force_login(user)
+    endpoint = reverse("jrc_texts:version_action", args=[post.workspace_id, post.pk, second.pk])
+    response = client.post(endpoint, {"action": "latest"}, content_type="application/json")
+    assert response.status_code == 400
+    assert TextVersion.objects.count() == count
+    assert TextVersionEvent.objects.count() == events
+    # The latest guard considers active versions even when newer numbers are in Trash.
+    services.version_action(second.pk, user, "trash")
+    with pytest.raises(ValidationError, match="already the latest"):
+        services.version_action(first.pk, user, "latest")
+
+
 def test_trash_last_guard_restore_purge_and_numbers_never_reused(versions, user):
     _, first, second = versions
     services.version_action(second.pk, user, "trash")

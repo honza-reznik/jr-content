@@ -17,6 +17,7 @@ from django.views.decorators.http import require_POST
 
 from apps.common.validators import is_valid_hex_color
 from apps.composer.models import ContentCategory, PlatformPost, Post
+from apps.members.access import effective_workspace_membership
 from apps.members.decorators import require_permission
 from apps.members.models import WorkspaceMembership
 from apps.members.permissions import can_schedule, can_unschedule, is_planned
@@ -82,11 +83,7 @@ def _get_workspace(request, workspace_id):
     workspace = get_object_or_404(Workspace, id=workspace_id)
     if not request.user.is_authenticated:
         raise PermissionDenied("Authentication required.")
-    has_membership = WorkspaceMembership.objects.filter(
-        user=request.user,
-        workspace=workspace,
-    ).exists()
-    if not has_membership:
+    if effective_workspace_membership(request.user, workspace) is None:
         raise PermissionDenied("You are not a member of this workspace.")
     return workspace
 
@@ -303,9 +300,7 @@ def _stage_for_calendar(post):
 
 def _waiting_for_me(workspace, user):
     """Return this member's workspace-scoped approval queue without note text."""
-    membership = (
-        WorkspaceMembership.objects.filter(user=user, workspace=workspace).select_related("custom_role").first()
-    )
+    membership = effective_workspace_membership(user, workspace)
     if membership is None:
         return []
 

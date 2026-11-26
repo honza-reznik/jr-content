@@ -35,7 +35,6 @@ function mount(panel) {
       const saved = result.saved || {}
       if (saved.version) { base = saved.version.id; revision = saved.version.revision }
       state = result
-      window.jrcTabs?.invalidate()
       renderMeta()
       if (saved.concurrent) {
         notice(`${saved.concurrent.author} saved V${saved.concurrent.number} while you were editing. Your text is kept as its own version; compare the versions to combine them.`)
@@ -165,7 +164,6 @@ function mount(panel) {
       const result = await autosave.postJSON(`${prefix}versions/${version.id}/action/`, { action, device: window.jrcAutosave.deviceId(), ...extra }, panel)
       selected = null
       showText(result)
-      window.jrcTabs?.invalidate()
       if (action === 'trash') {
         window.jrcUI.toast({ title: `${versionLabel(version)} moved to Trash`, actions: [{ label: 'Undo', run: async () => {
           const restored = await autosave.postJSON(`${prefix}versions/${version.id}/action/`, { action: 'restore' }, panel)

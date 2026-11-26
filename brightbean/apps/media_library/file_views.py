@@ -10,7 +10,8 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_safe
 from django.views.static import serve
 
-from apps.members.models import OrgMembership, WorkspaceMembership
+from apps.members.access import accessible_workspaces
+from apps.members.models import OrgMembership
 
 from .models import MediaAsset
 
@@ -24,7 +25,8 @@ def private_media(request, path, document_root):
     if "\\" in path or posixpath.normpath(path) != path:
         raise Http404
 
-    workspaces = WorkspaceMembership.objects.filter(user=request.user).values("workspace_id")
+    # P2-B30: every workspace the person may open (membership or organization owner/admin).
+    workspaces = accessible_workspaces(request.user, include_archived=True).values("pk")
     organizations = OrgMembership.objects.filter(user=request.user).values("organization_id")
     access = Q(workspace_id__in=workspaces) | Q(workspace__isnull=True, organization_id__in=organizations)
     files = Q(file=path) | Q(thumbnail=path) | Q(versions__file=path) | Q(versions__thumbnail=path)

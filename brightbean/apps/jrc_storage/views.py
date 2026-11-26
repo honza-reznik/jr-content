@@ -20,7 +20,8 @@ from apps.approvals.models import PostComment
 from apps.jrc_video.client import FreeFrameError, FreeFrameUserClient
 from apps.jrc_video.models import VideoAccount
 from apps.media_library.models import MediaAsset
-from apps.members.models import OrgMembership, WorkspaceMembership
+from apps.members.access import accessible_workspaces
+from apps.members.models import OrgMembership
 from apps.workspaces.models import Workspace
 
 from .limits import TransferUnavailableError, acquire
@@ -35,11 +36,10 @@ MIN_BYTES_PER_SECOND = 64 * 1024
 
 
 def _authorized(user, key, workspace=None):
-    workspaces = WorkspaceMembership.objects.filter(
-        user=user, workspace__organization__deleted_at__isnull=True, workspace__is_archived=False
-    )
+    # P2-B30: every active workspace the person may open (membership or organization owner/admin).
+    workspace_ids = accessible_workspaces(user).values("pk")
     organizations = OrgMembership.objects.filter(user=user, organization__deleted_at__isnull=True)
-    if workspace is not None and not workspaces.filter(workspace=workspace).exists():
+    if workspace is not None and not workspace_ids.filter(pk=getattr(workspace, "pk", workspace)).exists():
         raise Http404
     if key.startswith("comment_attachments/"):
         comment = PostComment.objects.select_related("post").filter(attachment=key, deleted_at__isnull=True).first()
@@ -50,7 +50,7 @@ def _authorized(user, key, workspace=None):
         from apps.jrc_channels.models import ChannelProfile
 
         if ChannelProfile.objects.filter(
-            Q(icon=key) | Q(favicon=key), social_account__workspace_id__in=workspaces.values("workspace_id")
+            Q(icon=key) | Q(favicon=key), social_account__workspace_id__in=workspace_ids
         ).exists():
             return
         raise Http404
@@ -59,23 +59,20 @@ def _authorized(user, key, workspace=None):
         from apps.jrc_thumbnails.models import ChannelThumbnail
 
         if ChannelThumbnail.objects.filter(
-            Q(image=key) | Q(small_image=key), post__workspace_id__in=workspaces.values("workspace_id")
+            Q(image=key) | Q(small_image=key), post__workspace_id__in=workspace_ids
         ).exists():
             return
         raise Http404
-    access = Q(workspace_id__in=workspaces.values("workspace_id")) | Q(
+    access = Q(workspace_id__in=workspace_ids) | Q(
         workspace__isnull=True, organization_id__in=organizations.values("organization_id")
     )
     files = Q(file=key) | Q(thumbnail=key) | Q(versions__file=key) | Q(versions__thumbnail=key)
     if MediaAsset.objects.filter(access).filter(files).exists():
         return
-    if Workspace.objects.filter(pk__in=workspaces.values("workspace_id"), icon=key).exists():
+    if Workspace.objects.filter(pk__in=workspace_ids, icon=key).exists():
         return
     owner = get_user_model().objects.filter(avatar=key, is_active=True).first()
-    if owner and (
-        owner.pk == user.pk
-        or WorkspaceMembership.objects.filter(user=owner, workspace_id__in=workspaces.values("workspace_id")).exists()
-    ):
+    if owner and (owner.pk == user.pk or accessible_workspaces(owner).filter(pk__in=workspace_ids).exists()):
         return
     raise Http404
 

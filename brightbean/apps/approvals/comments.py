@@ -10,6 +10,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
+from apps.members.access import effective_workspace_membership
 from apps.members.models import WorkspaceMembership
 from apps.members.permissions import can_comment, can_moderate_comments
 from apps.notifications.audience import content_path
@@ -28,7 +29,7 @@ def can_view_comment(comment, user):
     if comment.post.trashed_at is not None:
         return False
     workspace = comment.post.workspace
-    membership = WorkspaceMembership.objects.filter(user=user, workspace=workspace).first()
+    membership = effective_workspace_membership(user, workspace)
     if membership is None or not user.is_active or workspace.is_archived:
         return False
     external_only = membership.workspace_role in ("client", "viewer")
@@ -93,7 +94,7 @@ def create_comment(
     if attachment and attachment.size > MAX_ATTACHMENT_SIZE:
         raise ValueError("Attachment exceeds 5MB limit.")
 
-    membership = WorkspaceMembership.objects.filter(user=author, workspace=post.workspace).first()
+    membership = effective_workspace_membership(author, post.workspace)
     if not can_comment(membership):
         raise PermissionError("You cannot comment in this workspace.")
     is_client = membership.workspace_role in (
@@ -198,11 +199,7 @@ def update_comment(comment_id, user, body, *, workspace=None):
 
     if not comment:
         raise ValueError("Comment not found.")
-    membership = (
-        WorkspaceMembership.objects.select_related("user", "workspace", "custom_role")
-        .filter(user=user, workspace=comment.post.workspace)
-        .first()
-    )
+    membership = effective_workspace_membership(user, comment.post.workspace)
     if not can_comment(membership) or comment.author_id != user.id:
         raise PermissionError("Only an active comment author can edit.")
     if not can_view_comment(comment, user):
@@ -228,14 +225,7 @@ def delete_comment(comment_id, user, workspace, *, post):
         raise PermissionError("You don't have permission to delete this comment.")
 
     # Check permission: author or user with approve_posts (manager+)
-    membership = (
-        WorkspaceMembership.objects.filter(
-            user=user,
-            workspace=workspace,
-        )
-        .select_related("custom_role")
-        .first()
-    )
+    membership = effective_workspace_membership(user, workspace)
 
     is_author = comment.author_id == user.id
     can_moderate = can_moderate_comments(membership)
@@ -256,10 +246,7 @@ def get_visible_comments(posts, user, workspace):
     cycles cannot be reached from a root. Never traverse the unfiltered manager
     in a display template.
     """
-    membership = WorkspaceMembership.objects.filter(
-        user=user,
-        workspace=workspace,
-    ).first()
+    membership = effective_workspace_membership(user, workspace)
     if membership is None or not user.is_active or workspace.is_archived:
         return []
 
@@ -320,9 +307,7 @@ def resolve_comment(comment_id, user, workspace, *, resolved=True):
     if comment is None:
         raise ValueError("Comment thread not found.")
 
-    membership = (
-        WorkspaceMembership.objects.filter(user=user, workspace=workspace).select_related("custom_role").first()
-    )
+    membership = effective_workspace_membership(user, workspace)
     if not can_moderate_comments(membership) or not can_view_comment(comment, user):
         raise PermissionError("You do not have permission to resolve comments.")
 
