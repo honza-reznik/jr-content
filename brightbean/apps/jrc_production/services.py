@@ -550,7 +550,6 @@ def set_publication_date(post, platform_post_id, user, scheduled_at):
 @transaction.atomic
 def mark_published_manually(post, platform_post_id, user, *, post_url=""):
     """Record a team's manual publication for one approved channel copy."""
-    from apps.jrc_video.models import VideoAsset, VideoVersion
 
     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
     membership = content_membership(post.workspace, user)
@@ -569,8 +568,9 @@ def mark_published_manually(post, platform_post_id, user, *, post_url=""):
         raise ValidationError(f"This channel cannot be marked as published yet. {reason}")
     if not (child.platform_specific_caption or child.post.caption or "").strip():
         raise ValidationError("Add a caption before marking this content as published.")
-    video = VideoAsset.objects.filter(platform_post=child).select_related("final_version").first()
-    if video and (not video.final_version_id or video.final_version.status != VideoVersion.Status.READY):
+    from apps.jrc_video.carousel import items, ready
+
+    if any(not ready(item) for item in items(child)):
         raise ValidationError("Mark a converted video as final before publishing this channel.")
     post_url = (post_url or "").strip()
     if post_url:

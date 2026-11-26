@@ -191,6 +191,8 @@ def version_download(request, workspace_id, post_id, version_id):
         VideoVersion.objects.select_related("video__platform_post__post__workspace"),
         pk=version_id,
         video__platform_post__post=post,
+        video__content_item__trashed_at__isnull=True,
+        video__platform_post__trashed_at__isnull=True,
         status=VideoVersion.Status.READY,
     )
     # FreeFrame lets every project member (client and viewer included) download, so the rule is
@@ -252,6 +254,8 @@ def version_poster(request, workspace_id, post_id, version_id):
         VideoVersion.objects.select_related("video"),
         pk=version_id,
         video__platform_post__post=post,
+        video__content_item__trashed_at__isnull=True,
+        video__platform_post__trashed_at__isnull=True,
         status=VideoVersion.Status.READY,
     )
     if not VideoAccount.objects.filter(user=request.user).exists():

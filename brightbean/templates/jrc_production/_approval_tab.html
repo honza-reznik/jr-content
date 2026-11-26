@@ -22,7 +22,7 @@
     </article>
 
     <article class="rounded-xl border border-stone-200 p-4 sm:p-5">
-        <h3 class="font-semibold text-stone-900">Video</h3>
+        <h3 class="font-semibold text-stone-900">Content</h3>
         <ul class="mt-3 space-y-3">
             {% for item in approval_videos %}
             <li class="rounded-lg bg-stone-50 p-3" data-approval-video>
@@ -32,14 +32,14 @@
                 {% elif item.kind == "latest" %}
                 <p class="mt-1 text-sm text-stone-700">Latest version {{ item.number }}{% if item.duration %} · {{ item.duration }}{% endif %} <span class="text-stone-500">(not marked as final yet)</span></p>
                 {% else %}
-                <p class="mt-1 text-sm text-stone-500">No video yet.</p>
+                <p class="mt-1 text-sm text-stone-500">No content item yet.</p>
                 {% endif %}
             </li>
             {% empty %}
             <li class="text-sm text-stone-500">No channels yet.</li>
             {% endfor %}
         </ul>
-        <a href="?tab=video" class="mt-3 inline-block text-sm font-medium text-accent-700 hover:text-accent-800">Watch the video</a>
+        <a href="?tab=content" class="mt-3 inline-block text-sm font-medium text-accent-700 hover:text-accent-800">View all content items</a>
     </article>
 </section>
 

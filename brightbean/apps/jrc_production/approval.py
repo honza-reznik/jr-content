@@ -94,40 +94,35 @@ def _caption_summaries(post, outputs):
 
 
 def _video_summaries(post, outputs):
-    from apps.jrc_video.models import VideoAsset, VideoVersion
 
-    videos = {
-        video.platform_post_id: video
-        for video in VideoAsset.objects.filter(platform_post__post=post)
-        .select_related("final_version", "final_by")
-        .prefetch_related("versions")
-    }
+    from apps.jrc_video.carousel import items
+
     rows = []
-    for variant in outputs:
-        video = videos.get(variant.pk)
-        label = variant.output_title
-        if video is None:
-            rows.append({"label": label, "kind": "none"})
-            continue
-        if video.final_version_id:
-            version = video.final_version
+    for output in outputs:
+        content = list(items(output))
+        if not content:
+            rows.append({"label": output.output_title, "kind": "none"})
+        for position, item in enumerate(content, 1):
+            label = f"{output.output_title} · {position} · {item.get_kind_display()}"
+            if item.kind == "image":
+                final = item.final_image
+                rows.append(
+                    {"label": label, "kind": "final" if final else "none", "number": final.number if final else None}
+                )
+                continue
+            video = item.video
+            final = video.final_version
+            latest = final or video.versions.filter(status="ready").first()
             rows.append(
                 {
                     "label": label,
-                    "kind": "final",
-                    "number": version.number,
+                    "kind": "final" if final else ("latest" if latest else "none"),
+                    "number": latest.number if latest else None,
+                    "duration": _duration(latest) if latest else "",
                     "by": (video.final_by.display_name or video.final_by.email) if video.final_by else "",
                     "at": video.final_at,
-                    "duration": _duration(version),
                 }
             )
-            continue
-        ready = [v for v in video.versions.all() if v.status == VideoVersion.Status.READY]
-        latest = max(ready, key=lambda v: v.number, default=None)
-        if latest is None:
-            rows.append({"label": label, "kind": "none"})
-        else:
-            rows.append({"label": label, "kind": "latest", "number": latest.number, "duration": _duration(latest)})
     return rows
 
 

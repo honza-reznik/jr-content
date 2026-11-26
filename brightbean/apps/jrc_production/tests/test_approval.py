@@ -219,7 +219,7 @@ def test_card_without_video_or_script_says_so(workspace, team, ella):
     to_review(post, team)
     body = login(ella).get(detail_url(post)).content.decode()
     assert "data-approval-script" not in body
-    assert "No video yet." in body
+    assert "No content item yet." in body
 
 
 # ---- AK1/AK2: single stage ---------------------------------------------------------------------

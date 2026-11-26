@@ -108,6 +108,9 @@ class PostComment(models.Model):
     shotlist_version = models.ForeignKey(
         "jrc_production.ShotlistVersion", on_delete=models.RESTRICT, null=True, blank=True, related_name="comments"
     )
+    image_version = models.ForeignKey(
+        "jrc_video.ImageVersion", on_delete=models.CASCADE, null=True, blank=True, related_name="comments"
+    )
     body = models.TextField()
     visibility = models.CharField(
         max_length=10,
@@ -128,7 +131,11 @@ class PostComment(models.Model):
         db_table = "approvals_post_comment"
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(text_version__isnull=True) | models.Q(shotlist_version__isnull=True),
+                condition=(
+                    models.Q(text_version__isnull=True, shotlist_version__isnull=True)
+                    | models.Q(text_version__isnull=True, image_version__isnull=True)
+                    | models.Q(shotlist_version__isnull=True, image_version__isnull=True)
+                ),
                 name="comment_one_version_type",
             ),
         ]
@@ -144,6 +151,8 @@ class PostComment(models.Model):
 
     @property
     def version_label(self):
+        if self.image_version_id:
+            return f"Image · V{self.image_version.number}"
         if self.text_version_id:
             return f"{self.text_version.document.kind.title()} · V{self.text_version.number}"
         if self.shotlist_version_id:

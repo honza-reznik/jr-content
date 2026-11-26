@@ -49,10 +49,15 @@ def _final_videos(post):
     """``{copy id: final version id}`` of the channel videos (one video per copy, ADR-002)."""
     if not django_apps.is_installed("apps.jrc_video"):
         return {}
-    from apps.jrc_video.models import VideoAsset
+    from apps.jrc_video.models import ContentItem
 
-    rows = VideoAsset.objects.filter(platform_post__post_id=post.pk).values_list("platform_post_id", "final_version_id")
-    return dict(rows)
+    rows = ContentItem.objects.filter(platform_post__post_id=post.pk, trashed_at__isnull=True).values_list(
+        "platform_post_id", "pk", "video__final_version_id", "final_image_id"
+    )
+    result = {}
+    for output_id, item_id, video_final, image_final in rows:
+        result.setdefault(output_id, []).append((item_id, video_final, image_final))
+    return {key: tuple(value) for key, value in result.items()}
 
 
 def reviewed_content(post):

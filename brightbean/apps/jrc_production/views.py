@@ -214,6 +214,7 @@ def _board_card(post, membership, comment_count=0):
         "date": planned or post.proposed_publish_at,
         "date_label": "Planned" if planned else "Proposed",
         "comment_count": comment_count,
+        "content_item_count": sum(v.content_item_count for v in variants),
         "channels": _card_channels(variants),
     }
 
@@ -674,7 +675,7 @@ def proposed_date(request, workspace_id, post_id):
 
 
 # P1-B08: Concept (the idea worked out in versions) comes before the Script.
-TABS = ("concept", "script", "shotlist", "video", "caption", "approval", "discussion", "publish", "history")
+TABS = ("concept", "script", "shotlist", "content", "caption", "approval", "discussion", "publish", "history")
 
 
 def _default_tab(post):
@@ -826,10 +827,15 @@ def content_detail(request, workspace_id, post_id):
         pk=post_id,
     )
     active_tab = request.GET.get("tab", "")
+    if active_tab == "video":
+        active_tab = "content"
     if active_tab == "comments":  # Existing links and notifications remain valid.
         active_tab = "discussion"
     if active_tab not in TABS:
         active_tab = _default_tab(post)
+    # The phase selector may still supply the old name during the B25 integration.
+    if active_tab == "video":
+        active_tab = "content"
 
     is_client = membership.workspace_role in (
         WorkspaceMembership.WorkspaceRole.CLIENT,
@@ -1094,13 +1100,16 @@ def content_detail(request, workspace_id, post_id):
     history.sort(key=lambda item: item["created_at"], reverse=True)
 
     video_context = {}
-    if active_tab == "video" and post.platform_posts.exists():
+    if active_tab == "content" and post.platform_posts.exists():
         # F5-B05 / F5-B08: video versions and the embedded player per channel.
         from apps.jrc_video import uploads as video_uploads
         from apps.jrc_video.models import VideoAccount, VideoProject
 
         video_uploads.refresh_on_open(request.user, post)
+        from apps.jrc_video.presentation import content_outputs
+
         video_context = {
+            "carousel_groups": content_outputs(post, request.user, membership),
             "video_cards": video_uploads.channel_cards(request.user, post, membership),
             "video_accept": video_uploads.allowed_extensions_attr(),
             "video_max_bytes": video_uploads.max_upload_bytes(),
@@ -1134,6 +1143,9 @@ def content_detail(request, workspace_id, post_id):
     publish_channels = []
     can_publish = can_publish_directly(membership)
     if active_tab == "publish":
+        from apps.jrc_video.presentation import content_outputs
+
+        carousel_outputs = {row["output"].pk: row for row in content_outputs(post, request.user, membership)}
         from apps.jrc_video.models import VideoAccount, VideoAsset, VideoProject, VideoVersion
 
         video_project = VideoProject.objects.filter(workspace=workspace).first()
@@ -1172,6 +1184,7 @@ def content_detail(request, workspace_id, post_id):
             publish_channels.append(
                 {
                     "variant": variant,
+                    "content": carousel_outputs.get(variant.pk),
                     "label": variant.output_title,
                     "caption": caption,
                     "scheduled_at": scheduled_at,
@@ -1251,7 +1264,7 @@ def content_detail(request, workspace_id, post_id):
             "content_categories": workspace.content_categories.all(),
             "can_rename": can_rename_content(post, membership),
             "channel_error": channel_error,
-            "needs_channel": not post.platform_posts.exists() and active_tab in {"video", "caption", "publish"},
+            "needs_channel": not post.platform_posts.exists() and active_tab in {"content", "caption", "publish"},
             "caption_channels": caption_channels,
             "caption_error": caption_error,
             "publish_channels": publish_channels,

@@ -111,9 +111,10 @@ _rules(
 _rules("jrc_texts", "script concept concept_to_script version_name", domain="service")
 _rules(
     "jrc_video",
-    "upload_start upload_part upload_complete upload_abort video_final transcript version_duplicate",
+    "upload_start upload_part upload_complete upload_abort video_final transcript version_duplicate items_action",
     domain="service",
 )
+_rules("jrc_video", "image_comment", domain="service", comment=True)
 _rules("jrc_thumbnails", "upload", domain="service")
 
 # Organization-scoped writes on global URLs (no workspace in the path). The target
@@ -244,6 +245,8 @@ READ_VIEWS = {
     "jrc_video:final_download",
     "jrc_video:version_download",
     "jrc_video:version_poster",
+    "jrc_video:image_file",
+    "jrc_video:items_zip",
     "jrc_thumbnails:download",
     "apps.media_library.file_views.private_media",
     "jrc_private_file",

@@ -14,6 +14,32 @@ from .models import VideoAccount, VideoAccountRevocation, VideoProject, VideoVer
 from .services import queue_account, queue_workspace, try_revoke_account
 
 
+@receiver(post_save, sender="jrc_video.VideoAsset")
+def create_content_item(sender, instance, created, using, raw=False, **kwargs):
+    if created and not raw:
+        from django.db.models import Max
+
+        from .models import ContentItem
+
+        last = (
+            ContentItem.objects.using(using)
+            .filter(platform_post_id=instance.platform_post_id)
+            .aggregate(n=Max("position"))["n"]
+        )
+        ContentItem.objects.using(using).create(
+            platform_post_id=instance.platform_post_id, video=instance, kind="video", position=(last or 0) + 1
+        )
+
+
+@receiver(post_delete, sender="jrc_video.ImageVersion")
+def image_deleted(sender, instance, using, **kwargs):
+    from .transcripts import delete_file
+
+    for field in (instance.image, instance.small_image):
+        if field:
+            transaction.on_commit(lambda field=field: delete_file(field.storage, field.name), using=using)
+
+
 @receiver(post_delete, sender=VideoVersion)
 def transcript_deleted(sender, instance, using, **kwargs):
     if instance.transcript:

@@ -40,7 +40,14 @@ def set_final(user, post, membership, version_id, *, final=True):
         post = Post.objects.select_for_update().select_related("workspace").get(pk=post.pk)
         before = reviewed_content(post)
         version = (
-            VideoVersion.objects.filter(pk=version_id, video__platform_post__post=post).select_related("video").first()
+            VideoVersion.objects.filter(
+                pk=version_id,
+                video__platform_post__post=post,
+                video__content_item__trashed_at__isnull=True,
+                video__platform_post__trashed_at__isnull=True,
+            )
+            .select_related("video")
+            .first()
         )
         if version is None:
             raise UploadError("Version not found.", 404)
