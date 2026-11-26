@@ -94,6 +94,78 @@ class IntegrityRegressions(Base):
             with self.assertRaises(jb.BackupError):
                 jb.cmd_references(args)
 
+    def freeframe_references(self, partial, sql):
+        (partial / 'postgres/freeframe.data.sql').write_text(sql)
+        jb.cmd_references(SimpleNamespace(workspace=str(self.work), project=self.root.name,
+                                         stamp='20261024-100001', database='freeframe'))
+
+    @staticmethod
+    def video_copy(status, *, version_id='v1', raw='not-uploaded.mp4', extra=r'\N', reverse=False):
+        versions = ('COPY public.asset_versions (processing_status, id) FROM stdin;\n'
+                    f'{status}\t{version_id}\n\\.\n')
+        files = ('COPY public.media_files (s3_key_raw, version_id, s3_key_thumbnail) FROM stdin;\n'
+                 f'{raw}\t{version_id}\t{extra}\n\\.\n')
+        return files + versions if reverse else versions + files
+
+    def test_pending_upload_finishes_and_validates_for_restore_in_either_copy_order(self):
+        partial = self.partial()
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse), mock.patch('sys.stderr', new_callable=io.StringIO) as warning:
+                self.freeframe_references(partial, self.video_copy('uploading', reverse=reverse))
+                self.assertIn('VAROVÁNÍ', warning.getvalue())
+                self.assertIn('(1)', warning.getvalue())
+                self.assertIn('v1', warning.getvalue())
+                checkpoint = json.loads((partial / 'postgres/freeframe.references.json').read_text())
+                self.assertEqual(checkpoint['buckets'], {'jrc-video': []})
+        self.finish()
+        backup = self.root / '20261024-100001'
+        jb.validate_backup(backup)
+        # Stejnou kontrolou prochází příkaz precheck před obnovou.
+        (self.work / '.env').write_text('PGPASSWORD=test-only\n')
+        jb.cmd_precheck(SimpleNamespace(project='jrc-restore', backup=str(backup), allow_main=False,
+                                       workspace=str(self.work)))
+
+    def test_completed_or_failed_upload_with_missing_raw_still_blocks_backup(self):
+        partial = self.partial()
+        for status in ('processing', 'ready', 'failed'):
+            with self.subTest(status=status):
+                self.freeframe_references(partial, self.video_copy(status))
+                with self.assertRaisesRegex(jb.BackupError, 'chybějící objekt.*not-uploaded.mp4'):
+                    self.finish()
+
+    def test_uploading_does_not_exempt_generated_files_or_shared_completed_raw(self):
+        partial = self.partial()
+        for sql in (
+            self.video_copy('uploading', extra='missing-thumbnail.jpg'),
+            self.video_copy('uploading') + self.video_copy('ready', version_id='v2'),
+        ):
+            with self.subTest(sql=sql):
+                self.freeframe_references(partial, sql)
+                with self.assertRaisesRegex(jb.BackupError, 'chybějící objekt'):
+                    self.finish()
+
+    def test_pending_warning_counts_unique_versions_and_identifies_all_of_them(self):
+        partial = self.partial()
+        sql = self.video_copy('uploading', version_id='v1') + self.video_copy('uploading', version_id='v2')
+        sql += ('COPY public.media_files (version_id, s3_key_raw) FROM stdin;\n'
+                'v1\tanother-pending-file.mp4\n\\.\n')
+        with mock.patch('sys.stderr', new_callable=io.StringIO) as warning:
+            self.freeframe_references(partial, sql)
+        self.assertIn('(2)', warning.getvalue())
+        self.assertIn('v1, v2', warning.getvalue())
+
+    def test_unknown_missing_status_or_missing_version_fails_closed(self):
+        partial = self.partial()
+        for sql in (
+            self.video_copy('new-state'),
+            self.video_copy(r'\N'),
+            'COPY public.media_files (version_id, s3_key_raw) FROM stdin;\nv1\tmissing\n\\.\n',
+            'COPY public.asset_versions (id) FROM stdin;\nv1\n\\.\n',
+            'COPY public.asset_versions (id, processing_status) FROM stdin;\nv1\n\\.\n',
+        ):
+            with self.subTest(sql=sql), self.assertRaises(jb.BackupError):
+                self.freeframe_references(partial, sql)
+
     def test_5_pre_copy_retains_object_deleted_during_dump(self):
         partial = self.partial()
         env = RestoreEmptinessGuards.ENV
