@@ -294,17 +294,41 @@ def add_content_channel(post, account_id, user, output_format=""):
     return variant
 
 
+def _channel_labels(channels):
+    """One unmistakable name per channel for the output field (P2-B25): platform and channel name
+    ("Instagram · Ella", a custom channel by its own name), with the handle or a short ID where two
+    channels would otherwise read the same."""
+    from collections import Counter
+
+    accounts = {channel.social_account_id: channel.social_account for channel in channels}
+    base = {}
+    for channel in channels:
+        account = channel.social_account
+        name = channel.display_name or account.account_name
+        platform = account.get_platform_display()
+        base[account.pk] = name if account.platform == "custom" or name == platform else f"{platform} · {name}"
+    repeated = Counter(base.values())
+    labels = {
+        pk: f"{label} · {accounts[pk].account_handle}" if repeated[label] > 1 and accounts[pk].account_handle else label
+        for pk, label in base.items()
+    }
+    # Still the same (no handle, or the same handle): the start of the channel's ID tells them apart.
+    repeated = Counter(labels.values())
+    return {pk: f"{label} · {str(pk)[:8]}" if repeated[label] > 1 else label for pk, label in labels.items()}
+
+
 def addable_outputs(post):
-    """Enabled channel + format pairs the content does not have yet, for the "+" of the output tags."""
+    """Enabled channel + format pairs the content does not have yet, for the output field of the detail."""
     from apps.composer import output_formats
 
     taken = set(post.platform_posts.values_list("social_account_id", "output_format"))
     options = []
-    channels = (
+    channels = list(
         ChannelProfile.objects.filter(social_account__workspace=post.workspace, is_enabled=True)
         .select_related("social_account")
         .order_by("social_account__account_name", "social_account_id")
     )
+    group_labels = _channel_labels(channels)
     for channel in channels:
         account = channel.social_account
         for output_format, name in output_formats.formats_for(account.platform).items():
@@ -321,6 +345,8 @@ def addable_outputs(post):
                     "account": account,
                     "output_format": output_format,
                     "channel_name": channel.display_name or account.account_name,
+                    # P2-B25: the channel's group in the field is named by platform and name, unmistakably.
+                    "group_label": group_labels[account.pk],
                     "format_name": name,
                     "label": f"{platform_name} · {name}",
                 }

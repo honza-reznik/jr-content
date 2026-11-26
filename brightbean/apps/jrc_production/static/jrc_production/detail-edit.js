@@ -88,6 +88,9 @@ if (stageSelect && window.jrcStageMove) {
         url: stageField.dataset.url,
         onBusy: on => { stageSelect.disabled = on; },
         onCancel: revert,
+        // A move shows the page again: first the same check as a tab switch (save open edits, ask before
+        // losing unsaved text or stopping a running upload). Declined = the Stage stays as it was.
+        beforeSend: async () => (window.jrcAutosave ? window.jrcAutosave.canLeave() : true),
         onResult: (rows, failed) => {
             const row = rows[0] || { ok: false, message: "The stage did not change. Reload the page and try again." };
             if (!failed && row.ok) {

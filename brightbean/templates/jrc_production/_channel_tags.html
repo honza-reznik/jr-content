@@ -20,7 +20,7 @@ Without JavaScript the same forms post to the detail page (action add_channel / 
         <input type="text" class="channel-field-input" data-channel-input role="combobox" aria-expanded="false" aria-controls="channel-options" aria-autocomplete="list" aria-haspopup="listbox" aria-labelledby="content-channels-label" autocomplete="off" enterkeyhint="done" placeholder="{% if content_outputs %}Add…{% else %}No channels · add one…{% endif %}">
         <noscript><form method="post" action="?tab={{ active_tab }}" class="channel-add-form">{% csrf_token %}<input type="hidden" name="action" value="add_channel">
             <label for="add-channel" class="sr-only">Output to add (channel and format)</label>
-            <select id="add-channel" name="channel">{% regroup addable_outputs by channel_name as groups %}{% for group in groups %}<optgroup label="{{ group.grouper }}">{% for option in group.list %}<option value="{{ option.value }}">{{ option.label }}</option>{% endfor %}</optgroup>{% endfor %}</select>
+            <select id="add-channel" name="channel">{% regroup addable_outputs by account.pk as groups %}{% for group in groups %}<optgroup label="{{ group.list.0.group_label }}">{% for option in group.list %}<option value="{{ option.value }}">{{ option.format_name }}</option>{% endfor %}</optgroup>{% endfor %}</select>
             <button type="submit">Add</button>
         </form></noscript>
     </li>
@@ -28,11 +28,12 @@ Without JavaScript the same forms post to the detail page (action add_channel / 
 </ul>
 {% if can_manage_channels and not channels_locked and addable_outputs %}
 <div id="channel-options" class="jrc-select-list channel-options" role="listbox" aria-label="Outputs to add (channel and format)" popover="manual" hidden>
-    {% regroup addable_outputs by channel_name as groups %}{% for group in groups %}
-    <div role="group" aria-label="{{ group.grouper }}" data-channel-group>
-        <div class="jrc-select-group channel-option-group" aria-hidden="true">{% include "jrc_channels/icon.html" with account=group.list.0.account %} {{ group.grouper }}</div>
-        {% for option in group.list %}<div role="option" id="channel-option-{{ forloop.parentloop.counter }}-{{ forloop.counter }}" class="jrc-select-option" aria-selected="false" data-value="{{ option.value }}" data-search="{{ group.grouper }} {{ option.label }}"><span>{{ option.format_name }}</span></div>{% endfor %}
-    </div>
+    {% comment %}Grouped by channel (account), never by name: two channels may share a name (Instagram and Facebook "Ella").{% endcomment %}
+    {% regroup addable_outputs by account.pk as groups %}{% for group in groups %}{% with first=group.list.0 %}
+    <div role="group" aria-label="{{ first.group_label }}" data-channel-group>
+        <div class="jrc-select-group channel-option-group" aria-hidden="true">{% include "jrc_channels/icon.html" with account=first.account %} {{ first.group_label }}</div>
+        {% for option in group.list %}<div role="option" id="channel-option-{{ forloop.parentloop.counter }}-{{ forloop.counter }}" class="jrc-select-option" aria-selected="false" aria-label="{{ option.format_name }} · {{ option.group_label }}" data-value="{{ option.value }}" data-search="{{ option.group_label }} {{ option.label }}"><span>{{ option.format_name }}</span></div>{% endfor %}
+    </div>{% endwith %}
     {% endfor %}
     <p class="channel-options-empty" data-channel-none hidden>No output matches “<span data-channel-query></span>”.</p>
 </div>

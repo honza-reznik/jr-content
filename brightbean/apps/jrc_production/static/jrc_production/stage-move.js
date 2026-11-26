@@ -12,7 +12,9 @@
   // The stages whose move needs the window: an approval comment or a publication date.
   const NEEDS_WINDOW = new Set(["approved", "ready"]);
 
-  function create({ url, onResult, onBusy = () => {}, onCancel = () => {} }) {
+  // ``beforeSend`` may stop a move before anything is sent (the detail first saves open edits and asks
+  // before stopping an upload, as a tab switch does); a stopped move counts as cancelled.
+  function create({ url, onResult, onBusy = () => {}, onCancel = () => {}, beforeSend = null }) {
     let busy = false;
     const csrf = () => document.querySelector("[name=csrfmiddlewaretoken]")?.value || "";
 
@@ -22,6 +24,11 @@
       onBusy(true);
       const rows = [];
       try {
+        if (beforeSend && !(await beforeSend(items, action))) {
+          busy = false;
+          onCancel(items);
+          return;
+        }
         for (let offset = 0; offset < items.length; offset += 100) {
           const chunk = items.slice(offset, offset + 100);
           const response = await fetch(url, {

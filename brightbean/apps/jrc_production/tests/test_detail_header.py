@@ -364,9 +364,7 @@ def channels_url(post):
 
 
 def offered(html):
-    return re.findall(
-        r'role="option" id="[^"]+" class="jrc-select-option" aria-selected="false" data-value="([^"]+)"', html
-    )
+    return re.findall(r'role="option" id="[^"]+" class="jrc-select-option"[^>]*? data-value="([^"]+)"', html)
 
 
 def test_the_field_offers_every_format_the_channel_offers_that_the_content_lacks(
@@ -383,7 +381,7 @@ def test_the_field_offers_every_format_the_channel_offers_that_the_content_lacks
     tag = re.search(r'<li class="channel-tag".*?</li>', page, re.S).group(0)
     assert "Ella Instagram" in tag and "Reel" in tag and "Draft" not in tag
     # Grouped by channel, each group with its logo.
-    assert re.search(r'role="group" aria-label="Ella YouTube"', page)
+    assert re.search(r'role="group" aria-label="YouTube · Ella YouTube"', page)
     added = client.post(channels_url(post), {"action": "add_channel", "channel": f"{youtube.pk}:short_form"})
     assert added.status_code == 200 and added.json()["message"] == "Output added."
     html = added.json()["html"]
@@ -427,3 +425,68 @@ def test_without_javascript_the_field_still_adds_and_removes(client, user, works
     response = client.post(detail(post), {"action": "add_channel", "channel": f"{channel.pk}:story"})
     assert response.status_code == 302
     assert post.platform_posts.filter(output_format="story").exists()
+
+
+def test_channels_with_the_same_name_stay_apart_in_the_field(client, user, workspace):
+    """Review P2-B25: groups are channels (accounts), named by platform and name; never merged by name."""
+    instagram = create_manual_channel(workspace, "instagram", "Ella")
+    facebook = create_manual_channel(workspace, "facebook", "Ella")
+    first = create_manual_channel(workspace, "custom", "Ella")
+    second = create_manual_channel(workspace, "custom", "Ella")
+    post = create_content(workspace, "Same names", user)
+    client.force_login(user)
+    page = client.get(detail(post)).content.decode()
+    groups = re.findall(r'<div role="group" aria-label="([^"]+)" data-channel-group>(.*?)</div>\s*</div>', page, re.S)
+    labels = [label for label, _body in groups]
+    assert len(labels) == 4 and len(set(labels)) == 4, labels
+    assert "Instagram · Ella" in labels and "Facebook · Ella" in labels
+    customs = [label for label in labels if label.startswith("Ella · ")]
+    assert sorted(customs) == sorted([f"Ella · {str(first.pk)[:8]}", f"Ella · {str(second.pk)[:8]}"])
+    # Every group holds only its own channel's outputs, each once, with a name the screen reader can tell apart.
+    for account in (instagram, facebook, first, second):
+        body = next(body for label, body in groups if f'data-value="{account.pk}:' in body)
+        values = re.findall(r'data-value="([^"]+)"', body)
+        assert values and all(value.startswith(f"{account.pk}:") for value in values)
+        assert len(values) == len(set(values))
+    names = re.findall(
+        r'role="option" id="[^"]+" class="jrc-select-option" aria-selected="false" aria-label="([^"]+)"', page
+    )
+    assert len(names) == len(set(names)), names
+    assert "Reel · Instagram · Ella" in names and "Reel · Facebook · Ella" in names
+
+
+def test_same_handles_fall_back_to_the_channel_id():
+    from types import SimpleNamespace
+
+    from apps.jrc_production.services import _channel_labels
+
+    def channel(pk, platform, name, handle=""):
+        account = SimpleNamespace(
+            pk=pk, platform=platform, account_name=name, account_handle=handle, get_platform_display=lambda: "Instagram"
+        )
+        return SimpleNamespace(social_account=account, social_account_id=pk, display_name=name)
+
+    one, two, three = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    labels = _channel_labels(
+        [
+            channel(one, "instagram", "Ella", "@ella"),
+            channel(two, "instagram", "Ella", "@ella"),
+            channel(three, "instagram", "Bo"),
+        ]
+    )
+    assert labels[three] == "Instagram · Bo"
+    assert labels[one] == f"Instagram · Ella · @ella · {str(one)[:8]}" and labels[one] != labels[two]
+
+
+def test_a_stage_move_first_runs_the_tab_switch_check():
+    """Review P2-B25: the move reloads the page, so it first saves open edits and asks before stopping an
+    upload (``jrcAutosave.canLeave``, the check of a tab switch). Behaviour in Chromium: see P2-B25.md, sekce 3."""
+    from pathlib import Path
+
+    static = Path(__file__).resolve().parents[1] / "static/jrc_production"
+    detail_js = (static / "detail-edit.js").read_text()
+    assert "beforeSend: async () => (window.jrcAutosave ? window.jrcAutosave.canLeave() : true)" in detail_js
+    mover = (static / "stage-move.js").read_text()
+    # The check runs before the request, and a declined check counts as cancelled (the Stage reverts).
+    assert mover.index("await beforeSend(items, action)") < mover.index("await fetch(url")
+    assert "onCancel(items);" in mover
