@@ -1,4 +1,5 @@
-// P2-B23: trvalý test nástěnky ve skutečném Chromiu (výběr Shift/Cmd/Ctrl, přetažení myší i prstem, podržení,
+// P2-B23: trvalý test nástěnky ve skutečném Chromiu (výběr klávesnicí a Shift/Cmd/Ctrl, stav pro čtečku,
+// přetažení smíšeného výběru, myší i prstem, podržení,
 // důvod zamítnutí, koš s Undo, hledání, okno New content, rozvržení). Jen v Dockeru přes scripts/board/run-browser.sh.
 // Vymyšlená data ze scripts/board/seed.py (BOARD_FIXTURE v souboru $BOARD_FIXTURE). BOARD_MODE=before jen změří a vyfotí.
 const { chromium } = require('/opt/jrc-tools/node_modules/playwright');
@@ -49,12 +50,29 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     return box.height > 0 && box.top >= Math.max(0, area.top) && box.bottom <= Math.min(innerHeight, area.bottom)
       && box.left >= Math.max(0, area.left) && box.right <= Math.min(innerWidth, area.right);
   }).length);
-  async function mouseDrag(page, from, to, steps = 12) {
+  async function mouseDrag(page, from, to, steps = 12, beforeDrop = async () => {}) {
     const a = await from.boundingBox(); const b = await to.boundingBox();
     await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
     await page.mouse.down();
     for (let i = 1; i <= steps; i++) await page.mouse.move(a.x + a.width / 2 + (b.x + b.width / 2 - a.x - a.width / 2) * i / steps, a.y + a.height / 2 + (b.y + Math.min(b.height / 2, 60) - a.y - a.height / 2) * i / steps);
+    await beforeDrop();
     await page.mouse.up();
+  }
+  // Check Chromium's accessibility tree, including the focused title link's description.
+  async function selectionState(page, title, on) {
+    const link = card(page, title).locator('.board-card-link');
+    const state = on ? 'board-card-selected' : 'board-card-unselected';
+    assert.equal(await link.getAttribute('aria-describedby'), state, `${title}: selection description`);
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      // The creation toast links to the same title; inspect this card's DOM node specifically.
+      const { root } = await cdp.send('DOM.getDocument');
+      const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: `.board-card[data-post="${await card(page, title).getAttribute('data-post')}"] .board-card-link` });
+      const { nodes } = await cdp.send('Accessibility.getPartialAXTree', { nodeId });
+      const node = nodes.find(node => !node.ignored && node.role?.value === 'link' && node.name?.value === title);
+      assert(node, `${title}: title link is accessible`);
+      assert.equal(node.description?.value, on ? 'Selected' : 'Not selected', `${title}: state exposed to assistive technology`);
+    } finally { await cdp.detach(); }
   }
   // Real touch input through the DevTools protocol: press, hold, move and lift like a finger.
   async function touch(page, cdp, points, { hold = 0, stepMs = 16 } = {}) {
@@ -82,6 +100,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     await dialog.getByLabel('Title').fill(title);
     await dialog.getByRole('button', { name: 'Create content' }).click();
     await card(page, title).waitFor();
+    await selectionState(page, title, false);
     assert.equal(page.url(), emptyUrl, 'no reload');
     return card(page, title);
   }
@@ -121,16 +140,43 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     await page.waitForURL(/\/content\//);
     await page.goBack({ waitUntil: 'networkidle' });
 
+    // Keyboard only: context-menu selection, Shift+Enter range, Deselect and Escape.
+    await selectionState(page, 'Morning routine', false);
+    await card(page, 'Morning routine').locator('.board-card-link').focus();
+    await page.keyboard.press('Shift+F10');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('.board-card.is-selected').count(), 1);
+    await selectionState(page, 'Morning routine', true);
+    await card(page, 'Thank-you post').locator('.board-card-link').focus();
+    await page.keyboard.press('Shift+Enter');
+    assert.equal(await page.locator('.board-card.is-selected').count(), 4, 'keyboard Shift selects the same range');
+    for (const title of ['Morning routine', 'Autumn colours', 'Desk tour', 'Thank-you post']) await selectionState(page, title, true);
+    await card(page, 'Desk tour').locator('.board-card-link').focus();
+    await page.keyboard.press('Shift+F10');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('.board-card.is-selected').count(), 3, 'keyboard Deselect removes one');
+    await selectionState(page, 'Desk tour', false);
+    await page.screenshot({ path: `${out}/desktop-keyboard-selection.png` });
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('.board-card.is-selected').count(), 0);
+    for (const title of ['Morning routine', 'Autumn colours', 'Desk tour', 'Thank-you post']) await selectionState(page, title, false);
+    assert.equal(page.url(), boardUrl, 'keyboard selection does not navigate');
+    log('OK: keyboard selection, range, Deselect and Escape expose each card’s state');
+
     // Ctrl / Cmd toggle, Shift range, Esc clears; the bar shows only with a selection.
     assert(await page.locator('.board-bulk').isHidden());
     await card(page, 'Morning routine').click({ modifiers: ['Control'] });
     assert.equal(await page.locator('.board-card.is-selected').count(), 1);
+    await selectionState(page, 'Morning routine', true);
     assert.equal((await page.locator('#selection-count').innerText()).trim(), '1 selected');
     await card(page, 'Thank-you post').click({ modifiers: ['Shift'] });
     // Board order: dated cards first, so Morning routine … Thank-you post are four cards in a row.
     assert.equal(await page.locator('.board-card.is-selected').count(), 4, 'Shift selects Morning routine … Thank-you post');
     await card(page, 'Desk tour').click({ modifiers: ['Meta'] });
     assert.equal(await page.locator('.board-card.is-selected').count(), 3, 'Cmd removes one');
+    await selectionState(page, 'Desk tour', false);
     assert.equal(page.url(), boardUrl, 'selection does not navigate');
     const barText = (await page.locator('.board-bulk').innerText()).replace(/\s+/g, ' ');
     assert.match(barText, /3 selected\s*Move\s*Approve\s*Trash\s*Cancel/);
@@ -146,6 +192,43 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     await page.screenshot({ path: `${out}/desktop-context-menu.png` });
     await page.keyboard.press('Escape');
     assert(await page.locator('#card-action-menu').isHidden());
+
+    // Mixed stages: dropping on the grabbed card's own stage still moves the other selected card.
+    const requests = [];
+    const recordAction = request => { if (request.method() === 'POST' && request.url().endsWith('/board/actions/')) requests.push(request.postDataJSON()); };
+    page.on('request', recordAction);
+    const mixedMove = async (movingTitle, grabbedTitle, target) => {
+      requests.length = 0;
+      await card(page, movingTitle).click({ modifiers: ['Control'] });
+      await card(page, grabbedTitle).click({ modifiers: ['Control'] });
+      assert.equal(await page.locator('.board-card.is-selected').count(), 2);
+      const movingId = await card(page, movingTitle).getAttribute('data-post');
+      await mouseDrag(page, card(page, grabbedTitle), column(page, target).locator('h2'), 12, async () => {
+        assert.match(await column(page, target).getAttribute('class'), /is-drop-target/);
+        assert.doesNotMatch(await column(page, target).getAttribute('class'), /is-drop-refused/);
+        await page.screenshot({ path: `${out}/desktop-mixed-drag-${target}.png` });
+      });
+      await page.locator('#jrc-notices .jrc-toast').first().waitFor();
+      assert.equal(await card(page, movingTitle).getAttribute('data-stage'), target);
+      assert.equal(await card(page, grabbedTitle).getAttribute('data-stage'), target);
+      assert.equal(requests.length, 1, 'one batch request');
+      assert.deepEqual(requests[0].items.map(item => item.id), [movingId], 'only the card from a different stage is submitted');
+      assert.equal(requests[0].stage, target);
+      await page.locator('#jrc-notices .jrc-notice-close').last().click();
+    };
+    await mixedMove('Behind the lens', 'Old vs new logo', 'script');
+    // All selected cards already in Script: no drop target and no request.
+    requests.length = 0;
+    await card(page, 'Behind the lens').click({ modifiers: ['Control'] });
+    await card(page, 'Old vs new logo').click({ modifiers: ['Control'] });
+    await mouseDrag(page, card(page, 'Old vs new logo'), column(page, 'script').locator('h2'), 12, async () => {
+      assert.doesNotMatch(await column(page, 'script').getAttribute('class'), /is-drop-target/);
+    });
+    assert.equal(requests.length, 0, 'a group already in the target stage is unchanged');
+    await page.keyboard.press('Escape');
+    await mixedMove('Behind the lens', 'Plant care tips', 'idea');
+    page.off('request', recordAction);
+    log('OK: mixed-stage drag to Script and Idea; same-stage group sends no request');
 
     // Drag the whole card with the mouse: Idea → Script.
     await mouseDrag(page, card(page, 'Five studio rituals'), column(page, 'script').locator('h2'));
@@ -230,6 +313,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     // Empty board: the first card from the window can be selected and acted on at once.
     const first = await firstCardOnEmptyBoard(page, 'First on an empty board', false);
     await first.click({ modifiers: ['Control'] });
+    await selectionState(page, 'First on an empty board', true);
     assert(await page.locator('.board-bulk').isVisible(), 'the action bar appears for a card added in place');
     assert.equal((await page.locator('#selection-count').innerText()).trim(), '1 selected');
     assert(await page.locator('.board-bulk [data-bulk-move]').isVisible() && await page.locator('.board-bulk [data-bulk-trash]').isVisible());
@@ -240,6 +324,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     await page.locator('#cancel-board-action').click();
     await page.locator('.board-bulk').getByRole('button', { name: 'Cancel' }).click();
     assert.equal(await page.locator('.board-card.is-selected').count(), 0);
+    await selectionState(page, 'First on an empty board', false);
     assert(await page.locator('.board-bulk').isHidden());
     await first.click({ modifiers: ['Control'] });
     await page.locator('.board-bulk [data-bulk-trash]').click();
@@ -279,16 +364,20 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     await pause(150);
     assert.equal(await mobile.locator('.board-card.is-selected').count(), 1);
     assert.equal(mobile.url(), boardUrl, 'holding does not open the card');
+    await selectionState(mobile, 'Packing orders', true);
     const barBox = await mobile.locator('.board-bulk').boundingBox();
     assert(barBox.y + barBox.height <= 844 && barBox.y > 844 - 160, 'action bar at the bottom');
     await card(mobile, 'Studio playlist').tap();
     assert.equal(await mobile.locator('.board-card.is-selected').count(), 2);
+    await selectionState(mobile, 'Studio playlist', true);
     await card(mobile, 'Studio playlist').tap();
     assert.equal(await mobile.locator('.board-card.is-selected').count(), 1);
+    await selectionState(mobile, 'Studio playlist', false);
     assert.equal(mobile.url(), boardUrl, 'taps in selection mode do not open cards');
     await mobile.screenshot({ path: `${out}/mobile-selection.png` });
     await mobile.locator('.board-bulk').getByRole('button', { name: 'Cancel' }).click();
     assert.equal(await mobile.locator('.board-card.is-selected').count(), 0);
+    await selectionState(mobile, 'Packing orders', false);
     // Held finger drags: Script → Idea (the Idea column end is just above Script on a phone).
     const dragged = card(mobile, 'Studio playlist');
     await column(mobile, 'script').locator('h2').scrollIntoViewIfNeeded();
@@ -308,10 +397,12 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     await pause(150);
     assert.equal(await mobile.locator('.board-card.is-selected').count(), 1);
     assert(await mobile.locator('.board-bulk').isVisible());
+    await selectionState(mobile, 'First on a phone', true);
     assert(await mobile.locator('.board-bulk [data-bulk-move]').isVisible() && await mobile.locator('.board-bulk [data-bulk-trash]').isVisible());
     await mobile.screenshot({ path: `${out}/mobile-empty-board-first-card.png` });
     await mobile.locator('.board-bulk').getByRole('button', { name: 'Cancel' }).tap();
     assert.equal(await mobile.locator('.board-card.is-selected').count(), 0);
+    await selectionState(mobile, 'First on a phone', false);
     assert(await mobile.locator('.board-bulk').isHidden());
     await mobile.goto(boardUrl, { waitUntil: 'networkidle' });
     // The New window on a phone.

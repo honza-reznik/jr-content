@@ -99,7 +99,11 @@
   const selectable = card => card.dataset.selectable === '1';
   const selected = () => cards().filter(card => card.classList.contains('is-selected'));
   let anchor = null, touchSelecting = false;
-  function mark(card, on) { card.classList.toggle('is-selected', on); }
+  function mark(card, on) {
+    card.classList.toggle('is-selected', on);
+    // Keep the state on the focusable link, so navigating cards announces their selection too.
+    if (selectable(card)) card.querySelector('.board-card-link').setAttribute('aria-describedby', on ? 'board-card-selected' : 'board-card-unselected');
+  }
   function updateSelection() {
     const chosen = selected();
     if (bar) {
@@ -336,7 +340,7 @@
   function highlight(column) {
     if (drag.column === column) return;
     drag.column?.classList.remove('is-drop-target', 'is-drop-refused');
-    drag.column = column && column.dataset.stage !== drag.card.dataset.stage ? column : null;
+    drag.column = column && drag.cards.some(card => card.dataset.stage !== column.dataset.stage) ? column : null;
     if (!drag.column) return;
     drag.column.classList.add('is-drop-target');
     // Allowed for none of the dragged cards: still droppable, the server then says why.

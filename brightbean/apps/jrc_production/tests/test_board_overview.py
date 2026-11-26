@@ -53,7 +53,11 @@ def test_whole_card_links_to_detail_without_tools(http, workspace, user):
     post = create_content(workspace, "Studio tour", user)
     html = http.get(reverse(BOARD)).content.decode()
     card = card_html(html, post)
-    assert f'<a class="board-card-link" href="{detail_url(post)}" title="Studio tour" draggable="false">' in card
+    assert (
+        f'<a class="board-card-link" href="{detail_url(post)}" title="Studio tour" '
+        'draggable="false" aria-describedby="board-card-unselected">' in card
+    )
+    assert '<span id="board-card-unselected" hidden>Not selected</span>' in html
     assert ".board-card-link::after" in html
     for gone in (
         "board-select",

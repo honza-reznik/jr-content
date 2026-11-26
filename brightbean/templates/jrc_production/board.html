@@ -103,6 +103,8 @@
 {% block content %}
 <div class="content-board-page" data-board-actions="{% url 'jrc_production:board_actions' %}" data-board-channel="{{ selected_channel }}" data-board-query="{{ search_query }}">
   {% csrf_token %}
+  <span id="board-card-selected" hidden>Selected</span>
+  <span id="board-card-unselected" hidden>Not selected</span>
   <header class="board-bar">
     <h1>Content board</h1>{% if workspace %}<span class="board-workspace" title="{{ workspace.name }} — switch the client in the menu"><i aria-hidden="true" style="background:{{ workspace.accent_color }}"></i><span>{{ workspace.name }}</span></span>{% endif %}<span class="board-count" data-board-total="{{ total }}">{{ total }} item{{ total|pluralize }}</span>
     <form method="get" class="board-controls" role="search" aria-label="Filter and find content" data-board-controls>
