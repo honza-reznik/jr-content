@@ -26,3 +26,14 @@ JRC_FF_SYNC_EMAIL = "jrc-sync@example.com"
 JRC_FF_SYNC_PASSWORD = "unit-test-only"
 JRC_FF_SSO_SECRET = "unit-test-only-sso-secret-0123456789abcdef"
 JRC_S3_PUBLIC_URL = os.environ["JRC_S3_PUBLIC_URL"].rstrip("/")
+
+# P2-B32: testy nesmějí sahat na sdílenou Redis cache běžícího prostředí (v dlouhém běhu otevírala nové spojení,
+# které přísná fixtura _no_network správně zablokovala). Izolovaná cache v paměti procesu; filmstrip jako v upstreamu.
+CACHES = {
+    "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
+    "filmstrip": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "filmstrip",
+        "OPTIONS": {"MAX_ENTRIES": 32, "CULL_FREQUENCY": 2},
+    },
+}
