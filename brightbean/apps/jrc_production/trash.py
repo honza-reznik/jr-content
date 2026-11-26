@@ -64,14 +64,15 @@ def trash_output(output, user):
     blocker = content_delete_blocker(membership, post, [output])
     if blocker:
         raise PermissionDenied(blocker)
-    if output.status == "publishing":
-        raise ValidationError("This output is publishing. Wait until publishing finishes before moving it to Trash.")
+    if output.status in PlatformPost.PROTECTED_STATUSES:
+        raise ValidationError("A published or publishing output cannot be moved to Trash.")
     if output.status in {"scheduled", "failed"}:
         output.transition_to("draft")
     output.next_retry_at = None
     output.trashed_at = timezone.now()
     output.save(update_fields=[*PlatformPost.TRANSITION_FIELDS, "trashed_at", "updated_at"])
-    QueueEntry.objects.filter(post=post, queue__social_account_id=output.social_account_id).delete()
+    if not PlatformPost.objects.filter(post=post, social_account_id=output.social_account_id).exists():
+        QueueEntry.objects.filter(post=post, queue__social_account_id=output.social_account_id).delete()
     sync_post_scheduled_at(post)
     post.save(update_fields=["updated_at"])
     return output
@@ -99,7 +100,7 @@ def manage_output_trash(output_id, user, *, permanently=False):
         # restricting relations are read from the model, so a later kind (B28/B29) needs no change here.
         for relation in PlatformPost._meta.related_objects:
             if relation.on_delete is models.RESTRICT:
-                relation.related_model._default_manager.filter(**{relation.field.name: output}).delete()
+                relation.related_model._base_manager.filter(**{relation.field.name: output}).delete()
         output.delete()
     else:
         # Content without active outputs wrote its list unformatted; the restored first output adopts it.

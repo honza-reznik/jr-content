@@ -61,10 +61,10 @@ def _profile(
         from django.db.models import Count
 
         from apps.composer.models import PlatformPost
-        from apps.composer.output_formats import formats_for
+        from apps.composer.output_formats import channel_settings, default_allows_images, formats_for
 
         names = formats_for(account.platform)
-        settings = account.jrc_channel.output_formats
+        settings = channel_settings(account)
         enabled = {row["format"] for row in settings}
         used = dict(
             PlatformPost.all_objects.filter(social_account=account)
@@ -82,7 +82,7 @@ def _profile(
                         "format": value,
                         "name": name,
                         "used": used.get(value, 0),
-                        "allows_images": value in {"post", "story"},
+                        "allows_images": default_allows_images(value),
                     }
                     for value, name in names.items()
                     if value not in enabled

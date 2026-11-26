@@ -81,11 +81,12 @@ def formats_for(platform):
     return dict(PLATFORM_FORMATS.get(platform, _GENERIC))
 
 
+def default_allows_images(output_format):
+    return output_format in {OutputFormat.POST, OutputFormat.STORY}
+
+
 def initial_channel_formats(platform):
-    return [
-        {"format": value, "allows_images": value in {OutputFormat.POST, OutputFormat.STORY}}
-        for value in formats_for(platform)
-    ]
+    return [{"format": value, "allows_images": default_allows_images(value)} for value in formats_for(platform)]
 
 
 def channel_settings(account):
@@ -93,9 +94,18 @@ def channel_settings(account):
     from django.core.exceptions import ObjectDoesNotExist
 
     try:
-        return account.jrc_channel.output_formats
+        rows = account.jrc_channel.output_formats
     except ObjectDoesNotExist:
-        return initial_channel_formats(account.platform)
+        rows = []
+    names = formats_for(account.platform)
+    # Bulk writes and old data may bypass profile validation. Offer supported formats only,
+    # falling back to the platform defaults if none of the saved settings are usable.
+    enabled = [
+        {**row, "allows_images": row.get("allows_images", default_allows_images(row["format"]))}
+        for row in rows
+        if row["format"] in names
+    ]
+    return enabled or initial_channel_formats(account.platform)
 
 
 def channel_formats(account):

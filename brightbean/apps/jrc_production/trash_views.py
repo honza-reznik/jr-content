@@ -64,9 +64,11 @@ def content_trash_count(post, membership):
 
 
 def context(request):
-    from .views import current_membership
+    from .views import current_membership, open_workspace
 
-    membership = current_membership(request)
+    membership = (
+        open_workspace(request, request.GET["client"]) if request.GET.get("client") else current_membership(request)
+    )
     post_id = request.GET.get("post", "")
     if post_id:
         try:

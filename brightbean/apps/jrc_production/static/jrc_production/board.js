@@ -57,17 +57,6 @@
       root.removeAttribute('aria-busy');
     }
   }
-  if (root.hasAttribute('data-trash-page')) {
-    root.addEventListener('click', event => {
-      const item = event.target.closest('[data-post]');
-      if (event.target.closest('[data-restore]')) send([item], 'restore');
-      if (event.target.closest('[data-purge]') && confirm('Permanently delete this content and its saved work? This cannot be undone.')) send([item], 'purge');
-      if (event.target.closest('#empty-trash') && confirm('Permanently delete all content you may delete in Trash? This cannot be undone.')) {
-        send([...root.querySelectorAll('[data-post]:has([data-purge])')], 'purge');
-      }
-    });
-    return;
-  }
   const grid = root.querySelector('.board-grid');
   const cards = () => [...grid.querySelectorAll('.board-card')];
   const visible = () => cards().filter(card => card.querySelector('.board-select') && !card.hidden && card.getClientRects().length);

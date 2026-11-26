@@ -15,16 +15,16 @@ MANUAL_PLATFORMS = frozenset(
 @transaction.atomic
 def change_channel_format(account, action, value, *, allows_images=None):
     """Serialize changes on the profile also locked by output creation; never leave it empty."""
-    from apps.composer.output_formats import formats_for
+    from apps.composer.output_formats import channel_settings, default_allows_images, formats_for
 
     profile = ChannelProfile.objects.select_for_update().get(social_account=account)
-    rows = list(profile.output_formats)
+    rows = list(channel_settings(profile.social_account))
     if value not in formats_for(account.platform):
         raise ValidationError("Choose a format supported by this platform.")
     index = next((i for i, row in enumerate(rows) if row["format"] == value), None)
     if action == "add" and index is None:
         rows.append(
-            {"format": value, "allows_images": value in {"post", "story"} if allows_images is None else allows_images}
+            {"format": value, "allows_images": default_allows_images(value) if allows_images is None else allows_images}
         )
     elif index is None:
         raise ValidationError("This format is no longer enabled.")

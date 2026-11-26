@@ -300,26 +300,43 @@ def test_formats_endpoint_permissions(client, workspace, channel, user, django_u
     assert client.post(url, {"action": "remove", "format": "post"}).status_code == 404
 
 
-def test_publisher_retry_snapshot_cannot_publish_trashed_output(content, user, channel):
+@pytest.mark.parametrize("retry", [False, True])
+def test_publisher_snapshot_cannot_publish_output_trashed_before_lock(content, user, channel, retry):
     from apps.jrc_channels.models import ChannelProfile
 
-    # Use the same account without its manual-channel marker to exercise the publisher's retry path.
     ChannelProfile.objects.filter(social_account=channel).delete()
     output = content.platform_posts.get()
     output.status = "scheduled"
-    output.retry_count = 1
-    output.next_retry_at = timezone.now() - timedelta(minutes=1)
-    output.scheduled_at = output.next_retry_at
+    output.retry_count = 1 if retry else 0
+    output.next_retry_at = timezone.now() - timedelta(minutes=1) if retry else None
+    output.scheduled_at = timezone.now() - timedelta(minutes=1)
     output.save()
-    trash_output(output, user)
-    # Simulate the retry iterator already having materialized this object before Trash.
+    engine = PublishEngine()
+    due = list(engine._get_due_platform_posts())
+    assert [row.pk for row in due] == [output.pk]
+    original_lock = Post.objects.select_for_update
+    trashed = False
+
+    def trash_before_claim(*args, **kwargs):
+        nonlocal trashed
+        # Run the real Trash mutation just as the publisher is about to lock the parent,
+        # after it has read the due/retry snapshot. All querysets stay real.
+        if not trashed:
+            trashed = True
+            trash_output(output, user)
+        return original_lock(*args, **kwargs)
+
     with (
-        patch.object(PlatformPost.objects, "filter") as query,
-        patch.object(PublishEngine, "_publish_platform_post") as publish,
+        patch.object(Post.objects, "select_for_update", side_effect=trash_before_claim),
+        patch.object(engine, "_publish_platform_post") as publish,
     ):
-        query.return_value.exclude.return_value.exclude.return_value.select_related.return_value = [output]
-        PublishEngine()._process_retries()
+        if retry:
+            engine._process_retries()
+        else:
+            assert engine._publish_post_group(content, due) is False
+    assert trashed
     publish.assert_not_called()
+    assert PlatformPost.all_objects.get(pk=output.pk).trashed_at is not None
 
 
 def test_no_channel_filters_include_content_whose_last_output_is_in_trash(client, content, user, workspace):
@@ -359,3 +376,185 @@ def test_migrations_backward_forward_preserve_existing_content(workspace, user):
         assert Post.all_objects.get(pk=post.pk).title == "Keep migration data"
     finally:
         MigrationExecutor(connection).migrate(latest)
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        [],
+        [{"format": "removed_format", "allows_images": False}],
+        [{"format": "removed_format", "allows_images": False}, {"format": "post", "allows_images": True}],
+    ],
+)
+def test_invalid_stored_formats_fall_back_and_skip_unknown(channel, workspace, user, client, saved):
+    from apps.api.schemas import AccountSummary
+    from apps.jrc_channels.models import ChannelProfile
+
+    ChannelProfile.objects.filter(social_account=channel).update(output_formats=saved)
+    channel.refresh_from_db()
+    expected = ["post"] if len(saved) == 2 else ["short_form", "story", "post"]
+    assert list(channel_formats(channel)) == expected
+    assert channel_default(channel) == expected[0]
+    assert [row["format"] for row in AccountSummary.from_social_account(channel).output_formats] == expected
+    post = create_content(workspace, "Recovered defaults", user, social_account_ids=[channel.pk])
+    assert post.platform_posts.get().output_format == expected[0]
+    client.force_login(user)
+    assert client.get(reverse("jrc_channels:profile", args=[workspace.pk])).status_code == 200
+    # Saving a setting repairs data bypassing normal profile validation.
+    change_channel_format(channel, "default", "post")
+    assert channel_default(channel) == "post"
+
+
+@pytest.mark.parametrize("status", ["published", "publishing"])
+def test_protected_output_rejected_by_service_detail_api_and_calendar(
+    content, channel, user, workspace, client, org_owner, status
+):
+    from apps.api.tests.test_content_api import api, make_key
+
+    output = content.platform_posts.get()
+    output.status = status
+    output.save()
+    with pytest.raises(ValidationError, match="published or publishing"):
+        remove_content_channel(content, output.pk, user)
+    key = make_key(workspace, user, accounts=[channel])
+    assert api(key, "delete", f"{content.pk}/channels/{output.pk}").status_code == 422
+    client.force_login(user)
+    url = reverse("jrc_production:content_detail", args=[workspace.pk, content.pk])
+    response = client.post(url, {"action": "remove_channel", "platform_post": output.pk})
+    assert response.status_code == 200
+    assert b"published or publishing" in response.content
+    response = client.post(
+        reverse("calendar:bulk_platform_action", args=[workspace.pk]),
+        {"action": "delete", "platform_post_ids": [output.pk]},
+    )
+    assert response.status_code == 200 and response.json()["count"] == 0
+    output.refresh_from_db()
+    assert output.status == status and output.trashed_at is None
+
+
+def test_queue_survives_until_last_active_output_on_account_is_trashed(content, user, channel, workspace):
+    from apps.calendar.models import Queue, QueueEntry
+
+    sibling = add_content_channel(content, channel.pk, user, "story")
+    output = content.platform_posts.get(output_format="short_form")
+    queue = Queue.objects.create(workspace=workspace, social_account=channel, name="Shared account queue")
+    date = timezone.now() + timedelta(days=1)
+    entry = QueueEntry.objects.create(queue=queue, post=content, assigned_slot_datetime=date)
+    sibling.status, sibling.scheduled_at = "scheduled", date
+    sibling.save()
+    trash_output(output, user)
+    assert QueueEntry.objects.get(pk=entry.pk).assigned_slot_datetime == date
+    sibling.refresh_from_db()
+    assert sibling.status == "scheduled" and sibling.scheduled_at == date
+    trash_output(sibling, user)
+    assert not QueueEntry.objects.filter(pk=entry.pk).exists()
+
+
+@pytest.mark.parametrize("status", ["pending_review", "pending_client"])
+def test_trashed_output_does_not_send_reminders_or_enter_bulk_decisions(content, user, channel, status):
+    from apps.approvals.models import ApprovalReminder
+    from apps.approvals.services import bulk_approve, bulk_reject
+    from apps.approvals.tasks import check_approval_reminders
+
+    output = content.platform_posts.get()
+    # A draft sibling must not satisfy the active-output predicate on behalf of the trashed row.
+    add_content_channel(content, channel.pk, user, "story")
+    output.status = status
+    output.save()
+    trash_output(output, user)
+    Post.objects.filter(pk=content.pk).update(updated_at=timezone.now() - timedelta(days=5))
+    with patch("apps.approvals.tasks.notify") as notify:
+        check_approval_reminders()
+    notify.assert_not_called()
+    assert not ApprovalReminder.objects.filter(post=content).exists()
+    assert bulk_approve([content.pk], user, content.workspace) == []
+    assert bulk_reject([content.pk], user, content.workspace, "Rejected") == []
+    output.refresh_from_db()
+    assert output.status == status and output.trashed_at is not None
+
+
+@pytest.mark.parametrize("status", ["pending_client", "approved", "on_hold", "published"])
+def test_portal_lists_and_counts_exclude_trashed_outputs(
+    content, user, channel, workspace, client, django_user_model, status
+):
+    from apps.client_portal.models import MagicLinkToken
+
+    output = content.platform_posts.get()
+    add_content_channel(content, channel.pk, user, "story")
+    output.status = status
+    output.save()
+    # Published historical data can already be in Trash from before the guard was introduced.
+    PlatformPost.objects.filter(pk=output.pk).update(trashed_at=timezone.now())
+    portal_user = django_user_model.objects.create_user(email="portal@example.invalid", tos_accepted_at=timezone.now())
+    WorkspaceMembership.objects.create(user=portal_user, workspace=workspace, workspace_role="client")
+    token = MagicLinkToken.objects.create(user=portal_user, workspace=workspace)
+    client.post(reverse("client_portal:magic_link_entry", args=[token.token]))
+    dashboard = client.get(reverse("client_portal:dashboard"))
+    assert dashboard.status_code == 200
+    assert dashboard.context["pending_count"] == 0
+    assert list(dashboard.context["recent_published"]) == []
+    queue = client.get(reverse("client_portal:approval_queue"))
+    assert queue.status_code == 200
+    assert content.title.encode() not in queue.content
+    published = client.get(reverse("client_portal:published"))
+    assert published.status_code == 200
+    assert content.title.encode() not in published.content
+
+
+def test_trash_dialog_keeps_address_client_across_other_tab_and_filter(content, user, workspace, organization, client):
+    from apps.workspaces.models import Workspace
+
+    other = Workspace.objects.create(organization=organization, name="Other tab")
+    WorkspaceMembership.objects.create(user=user, workspace=other, workspace_role="owner")
+    output = content.platform_posts.get()
+    trash_output(output, user)
+    client.force_login(user)
+    detail = client.get(reverse("jrc_production:content_detail", args=[workspace.pk, content.pk]))
+    assert f"?client={workspace.pk}&amp;post={content.pk}".encode() in detail.content
+    client.get(reverse("jrc_production:board"), {"client": other.pk})
+    query = f"?client={workspace.pk}&post={content.pk}&dialog=1&type=output"
+    response = client.get(reverse("jrc_production:trash") + query, HTTP_HX_REQUEST="true")
+    assert response.status_code == 200 and content.title.encode() in response.content
+    assert f'name="client" value="{workspace.pk}"'.encode() in response.content
+    assert f"?client={workspace.pk}&amp;post={content.pk}".encode() in response.content
+    client.get(reverse("jrc_production:board"), {"client": other.pk})
+    response = client.post(
+        reverse("jrc_production:trash_action") + query,
+        {"type": "output", "id": output.pk, "action": "restore"},
+        HTTP_HX_REQUEST="true",
+    )
+    assert response.status_code == 200 and content.platform_posts.exists()
+    client.get(reverse("jrc_production:board"), {"client": other.pk})
+    assert client.get(reverse("jrc_production:trash"), {"client": uuid.uuid4()}).status_code == 404
+
+
+@pytest.mark.parametrize("view", ["month", "week"])
+def test_calendar_views_hide_trashed_outputs_but_keep_active_sibling(content, user, channel, workspace, client, view):
+    sibling = add_content_channel(content, channel.pk, user, "story")
+    output = content.platform_posts.get(output_format="short_form")
+    date = timezone.now() + timedelta(days=1)
+    for row in [output, sibling]:
+        row.status, row.scheduled_at = "scheduled", date
+        row.save()
+    trash_output(output, user)
+    client.force_login(user)
+    response = client.get(
+        reverse("calendar:calendar", args=[workspace.pk]),
+        {"mode": "calendar", "view": view, "date": date.date().isoformat()},
+    )
+    assert response.status_code == 200
+    assert str(output.pk).encode() not in response.content
+    assert str(sibling.pk).encode() in response.content
+
+
+def test_organization_overview_hides_video_versions_of_trashed_output(content, user, client, org_owner):
+    output = content.platform_posts.get()
+    asset = VideoAsset.objects.create(platform_post=output, ff_asset_id=uuid.uuid4())
+    VideoVersion.objects.create(video=asset, number=1, ff_version_id=uuid.uuid4(), status="ready")
+    client.force_login(user)
+    url = reverse("jrc_production:overview_content", args=[content.pk])
+    response = client.get(url)
+    assert response.status_code == 200 and len(response.context["videos"]) == 1
+    trash_output(output, user)
+    response = client.get(url)
+    assert response.status_code == 200 and response.context["videos"] == []
