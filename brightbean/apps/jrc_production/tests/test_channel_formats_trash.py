@@ -19,6 +19,7 @@ from apps.jrc_channels.services import change_channel_format, create_manual_chan
 from apps.jrc_production.services import add_content_channel, addable_outputs, create_content, remove_content_channel
 from apps.jrc_production.trash import manage_output_trash, manage_trash, trash_content, trash_output
 from apps.jrc_texts import services as texts
+from apps.jrc_texts.models import TextDocument
 from apps.jrc_thumbnails.models import ChannelThumbnail
 from apps.jrc_video.models import VideoAsset, VideoVersion
 from apps.members.models import WorkspaceMembership
@@ -222,6 +223,19 @@ def test_output_purge_keeps_sibling_and_requests_remote_cleanup(
     output = content.platform_posts.get()
     sibling = add_content_channel(content, channel.pk, user, "story")
     asset = VideoAsset.objects.create(platform_post=output, ff_asset_id=uuid.uuid4())
+    # Caption history and thumbnails restrict deleting a lone output; Trash purge removes them with it.
+    texts.save_caption(content.pk, output.pk, user, "Caption to drop")
+    ChannelThumbnail.objects.create(
+        post=content,
+        platform_post=output,
+        number=1,
+        image="drop.png",
+        content_type="image/png",
+        size=10,
+        width=2,
+        height=2,
+        uploaded_by=user,
+    )
     trash_output(output, user)
     with (
         patch("apps.jrc_production.trash.delete_remote_video") as cleanup,
@@ -230,6 +244,8 @@ def test_output_purge_keeps_sibling_and_requests_remote_cleanup(
         manage_output_trash(output.pk, user, permanently=True)
     cleanup.assert_called_once_with(asset.ff_asset_id)
     assert not PlatformPost.all_objects.filter(pk=output.pk).exists()
+    assert not ChannelThumbnail.objects.filter(platform_post_id=output.pk).exists()
+    assert not TextDocument.objects.filter(platform_post_id=output.pk).exists()
     assert PlatformPost.objects.filter(pk=sibling.pk).exists()
 
 

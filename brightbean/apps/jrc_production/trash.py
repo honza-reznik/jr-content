@@ -1,7 +1,7 @@
 """Reversible content deletion. Row locks follow the publisher: content, then copies."""
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
+from django.db import models, transaction
 from django.utils import timezone
 
 from apps.calendar.models import QueueEntry
@@ -94,6 +94,12 @@ def manage_output_trash(output_id, user, *, permanently=False):
         for asset_id in VideoAsset.objects.filter(platform_post=output).values_list("ff_asset_id", flat=True):
             VideoDeletionRequest.objects.get_or_create(ff_asset_id=asset_id)
             transaction.on_commit(lambda asset_id=asset_id: delete_remote_video(asset_id))
+        # Texts and thumbnails restrict deleting a lone output (they only go with the whole content).
+        # Permanent deletion in Trash is the explicit choice to drop them, so remove them first; the
+        # restricting relations are read from the model, so a later kind (B28/B29) needs no change here.
+        for relation in PlatformPost._meta.related_objects:
+            if relation.on_delete is models.RESTRICT:
+                relation.related_model._default_manager.filter(**{relation.field.name: output}).delete()
         output.delete()
     else:
         # Content without active outputs wrote its list unformatted; the restored first output adopts it.
