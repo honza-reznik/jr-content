@@ -251,7 +251,7 @@
 
   function finalError(panel, text) {
     var box = panel.querySelector("[data-video-final-error]");
-    window.jrcUI.message(box, text, box.hasAttribute("data-video-final-error") ? "error" : "info");
+    window.jrcUI.message(box, text, "error");
     show(box, !!text);
   }
 
@@ -259,7 +259,7 @@
   function finalNotice(panel, text) {
     var box = panel.querySelector("[data-video-final-notice]");
     if (!box) return;
-    window.jrcUI.message(box, text, box.hasAttribute("data-video-final-error") ? "error" : "info");
+    window.jrcUI.message(box, text);
     show(box, !!text);
   }
 
@@ -314,7 +314,7 @@
         render(card(row.closest("[data-video-channel]").dataset.videoChannel));
         root.dispatchEvent(new CustomEvent("jrc-video:refresh"));
       }
-    } catch (e) { error.textContent = e.message; show(error, true); }
+    } catch (e) { window.jrcUI.message(error, e.message, "error"); show(error, true); }
     finally { target.disabled = false; if (target.type === "file") target.value = ""; }
   }
   root.addEventListener("click", function (event) {

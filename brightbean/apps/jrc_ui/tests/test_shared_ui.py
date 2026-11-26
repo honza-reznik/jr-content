@@ -27,6 +27,9 @@ def test_shared_controls_and_calendar_navigation(client, user, workspace, view):
     assert "jrc_ui/ui.js" in html
     if view == "calendar:calendar":
         assert html.index(">Content board</span>") < html.index(">Calendar</span>")
+        assert "Calendar - Shared UI test" in html
+        assert ">Calendar</h1>" in html
+        assert ">Publish</h1>" not in html
     assert ">Publish</span>" not in html
     assert "jrc-profile-menu" in html
     assert "jrc-about-label" in html
@@ -46,3 +49,38 @@ def test_shared_assets_are_collected():
 
     assert finders.find("jrc_ui/ui.js")
     assert finders.find("jrc_ui/ui.css")
+
+
+def test_calendar_select_keeps_platform_icons_and_native_alpine_model():
+    html = render_to_string(
+        "components/ui_select.html",
+        {
+            "model": "calendarFilters.channels",
+            "multiple": True,
+            "placeholder": "Channels",
+            "onchange": "reloadCalendar()",
+            "icon": "channel",
+            "options": [{"value": "1", "label": "Example channel", "icon": "instagram"}],
+        },
+    )
+    assert 'x-model="calendarFilters.channels"' in html
+    assert '@change="reloadCalendar()"' in html
+    assert 'data-jrc-select-icon="instagram"' in html
+    assert 'data-icon="instagram"' in html
+    assert "data-jrc-select-leading" in html
+
+
+def test_every_used_accent_utility_has_a_shared_definition():
+    """New utilities must not silently lose their client colour outside Tailwind."""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    css = (root / "apps/jrc_ui/static/jrc_ui/ui.css").read_text()
+    used = set()
+    for base in [root / "templates", *list((root / "apps").glob("jrc_*"))]:
+        for path in base.rglob("*"):
+            if path.suffix in {".html", ".js"}:
+                used.update(re.findall(r"[\w:-]+-accent-\d+(?:/\d+)?", path.read_text()))
+    missing = {name for name in used if "." + name.replace(":", r"\:").replace("/", r"\/") not in css}
+    assert not missing, missing
