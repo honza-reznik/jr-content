@@ -46,7 +46,7 @@
                        value="{% if event %}{{ event.color }}{% else %}#3B82F6{% endif %}"
                        class="w-9 h-9 rounded-lg border border-stone-200 cursor-pointer p-0.5">
                 <div class="flex gap-1.5"
-                     x-data="{ presets: ['#3B82F6','#22C55E','#EAB308','#F97316','#EF4444','#8B5CF6','#EC4899','#14B8A6'] }">
+                     x-data="{ presets: ['#3B82F6','#22C55E','#EAB308',getComputedStyle(document.documentElement).getPropertyValue('--primary').trim(),'#EF4444','#8B5CF6','#EC4899','#14B8A6'] }">
                     <template x-for="hex in presets" :key="hex">
                         <button type="button"
                                 @click="$el.closest('form').querySelector('[name=color]').value = hex"
@@ -65,7 +65,7 @@
         <div class="flex items-center justify-between pt-2">
             {% if event %}
             <form x-data hx-post="{% url 'calendar:event_delete' workspace_id=workspace.id event_id=event.id %}" hx-swap="none" class="inline"
-                  @submit="if(!confirm('Delete this event?')) $event.preventDefault()">
+                  data-jrc-confirm="Delete this event?">
                 {% csrf_token %}
                 <button type="submit" class="text-xs text-red-500 hover:text-red-700 font-medium">Delete Event</button>
             </form>

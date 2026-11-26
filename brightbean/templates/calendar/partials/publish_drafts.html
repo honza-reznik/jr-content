@@ -79,7 +79,7 @@ Shows all draft platform posts in a table. Loaded via HTMX into #tab-content.
                 <td class="px-4 py-3 text-xs text-stone-500 tabular-nums whitespace-nowrap">
                     {{ pp.post.updated_at|timesince }} ago
                     {% if pp.post.proposed_publish_at %}
-                    <span class="block text-[0.6875rem] text-orange-500" title="Proposed publishing time">Proposed Publishing {% timezone display_timezone %}{{ pp.post.proposed_publish_at|date:"M j, g:i A" }}{% endtimezone %}</span>
+                    <span class="block text-[0.6875rem] text-accent-500" title="Proposed publishing time">Proposed Publishing {% timezone display_timezone %}{{ pp.post.proposed_publish_at|date:"M j, g:i A" }}{% endtimezone %}</span>
                     {% endif %}
                 </td>
                 <td class="px-4 py-3 text-right" @click.stop>
@@ -100,7 +100,7 @@ Shows all draft platform posts in a table. Loaded via HTMX into #tab-content.
         <p class="text-sm font-medium text-stone-500 mb-1">No drafts</p>
         <p class="text-xs text-stone-400 mb-5 max-w-[240px] mx-auto">Draft posts will appear here as you create them</p>
         <a href="{% url 'jrc_production:new_content' %}?client={{ workspace.id }}"
-           class="inline-flex items-center gap-1.5 px-5 py-1.5 text-sm font-semibold text-orange-600 bg-orange-50 border border-orange-200 rounded-full hover:bg-orange-100 hover:border-orange-300 active:bg-orange-100 transition-all duration-150">
+           class="inline-flex items-center gap-1.5 px-5 py-1.5 text-sm font-semibold text-accent-600 bg-accent-50 border border-accent-200 rounded-full hover:bg-accent-100 hover:border-accent-300 active:bg-accent-100 transition-all duration-150">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
             Create Post
         </a>

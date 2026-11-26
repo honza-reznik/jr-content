@@ -9,9 +9,9 @@
 .content-board-page .board-card-tools input { min-height:20px; width:20px; height:20px; margin:0; padding:0; }
 .board-card-tools [data-card-menu] { margin-left:auto; font-size:18px; }
 [data-drag-handle] { touch-action:none; cursor:grab; }
-.board-card.is-selected { border:2px solid #30584b; }
+.board-card.is-selected { border:2px solid var(--primary-text); }
 .board-card.is-dragging { opacity:.5; }
-.board-column.is-drop-target { outline:3px solid #30584b; outline-offset:-3px; }
+.board-column.is-drop-target { outline:3px solid var(--primary-text); outline-offset:-3px; }
 .board-bulk { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:10px 0; }
 #quick-search { width:100%; max-width:480px; }
 #board-results { background:#f3f7f5; border:1px solid #a8bfb5; padding:12px; border-radius:8px; margin:10px 0; max-height:220px; overflow:auto; overflow-wrap:anywhere; }
@@ -30,5 +30,5 @@
 .board-trash-title { flex:1 1 240px; min-width:0; overflow-wrap:anywhere; }
 .board-trash-title strong { display:block; }
 .content-board-page [hidden] { display:none !important; }
-.content-board-page button:focus-visible, #card-action-menu :focus-visible { outline:2px solid #30584b; outline-offset:2px; }
+.content-board-page button:focus-visible, #card-action-menu :focus-visible { outline:2px solid var(--primary-text); outline-offset:2px; }
 @media(max-width:767px) { .content-board-page .board-card-tools button { min-height:40px; min-width:40px; } .board-bulk button { flex:1 1 130px; } }

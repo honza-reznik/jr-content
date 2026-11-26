@@ -53,7 +53,8 @@ def accent_link_color(value, minimum=4.5):
     """
     # Surfaces the text sits on: white, --primary-soft (the accent tinted 94 % to white) and the
     # slightly grey sidebar/hover surface, which is the darkest of them.
-    surfaces = ("#FFFFFF", _mix(value, "#FFFFFF", 0.94), SIDEBAR_SURFACE)
+    soft = _mix(value, "#FFFFFF", 0.94)
+    surfaces = ("#FFFFFF", soft, _mix(soft, "#000000", 0.04), SIDEBAR_SURFACE)
     for step in range(101):
         candidate = _mix(value, "#000000", step / 100)
         if all(contrast_ratio(candidate, surface) >= minimum for surface in surfaces):

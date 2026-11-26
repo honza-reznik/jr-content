@@ -5,6 +5,10 @@ inline to match the emails it is reached from.
 {% endcomment %}<!DOCTYPE html>
 <html lang="en">
 <head>
+    {% load static %}
+    <link rel="stylesheet" href="{% static 'css/dist/styles.css' %}">
+    <link rel="stylesheet" href="{% static 'jrc_ui/ui.css' %}">
+    <script src="{% static 'jrc_ui/ui.js' %}" nonce="{{ request.csp_nonce }}"></script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Unsubscribe</title>
@@ -19,7 +23,7 @@ inline to match the emails it is reached from.
       </p>
       <form method="post" action="{% url 'notifications:unsubscribe' token=token %}">
         <button type="submit"
-                style="display:inline-block;padding:10px 24px;border:0;border-radius:9999px;background-color:#F97316;color:#FFFFFF;font-size:14px;font-weight:600;cursor:pointer;">
+                style="display:inline-block;padding:10px 24px;border:0;border-radius:9999px;background-color:var(--primary);color:var(--accent-text);font-size:14px;font-weight:600;cursor:pointer;">
           Unsubscribe
         </button>
       </form>

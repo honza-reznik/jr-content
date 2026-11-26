@@ -65,7 +65,7 @@
     function setStatus(element, state, text) {
         if (!element) return;
         element.dataset.state = state;
-        element.textContent = text;
+        element.textContent = text || "";
     }
 
     /**
@@ -147,7 +147,7 @@
     async function canLeave() {
         const timeout = new Promise((resolve) => setTimeout(() => resolve(false), 8000));
         const savedAll = await Promise.race([flushAll(), timeout]);
-        if (!savedAll && dirty() && !window.confirm("Some changes have not been saved yet (no connection or the server refused them). Leave this tab and lose them?")) return false;
+        if (!savedAll && dirty() && !(await window.jrcUI.confirm("Some changes have not been saved yet (no connection or the server refused them). Leave this tab and lose them?"))) return false;
         for (const guard of guards) {
             if (!(await guard())) return false;
         }

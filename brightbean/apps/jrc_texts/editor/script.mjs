@@ -87,12 +87,13 @@ function mount(panel) {
   }
 
   function message(text, error = false) {
-    $('message').textContent = text
+    $('message').textContent = text || ''
+    $('message').hidden = !text
     $('message').classList.toggle('script-error', error)
   }
   function notice(text) {
-    $('lock').hidden = !text
     $('lock').textContent = text || ''
+    $('lock').hidden = !text
   }
 
   async function api(version = null, comparison = comparisonChoice) {
@@ -285,7 +286,7 @@ function mount(panel) {
   on($('compare-new'), 'change', loadComparison)
   on($('reload'), 'click', async () => {
     if (busy) return
-    if (saver.dirty() && !(await saver.flush()) && !window.confirm('Reload and lose changes that have not reached the server? Copy your text first if needed.')) return
+    if (saver.dirty() && !(await saver.flush()) && !(await window.jrcUI.confirm('Reload and lose changes that have not reached the server? Copy your text first if needed.'))) return
     busy = true; controls()
     try {
       selected = null

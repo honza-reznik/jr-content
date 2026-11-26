@@ -46,7 +46,7 @@
               " while you were editing. Your text is kept as its own version; compare the versions to combine them.");
           }
           if (result.notice) messages.push(result.notice);
-          if (notice && messages.length) { notice.textContent = messages.join(" "); notice.classList.remove("hidden"); }
+          if (notice && messages.length) { window.jrcUI.message(notice, messages.join(" ")); notice.classList.remove("hidden"); }
           if (!result.changed) return { message: "No changes" };
           return { message: result.created ? "Saved as V" + result.version.number : "Saved to V" + result.version.number };
         });

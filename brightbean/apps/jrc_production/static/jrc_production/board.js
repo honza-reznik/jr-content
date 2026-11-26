@@ -16,7 +16,7 @@
       list.append(item);
     }
     results.append(heading, list);
-    results.hidden = false;
+    window.jrcUI.notice(results, { tone: rows.some(row => !row.ok) ? "error" : "info" });
     results.focus();
   }
   try {
@@ -58,11 +58,11 @@
     }
   }
   if (root.hasAttribute('data-trash-page')) {
-    root.addEventListener('click', event => {
+    root.addEventListener('click', async event => {
       const item = event.target.closest('[data-post]');
       if (event.target.closest('[data-restore]')) send([item], 'restore');
-      if (event.target.closest('[data-purge]') && confirm('Permanently delete this content and its saved work? This cannot be undone.')) send([item], 'purge');
-      if (event.target.closest('#empty-trash') && confirm('Permanently delete all content you may delete in Trash? This cannot be undone.')) {
+      if (event.target.closest('[data-purge]') && await window.jrcUI.confirm('Permanently delete this content and its saved work? This cannot be undone.')) send([item], 'purge');
+      if (event.target.closest('#empty-trash') && await window.jrcUI.confirm('Permanently delete all content you may delete in Trash? This cannot be undone.')) {
         send([...root.querySelectorAll('[data-post]:has([data-purge])')], 'purge');
       }
     });
@@ -153,7 +153,7 @@
   });
   root.querySelector('[data-bulk-move]')?.addEventListener('click', () => openAction(selected()));
   root.querySelector('[data-bulk-approve]')?.addEventListener('click', () => openAction(selected(), 'approved', 'approve'));
-  root.querySelector('[data-bulk-trash]')?.addEventListener('click', () => { if (confirm(`Move ${selected().length} selected items to Trash?`)) send(selected(), 'trash'); });
+  root.querySelector('[data-bulk-trash]')?.addEventListener('click', async () => { if (await window.jrcUI.confirm(`Move ${selected().length} selected items to Trash?`)) send(selected(), 'trash'); });
   grid.addEventListener('submit', event => {
     if (!event.target.closest('.board-move')) return;
     event.preventDefault();
@@ -178,10 +178,10 @@
     const open = document.createElement('a'); open.href = link.href; open.textContent = 'Open content'; open.role = 'menuitem'; menu.append(open);
     const moves = [...card.querySelectorAll('[name=stage] option')];
     for (const option of moves) add(option.value === 'approved' ? (card.dataset.canApprove === '1' ? 'Approve…' : 'Request approval…') : `Move to ${option.textContent}…`, () => openAction([card], option.value));
-    if (card.dataset.canTrash === '1') add('Move to Trash', () => { if (confirm('Move this content to Trash?')) send([card], 'trash'); });
+    if (card.dataset.canTrash === '1') add('Move to Trash', async () => { if (await window.jrcUI.confirm('Move this content to Trash?')) send([card], 'trash'); });
     add('Copy link', async () => {
       try { await navigator.clipboard.writeText(link.href); report([{ ok: true, title: link.textContent, message: 'Link copied.' }]); }
-      catch { prompt('Copy this content link:', link.href); }
+      catch { await window.jrcUI.alert(`Copy this content link:\n${link.href}`); }
     });
     menu.hidden = false; menu.style.left = '8px'; menu.style.top = '8px';
     const box = menu.getBoundingClientRect();

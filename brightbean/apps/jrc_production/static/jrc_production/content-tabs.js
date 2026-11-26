@@ -33,7 +33,7 @@
     new ResizeObserver(revealActive).observe(scroller);
     revealActive();
 
-    const ACTIVE = ["border-orange-500", "text-orange-700"];
+    const ACTIVE = ["border-accent-500", "text-accent-700"];
     const INACTIVE = ["border-transparent", "text-stone-500", "hover:text-stone-800"];
     function markActive(tab) {
         for (const link of links) {
