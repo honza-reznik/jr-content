@@ -1,0 +1,429 @@
+# JR Content: přidáno 2026-11-26 (blok P2-B25), AGPL-3.0.
+"""P2-B25: the detail header (channels field, Stage instead of Category), the last phase the detail opens
+on (JRC-28) and the output the Video tab opens on (JRC-69)."""
+
+import json
+import re
+import uuid
+from datetime import timedelta
+
+import pytest
+from django.urls import NoReverseMatch, reverse
+from django.utils import timezone
+
+from apps.accounts.models import User
+from apps.composer.models import ContentCategory, PlatformPost, Post
+from apps.composer.output_formats import formats_for
+from apps.jrc_channels.services import create_manual_channel
+from apps.jrc_production.board_actions import stage_moves
+from apps.jrc_production.models import ContentCategoryChange, PipelineStage, PostProduction, ShotlistItem
+from apps.jrc_production.services import create_content, latest_phase_tab, move_content
+from apps.jrc_production.views import _board_card
+from apps.jrc_texts import services as text_services
+from apps.jrc_video import uploads as video_uploads
+from apps.jrc_video.models import VideoAsset, VideoVersion
+from apps.members.models import WorkspaceMembership
+
+ROLES = ("owner", "manager", "editor", "contributor", "client", "viewer")
+
+
+@pytest.fixture
+def channel(workspace):
+    return create_manual_channel(workspace, "instagram", "Ella Instagram")
+
+
+@pytest.fixture
+def post(workspace, user, channel):
+    return create_content(workspace, "Header reel", user, social_account_ids=[channel.pk])
+
+
+def detail(post, tab=""):
+    url = reverse("jrc_production:content_detail", kwargs={"workspace_id": post.workspace_id, "post_id": post.pk})
+    return f"{url}?tab={tab}" if tab else url
+
+
+def member(workspace, role):
+    person = User.objects.create_user(
+        email=f"{role}-{uuid.uuid4().hex[:6]}@p2-b25.example.invalid", password="x", tos_accepted_at=timezone.now()
+    )
+    WorkspaceMembership.objects.create(workspace=workspace, user=person, workspace_role=role)
+    return person
+
+
+def membership(workspace, person):
+    return WorkspaceMembership.objects.select_related("custom_role").get(workspace=workspace, user=person)
+
+
+def opened_tab(page):
+    return re.search(r'aria-selected="true" href="\?tab=(\w+)"', page).group(1)
+
+
+def write_script(post, text="Scene one"):
+    """A saved script version (a new version from a fresh device when the script exists)."""
+    from apps.jrc_texts.models import TextVersion
+
+    latest = (
+        TextVersion.objects.filter(document__post=post, document__kind="script", state="final")
+        .order_by("-number")
+        .first()
+    )
+    if latest is None:
+        text_services.create_document(post.pk, post.author, kind="script", markdown=text)
+        return
+    paragraph = {"type": "paragraph", "content": [{"type": "text", "text": text}]}
+    text_services.autosave_text(
+        post.pk,
+        post.author,
+        kind="script",
+        content={"type": "doc", "content": [paragraph]},
+        base_version_id=latest.pk,
+        revision=latest.revision,
+        device=f"p2-b25-{uuid.uuid4().hex[:8]}",
+    )
+
+
+def thumbnail(post, is_done):
+    """Every content has its thumbnail line (created with the content)."""
+    ShotlistItem.objects.update_or_create(
+        post=post, kind=ShotlistItem.Kind.THUMBNAIL, defaults={"text": "Thumbnail", "is_done": is_done}
+    )
+
+
+def shotlist(post, *done):
+    """Shot lines with the given done flags; the thumbnail line is done when every shot is."""
+    for index, is_done in enumerate(done):
+        ShotlistItem.objects.create(post=post, text=f"Shot {index}", is_done=is_done, position=index + 1)
+    thumbnail(post, all(done))
+
+
+def statuses(post, *values):
+    variants = list(post.platform_posts.order_by("pk"))
+    for variant, value in zip(variants, values, strict=True):
+        PlatformPost.objects.filter(pk=variant.pk).update(status=value)
+    return Post.objects.get(pk=post.pk)
+
+
+# ----- AK3 (JRC-28): the last phase -----------------------------------------------------------------------
+
+
+def test_new_content_opens_on_the_concept(post):
+    assert latest_phase_tab(post) == "concept"
+
+
+def test_an_empty_script_is_not_a_script_yet(post):
+    write_script(post, "")
+    assert latest_phase_tab(post) == "concept"
+    write_script(post)
+    assert latest_phase_tab(post) == "script"
+
+
+def test_only_the_thumbnail_line_is_no_shotlist(post):
+    write_script(post)
+    thumbnail(post, True)
+    assert latest_phase_tab(post) == "script"
+
+
+@pytest.mark.parametrize(
+    ("done", "thumbnail_done", "expected"),
+    [
+        ((False,), False, "shotlist"),
+        ((True, False), False, "shotlist"),
+        ((True, True), False, "shotlist"),  # the thumbnail photo is part of the shoot too
+        ((True, True), True, "video"),  # all checked off: shot, the Content tab is next
+        ((True,), True, "video"),
+    ],
+)
+def test_shotlist_phase(post, done, thumbnail_done, expected):
+    for index, is_done in enumerate(done):
+        ShotlistItem.objects.create(post=post, text=f"Shot {index}", is_done=is_done, position=index + 1)
+    thumbnail(post, thumbnail_done)
+    # With or without a script, the shotlist is a later phase.
+    assert latest_phase_tab(post) == expected
+    write_script(post)
+    assert latest_phase_tab(post) == expected
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ("pending_review", "draft", "approval"),
+        ("pending_client", "approved", "approval"),  # something still waits: Approval wins
+        ("pending_review", "pending_review", "approval"),
+        ("approved", "approved", "publish"),
+        ("approved", "scheduled", "publish"),
+        ("scheduled", "scheduled", "publish"),
+        ("published", "published", "publish"),
+        ("published", "scheduled", "publish"),
+        ("changes_requested", "changes_requested", "video"),  # back with the team: where the work is
+        ("rejected", "draft", "video"),
+        ("draft", "draft", "video"),
+    ],
+)
+def test_review_and_publication_phases(post, workspace, first, second, expected):
+    post.platform_posts.create(social_account=create_manual_channel(workspace, "tiktok", "Ella TikTok"))
+    shotlist(post, True, True)
+    write_script(post)
+    assert latest_phase_tab(statuses(post, first, second)) == expected
+
+
+def test_the_board_card_and_the_calendar_open_the_last_phase_and_a_tab_link_its_tab(client, user, post):
+    client.force_login(user)
+    assert opened_tab(client.get(detail(post)).content.decode()) == "concept"
+    write_script(post)
+    assert opened_tab(client.get(detail(post)).content.decode()) == "script"
+    shotlist(post, True)
+    # The board card links to the detail without a tab.
+    board = client.get(reverse("jrc_production:board")).content.decode()
+    assert f'href="{detail(post)}"' in board
+    assert opened_tab(client.get(detail(post)).content.decode()) == "video"
+    statuses(post, "pending_review")
+    assert opened_tab(client.get(detail(post)).content.decode()) == "approval"
+    # Copy link (a chosen tab) is unchanged.
+    for tab in ("concept", "script", "shotlist", "history"):
+        assert opened_tab(client.get(detail(post, tab)).content.decode()) == tab
+
+
+def test_calendar_links_carry_no_tab_except_the_publish_button(client, user, workspace, post):
+    when = timezone.now() + timedelta(days=1)
+    post.platform_posts.update(status="scheduled", scheduled_at=when)
+    Post.objects.filter(pk=post.pk).update(scheduled_at=when)
+    client.force_login(user)
+    for view in ("month", "week", "day", "list"):
+        html = client.get(reverse("calendar:calendar", kwargs={"workspace_id": workspace.pk}), {"view": view})
+        links = set(re.findall(rf'{re.escape(detail(post))}[^"\']*', html.content.decode()))
+        assert links <= {detail(post)}, (view, links)
+
+
+# ----- AK4 (JRC-69): the Video tab opens on the first output with a video ------------------------------
+
+
+def video(variant, user, status=VideoVersion.Status.READY):
+    asset, _ = VideoAsset.objects.get_or_create(platform_post=variant, defaults={"ff_asset_id": uuid.uuid4()})
+    number = asset.versions.count() + 1
+    return VideoVersion.objects.create(
+        video=asset, number=number, ff_version_id=uuid.uuid4(), uploaded_by=user, status=status
+    )
+
+
+@pytest.fixture
+def two_outputs(post, workspace):
+    post.platform_posts.create(social_account=create_manual_channel(workspace, "custom", "Forendors"))
+    return post
+
+
+def test_video_tab_opens_on_the_first_output_with_a_video(client, user, workspace, two_outputs):
+    post = two_outputs
+    member_of = membership(workspace, user)
+    first, second = [card["key"] for card in video_uploads.channel_cards(user, post, member_of)]
+    # No video anywhere: the first output, as before.
+    assert video_uploads.opening_output(video_uploads.channel_cards(user, post, member_of)) == first
+    later = PlatformPost.objects.get(pk=second)
+    # An upload that has not arrived yet is not a video.
+    video(later, user, VideoVersion.Status.UPLOADING)
+    assert video_uploads.opening_output(video_uploads.channel_cards(user, post, member_of)) == first
+    video(later, user, VideoVersion.Status.PROCESSING)
+    assert video_uploads.opening_output(video_uploads.channel_cards(user, post, member_of)) == second
+    client.force_login(user)
+    page = client.get(detail(post, "video")).content.decode()
+    assert f'data-open-output="{second}"' in page
+    assert re.search(rf'aria-selected="true" data-video-tab="{second}"', page)
+    assert re.search(rf'aria-selected="false" data-video-tab="{first}"', page)
+    assert re.search(rf'class="[^"]*\bhidden\b[^"]*" role="tabpanel" id="[^"]+" data-video-channel="{first}"', page)
+    # Once the first output has a video too, it opens on the first one again.
+    video(PlatformPost.objects.get(pk=first), user)
+    assert video_uploads.opening_output(video_uploads.channel_cards(user, post, member_of)) == first
+    assert f'data-open-output="{first}"' in client.get(detail(post, "video")).content.decode()
+
+
+def test_opening_output_without_outputs():
+    assert video_uploads.opening_output([]) == ""
+
+
+# ----- AK2 (JRC-48): Stage instead of Category -----------------------------------------------------------
+
+
+def stage_field(page):
+    match = re.search(r"<div[^>]*data-stage-field[^>]*>", page)
+    return match.group(0) if match else ""
+
+
+@pytest.mark.parametrize("role", ROLES)
+@pytest.mark.parametrize("stage", ["idea", "review"])
+def test_stage_offers_what_a_drag_on_the_board_offers(client, user, workspace, post, role, stage):
+    if stage == "review":
+        post = move_content(post, PipelineStage.REVIEW, user, expected_stage="idea")
+    person = user if role == "owner" else member(workspace, role)
+    member_of = membership(workspace, person)
+    card = _board_card(Post.objects.get(pk=post.pk), member_of)
+    moves = stage_moves(Post.objects.get(pk=post.pk), member_of)
+    assert [value for value, _label in card["moves"]] == moves
+    client.force_login(person)
+    page = client.get(detail(post)).content.decode()
+    field = stage_field(page)
+    assert f'data-stage="{stage}"' in field and f'data-moves="{" ".join(moves)}"' in field
+    assert f'data-can-approve="{"1" if card["can_approve"] else "0"}"' in field
+    if moves:
+        # The field is filled with the current stage; every stage can be chosen, as every column is a drop target.
+        select = re.search(r'<select id="content-stage"[^>]*>(.*?)</select>', page, re.S).group(1)
+        assert re.findall(r'<option value="(\w+)"', select) == list(PipelineStage.values)
+        assert re.search(rf'<option value="{stage}" selected>', select)
+        assert 'id="board-action-dialog"' in page and "jrc_production/stage-move.js" in page
+    else:
+        assert 'id="content-stage"' not in page and "data-stage-label" in page
+        assert PipelineStage(stage).label in page
+        assert 'id="board-action-dialog"' not in page
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_a_stage_change_uses_the_board_rule_and_explains_a_refusal(client, user, workspace, post, role):
+    person = user if role == "owner" else member(workspace, role)
+    allowed = "script" in stage_moves(Post.objects.get(pk=post.pk), membership(workspace, person))
+    client.force_login(person)
+    page = client.get(detail(post)).content.decode()
+    action = re.search(r'data-stage-field data-url="([^"]+)"', page).group(1)
+    assert action == reverse("jrc_production:board_actions")
+    response = client.post(
+        action,
+        json.dumps({"action": "move", "stage": "script", "items": [{"id": str(post.pk), "expected_stage": "idea"}]}),
+        content_type="application/json",
+    )
+    row = response.json()["results"][0]
+    assert row["ok"] is allowed and row["message"]
+    assert PostProduction.objects.get(post=post).stage == ("script" if allowed else "idea")
+
+
+def test_stage_to_approved_needs_the_window_and_follows_the_review_steps(client, user, workspace, post):
+    """Approved goes through the same window and rule as on the board: the owner's move asks for approval."""
+    client.force_login(user)
+    response = client.post(
+        reverse("jrc_production:board_actions"),
+        json.dumps(
+            {
+                "action": "move",
+                "stage": "approved",
+                "comment": "Looks good",
+                "items": [{"id": str(post.pk), "expected_stage": "idea"}],
+            }
+        ),
+        content_type="application/json",
+    )
+    row = response.json()["results"][0]
+    assert row["ok"], row
+    stage = re.search(r'data-stage="(\w+)"', stage_field(client.get(detail(post)).content.decode())).group(1)
+    assert stage in {"review", "approved"}
+    stale = client.post(
+        reverse("jrc_production:board_actions"),
+        json.dumps({"action": "move", "stage": "script", "items": [{"id": str(post.pk), "expected_stage": "idea"}]}),
+        content_type="application/json",
+    )
+    assert stale.json()["results"][0] == {
+        "id": str(post.pk),
+        "ok": False,
+        "message": "This content changed. Refresh the board and try again.",
+    }
+
+
+def test_the_window_and_the_mover_are_one_shared_component(client, user, post):
+    client.force_login(user)
+    board = client.get(reverse("jrc_production:board")).content.decode()
+    page = client.get(detail(post)).content.decode()
+    for html in (board, page):
+        assert html.count('id="board-action-dialog"') == 1 and "jrc_production/stage-move.js" in html
+        assert "jrc_production/stage-move.css" in html
+    trash = client.get(reverse("jrc_production:trash")).content.decode()
+    assert "jrc_production/stage-move.js" in trash
+    from pathlib import Path
+
+    static = Path(__file__).resolve().parents[1] / "static/jrc_production"
+    board_js = (static / "board.js").read_text()
+    # No second copy of the window or of the request in the board script.
+    assert "window.jrcStageMove.create" in board_js and "fetch(" not in board_js
+    assert "#board-action-dialog" not in (static / "board.css").read_text()
+    assert "window.jrcStageMove.create" in (static / "detail-edit.js").read_text()
+
+
+def test_category_left_the_detail_but_its_data_and_history_stay(client, user, workspace, post):
+    category = ContentCategory.objects.create(workspace=workspace, name="News")
+    Post.objects.filter(pk=post.pk).update(category=category)
+    ContentCategoryChange.objects.create(post=post, old_name="", new_name="News", user=user)
+    client.force_login(user)
+    page = client.get(detail(post)).content.decode()
+    assert "content-category" not in page and ">Category<" not in page and "data-category-form" not in page
+    assert ">Stage<" in page
+    assert "Category changed from “None” to “News”" in client.get(detail(post, "history")).content.decode()
+    assert Post.objects.get(pk=post.pk).category == category
+    with pytest.raises(NoReverseMatch):
+        reverse("jrc_production:category", args=[workspace.pk, post.pk])
+
+
+# ----- AK1 (JRC-11): the channels field ----------------------------------------------------------------
+
+
+def channels_url(post):
+    return reverse("jrc_production:channels", kwargs={"workspace_id": post.workspace_id, "post_id": post.pk})
+
+
+def offered(html):
+    return re.findall(
+        r'role="option" id="[^"]+" class="jrc-select-option" aria-selected="false" data-value="([^"]+)"', html
+    )
+
+
+def test_the_field_offers_every_format_the_channel_offers_that_the_content_lacks(
+    client, user, workspace, post, channel
+):
+    youtube = create_manual_channel(workspace, "youtube", "Ella YouTube")
+    client.force_login(user)
+    page = client.get(detail(post)).content.decode()
+    assert 'class="channel-field is-editable"' in page and 'role="combobox"' in page
+    expected = [f"{channel.pk}:{value}" for value in formats_for("instagram") if value != "short_form"]
+    expected += [f"{youtube.pk}:{value}" for value in formats_for("youtube")]
+    assert sorted(offered(page)) == sorted(expected)
+    # The tag shows the channel's logo, name and format, without the editorial status.
+    tag = re.search(r'<li class="channel-tag".*?</li>', page, re.S).group(0)
+    assert "Ella Instagram" in tag and "Reel" in tag and "Draft" not in tag
+    # Grouped by channel, each group with its logo.
+    assert re.search(r'role="group" aria-label="Ella YouTube"', page)
+    added = client.post(channels_url(post), {"action": "add_channel", "channel": f"{youtube.pk}:short_form"})
+    assert added.status_code == 200 and added.json()["message"] == "Output added."
+    html = added.json()["html"]
+    assert f"{youtube.pk}:short_form" not in offered(html) and f"{youtube.pk}:long_form" in offered(html)
+    assert 'Ella YouTube · <span class="channel-tag-format">Shorts</span>' in html
+
+
+def test_the_field_lists_nothing_to_add_when_everything_is_added(client, user, workspace):
+    only = create_manual_channel(workspace, "tiktok", "Ella TikTok")
+    post = create_content(workspace, "All outputs", user, social_account_ids=[only.pk])
+    client.force_login(user)
+    page = client.get(detail(post)).content.decode()
+    assert 'role="combobox"' not in page and 'id="channel-options"' not in page
+    assert 'class="channel-field"' in page and "Remove output" in page
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_the_field_follows_the_channel_rule_for_each_role(client, user, workspace, post, role):
+    person = user if role == "owner" else member(workspace, role)
+    from apps.jrc_production.services import can_manage_channels
+
+    allowed = can_manage_channels(post, membership(workspace, person))
+    client.force_login(person)
+    page = client.get(detail(post)).content.decode()
+    assert ('role="combobox"' in page) is allowed
+    assert ("channel-tag-remove" in page) is allowed
+
+
+def test_a_locked_content_shows_its_tags_without_the_field(client, user, post):
+    PlatformPost.objects.filter(post=post).update(status="pending_review")
+    client.force_login(user)
+    page = client.get(detail(post)).content.decode()
+    assert 'role="combobox"' not in page and "channel-tag-remove" not in page
+    assert "Move the content back to Editing to change its channels." in page
+
+
+def test_without_javascript_the_field_still_adds_and_removes(client, user, workspace, post, channel):
+    client.force_login(user)
+    page = client.get(detail(post)).content.decode()
+    assert re.search(r"<noscript><form method=\"post\"[^>]*class=\"channel-add-form\"", page)
+    response = client.post(detail(post), {"action": "add_channel", "channel": f"{channel.pk}:story"})
+    assert response.status_code == 302
+    assert post.platform_posts.filter(output_format="story").exists()

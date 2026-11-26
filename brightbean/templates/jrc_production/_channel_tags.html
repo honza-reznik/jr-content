@@ -1,30 +1,43 @@
-{% comment %}P2-B08: the content's channels as tags; "+" adds, "×" removes, without a page load (channel-tags.js).
+{% comment %}P2-B08: the content's channels as tags, changed without a page load (channel-tags.js).
 P2-B14: each tag is an output (channel + format, e.g. YouTube · Shorts); one channel may carry several.
+P2-B25 (JRC-11): one field holds the tags, like a Notion multi-select: a click into it opens the outputs
+to add (channel and format), typing filters them, Enter or a click adds one, "×" on a tag removes it.
 Without JavaScript the same forms post to the detail page (action add_channel / remove_channel).{% endcomment %}
+<div class="channel-field{% if can_manage_channels and not channels_locked and addable_outputs %} is-editable{% endif %}" data-channel-field data-csrf="{{ csrf_token }}">
 <ul class="channel-tags" aria-labelledby="content-channels-label">
     {% for platform_post in content_outputs %}
     <li class="channel-tag" style="background:{{ platform_post.social_account.jrc_accent_color }};color:{{ platform_post.social_account.jrc_accent_text_color }}" data-output-label="{{ platform_post.output_title }}">
-        <span class="channel-tag-name">{% include "jrc_channels/icon.html" with account=platform_post.social_account %} {{ platform_post.social_account.jrc_channel.display_name|default:platform_post.social_account.account_name }} · <span class="channel-tag-format">{{ platform_post.format_name }}</span> <span class="channel-tag-status">· {{ platform_post.get_status_display }}</span></span>
+        <span class="channel-tag-name">{% include "jrc_channels/icon.html" with account=platform_post.social_account %} {{ platform_post.social_account.jrc_channel.display_name|default:platform_post.social_account.account_name }} · <span class="channel-tag-format">{{ platform_post.format_name }}</span></span>
         {% if can_manage_channels and not channels_locked %}
         <form method="post" action="?tab={{ active_tab }}" data-channel-remove class="channel-tag-remove">{% csrf_token %}<input type="hidden" name="action" value="remove_channel"><input type="hidden" name="platform_post" value="{{ platform_post.id }}"><button type="submit" aria-label="Remove output {{ platform_post.output_title }}" title="Remove output">×</button></form>
         {% endif %}
     </li>
     {% empty %}
-    <li class="channel-tags-empty">No channels</li>
+    {% if not can_manage_channels or channels_locked or not addable_outputs %}<li class="channel-tags-empty">No channels</li>{% endif %}
     {% endfor %}
     {% if can_manage_channels and not channels_locked and addable_outputs %}
-    <li class="channel-tag-add">
-        <details data-channel-add>
-            <summary aria-label="Add output" title="Add output (channel and format)"><span aria-hidden="true">+</span></summary>
-            <form method="post" action="?tab={{ active_tab }}" class="channel-add-form">{% csrf_token %}<input type="hidden" name="action" value="add_channel">
-                <label for="add-channel" class="sr-only">Output to add (channel and format)</label>
-                <select id="add-channel" name="channel">{% regroup addable_outputs by channel_name as groups %}{% for group in groups %}<optgroup label="{{ group.grouper }}">{% for option in group.list %}<option value="{{ option.value }}">{{ option.label }}</option>{% endfor %}</optgroup>{% endfor %}</select>
-                <button type="submit">Add</button>
-            </form>
-        </details>
+    <li class="channel-field-entry">
+        <input type="text" class="channel-field-input" data-channel-input role="combobox" aria-expanded="false" aria-controls="channel-options" aria-autocomplete="list" aria-haspopup="listbox" aria-labelledby="content-channels-label" autocomplete="off" enterkeyhint="done" placeholder="{% if content_outputs %}Add…{% else %}No channels · add one…{% endif %}">
+        <noscript><form method="post" action="?tab={{ active_tab }}" class="channel-add-form">{% csrf_token %}<input type="hidden" name="action" value="add_channel">
+            <label for="add-channel" class="sr-only">Output to add (channel and format)</label>
+            <select id="add-channel" name="channel">{% regroup addable_outputs by channel_name as groups %}{% for group in groups %}<optgroup label="{{ group.grouper }}">{% for option in group.list %}<option value="{{ option.value }}">{{ option.label }}</option>{% endfor %}</optgroup>{% endfor %}</select>
+            <button type="submit">Add</button>
+        </form></noscript>
     </li>
     {% endif %}
 </ul>
+{% if can_manage_channels and not channels_locked and addable_outputs %}
+<div id="channel-options" class="jrc-select-list channel-options" role="listbox" aria-label="Outputs to add (channel and format)" popover="manual" hidden>
+    {% regroup addable_outputs by channel_name as groups %}{% for group in groups %}
+    <div role="group" aria-label="{{ group.grouper }}" data-channel-group>
+        <div class="jrc-select-group channel-option-group" aria-hidden="true">{% include "jrc_channels/icon.html" with account=group.list.0.account %} {{ group.grouper }}</div>
+        {% for option in group.list %}<div role="option" id="channel-option-{{ forloop.parentloop.counter }}-{{ forloop.counter }}" class="jrc-select-option" aria-selected="false" data-value="{{ option.value }}" data-search="{{ group.grouper }} {{ option.label }}" data-label="{{ option.label }} · {{ group.grouper }}"><span>{{ option.label }}</span></div>{% endfor %}
+    </div>
+    {% endfor %}
+    <p class="channel-options-empty" data-channel-none hidden>No output matches “<span data-channel-query></span>”.</p>
+</div>
+{% endif %}
+</div>
 {% if channel_error %}<p role="alert" class="channel-tags-error" data-channel-error>{{ channel_error }}</p>{% else %}<p role="status" aria-live="polite" class="channel-tags-status" data-channel-status></p>{% endif %}
 {% if can_manage_channels and channels_locked %}<p class="channel-tags-hint">Move the content back to Editing to change its channels.</p>
 {% elif can_manage_channels and not addable_outputs and not post.platform_posts.all %}<p class="channel-tags-hint">No enabled channels. Enable a channel in the client profile first.</p>
