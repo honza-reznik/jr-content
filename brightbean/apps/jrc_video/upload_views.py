@@ -191,6 +191,8 @@ def version_download(request, workspace_id, post_id, version_id):
         VideoVersion.objects.select_related("video__platform_post__post__workspace"),
         pk=version_id,
         video__platform_post__post=post,
+        video__content_item__trashed_at__isnull=True,
+        video__platform_post__trashed_at__isnull=True,
         status=VideoVersion.Status.READY,
     )
     # FreeFrame lets every project member (client and viewer included) download, so the rule is
@@ -200,7 +202,16 @@ def version_download(request, workspace_id, post_id, version_id):
     return _video_download(request, version.video.ff_asset_id, version.ff_version_id)
 
 
-def _video_download(request, asset_id, version_id):
+def _video_download_info(api, asset_id, version_id):
+    from .client import FreeFrameError
+
+    result = api.request("GET", f"/jrc-sync/assets/{asset_id}/download-info?{urlencode({'version_id': version_id})}")
+    if not isinstance(result, dict) or not isinstance(result.get("filename"), str):
+        raise FreeFrameError("Invalid download response")
+    return result
+
+
+def _video_download(request, asset_id, version_id, *, download_info=None):
     from apps.jrc_storage.views import proxy_video_file
 
     from .client import FreeFrameClient, FreeFrameError
@@ -209,9 +220,7 @@ def _video_download(request, asset_id, version_id):
     api = FreeFrameClient()
     path = f"/jrc-sync/assets/{asset_id}"
     try:
-        result = api.request("GET", f"{path}/download-info?{urlencode({'version_id': version_id})}")
-        if not isinstance(result, dict) or not isinstance(result.get("filename"), str):
-            raise FreeFrameError("Invalid download response")
+        result = download_info if download_info is not None else _video_download_info(api, asset_id, version_id)
     except FreeFrameError:
         return HttpResponse("Video download is unavailable.", status=503, content_type="text/plain")
     # The confirmation link returns here: access is checked again, never a generic raw-file URL.
@@ -252,6 +261,8 @@ def version_poster(request, workspace_id, post_id, version_id):
         VideoVersion.objects.select_related("video"),
         pk=version_id,
         video__platform_post__post=post,
+        video__content_item__trashed_at__isnull=True,
+        video__platform_post__trashed_at__isnull=True,
         status=VideoVersion.Status.READY,
     )
     if not VideoAccount.objects.filter(user=request.user).exists():

@@ -356,7 +356,7 @@ def cmd_references(args):
     pending = set()
     for table, row in dump_copy_rows(source):
         for name, value in row.items():
-            if not ((args.database == "brightbean" and name in {"file", "thumbnail", "avatar", "icon", "attachment"})
+            if not ((args.database == "brightbean" and name in {"file", "thumbnail", "avatar", "icon", "attachment", "image", "small_image"})
                     or (args.database == "freeframe" and ("s3_key" in name or (table == "instance_branding" and name.endswith("_key"))))):
                 continue
             if not value or value == r"\N":

@@ -53,11 +53,22 @@ class VideoSessionRevocation(models.Model):
     last_error = models.CharField(max_length=255, blank=True)
 
 
+class ActiveVideoManager(models.Manager):
+    def get_queryset(self):
+        return (
+            super()
+            .get_queryset()
+            .exclude(
+                pk__in=ContentItem.objects.filter(trashed_at__isnull=False, video__isnull=False).values("video_id")
+            )
+        )
+
+
 class VideoAsset(models.Model):
-    """The FreeFrame video of one channel copy (ADR-002): one asset per PlatformPost."""
+    """One independently versioned FreeFrame video item of an output."""
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    platform_post = models.OneToOneField("composer.PlatformPost", on_delete=models.CASCADE, related_name="jrc_video")
+    platform_post = models.ForeignKey("composer.PlatformPost", on_delete=models.CASCADE, related_name="jrc_videos")
     ff_asset_id = models.UUIDField(unique=True)
     final_version = models.ForeignKey(
         "VideoVersion", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
@@ -68,6 +79,11 @@ class VideoAsset(models.Model):
     )
     final_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    objects = ActiveVideoManager()
+    all_objects = models.Manager()
+
+    class Meta:
+        base_manager_name = "all_objects"
 
 
 class VideoVersion(models.Model):
@@ -126,3 +142,66 @@ class VideoCommentReceipt(models.Model):
 
     comment_id = models.UUIDField(primary_key=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class ContentItem(models.Model):
+    """One ordered carousel item. Video history remains authoritative in FreeFrame."""
+
+    class Kind(models.TextChoices):
+        VIDEO = "video", "Video"
+        IMAGE = "image", "Image"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    platform_post = models.ForeignKey("composer.PlatformPost", on_delete=models.CASCADE, related_name="content_items")
+    kind = models.CharField(max_length=5, choices=Kind.choices)
+    position = models.PositiveIntegerField(default=0)
+    video = models.OneToOneField(
+        VideoAsset, null=True, blank=True, on_delete=models.CASCADE, related_name="content_item"
+    )
+    final_image = models.ForeignKey("ImageVersion", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    trashed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+
+        super().clean()
+        if self.video_id and self.video.platform_post_id != self.platform_post_id:
+            raise ValidationError("The video must belong to this output.")
+        if self.final_image_id and self.final_image.item_id != self.pk:
+            raise ValidationError("The final image must belong to this item.")
+
+    class Meta:
+        ordering = ["position", "created_at", "pk"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(kind="video", video__isnull=False, final_image__isnull=True)
+                    | models.Q(kind="image", video__isnull=True)
+                ),
+                name="jrc_content_item_kind",
+            )
+        ]
+
+
+def image_path(instance, filename):
+    return f"jrc_content_images/{instance.item.platform_post.post.workspace_id}/{instance.item_id}/{instance.pk}/{filename}"
+
+
+class ImageVersion(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    item = models.ForeignKey(ContentItem, on_delete=models.CASCADE, related_name="image_versions")
+    number = models.PositiveIntegerField()
+    image = models.FileField(upload_to=image_path, max_length=255)
+    small_image = models.FileField(upload_to=image_path, max_length=255, blank=True)
+    original_name = models.CharField(max_length=255)
+    content_type = models.CharField(max_length=20)
+    size = models.PositiveBigIntegerField()
+    width = models.PositiveIntegerField()
+    height = models.PositiveIntegerField()
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-number"]
+        constraints = [models.UniqueConstraint(fields=["item", "number"], name="jrc_image_version_number")]

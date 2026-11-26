@@ -2,7 +2,7 @@
 {% block content %}
 <div class="mx-auto max-w-lg p-6">
     <h1 class="text-xl font-semibold">Original video unavailable</h1>
-    <p class="mt-3 text-sm">The original upload is no longer available for this version. You can download the converted MP4 instead.</p>
-    <a href="{{ download_url }}" class="mt-4 inline-block rounded-lg bg-accent-600 px-4 py-2 font-semibold text-on-accent">Download converted MP4</a>
+    <p class="mt-3 text-sm">{% if is_zip %}The original upload is no longer available for one or more videos. The ZIP will contain converted MP4 files for those videos.{% else %}The original upload is no longer available for this version. You can download the converted MP4 instead.{% endif %}</p>
+    <a href="{{ download_url }}" class="mt-4 inline-block rounded-lg bg-accent-600 px-4 py-2 font-semibold text-on-accent">{% if is_zip %}Download ZIP with converted videos{% else %}Download converted MP4{% endif %}</a>
 </div>
 {% endblock %}

@@ -374,15 +374,16 @@ def test_notification_says_the_file_was_reused(client, ff, workspace, user, worl
 
 
 def test_approved_output_follows_the_edit_rules(client, ff, workspace, user, world):
-    """Adding a version does not change what goes out (the final), like uploading one; marking it final does."""
+    """Adding a first carousel item changes the approved composition; replacing its final does too."""
     workspace.approval_workflow_mode = "required_internal"
     workspace.save(update_fields=["approval_workflow_mode"])
     PlatformPost.objects.filter(pk=world["shorts"].pk).update(status=PlatformPost.Status.APPROVED)
     client.force_login(user)
     response = use(client, workspace, world)
-    assert response.status_code == 200 and "review_notice" not in response.json()
+    assert response.status_code == 200 and "review_notice" in response.json()
     world["shorts"].refresh_from_db()
-    assert world["shorts"].status == PlatformPost.Status.APPROVED
+    assert world["shorts"].status == PlatformPost.Status.PENDING_REVIEW
+    PlatformPost.objects.filter(pk=world["shorts"].pk).update(status=PlatformPost.Status.APPROVED)
     manager = WorkspaceMembership.objects.get(user=user, workspace=workspace)
     result = player.set_final(user, world["post"], manager, response.json()["version"])
     world["shorts"].refresh_from_db()

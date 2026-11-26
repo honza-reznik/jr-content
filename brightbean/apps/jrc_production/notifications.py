@@ -95,7 +95,7 @@ def notify_video_version(version):
                 event_type=EventType.CONTENT_VIDEO_VERSION,
                 title="New video version",
                 body=body,
-                tab="video",
+                tab="content",
             )
     except Exception:  # noqa: BLE001 - a notification problem must not block the status copy
         logger.exception("Could not send the new-video notification for version %s", version.pk)

@@ -22,7 +22,7 @@
         </div>
     </div>
     {% endif %}
-    <div class="mb-5"><h2 class="text-lg font-semibold text-stone-900">Video</h2><p class="mt-1 text-sm text-stone-500">Each output (channel and format) has its own video and its own versions. Play a version and comment at the exact time.</p><p class="mt-2 text-sm text-stone-600">To reply to a timecoded comment, open Comments inside the video player and choose Reply below the comment. On a phone, expand the Comments panel first. Replies keep the thread’s visibility.</p></div>
+    <div class="mb-5"><h2 class="text-lg font-semibold text-stone-900">Video versions</h2><p class="mt-1 text-sm text-stone-500">Each video item has its own versions and comments. Play a version and comment at the exact time.</p><p class="mt-2 text-sm text-stone-600">To reply to a timecoded comment, open Comments inside the video player and choose Reply below the comment. On a phone, expand the Comments panel first. Replies keep the thread’s visibility.</p></div>
     <p data-video-notice role="status" aria-live="polite" class="mb-4 hidden rounded-lg px-3 py-2 text-sm"></p>
     {% if video_cards|length > 1 %}
     <div role="tablist" aria-label="Outputs" class="mb-4 flex flex-wrap gap-2" data-video-tabs>
@@ -34,12 +34,12 @@
     {% endif %}
     <div class="space-y-5">
         {% for card in video_cards %}
-        <article class="rounded-xl border border-stone-200 p-4 sm:p-5{% if card.key != video_open %} hidden{% endif %}" role="tabpanel" id="jrc-video-panel-{{ forloop.counter }}" data-video-channel="{{ card.key }}" data-can-upload="{{ card.can_upload|yesno:'1,0' }}">
+        <article class="rounded-xl border border-stone-200 p-4 sm:p-5{% if card.key != video_open %} hidden{% endif %}" role="tabpanel" id="jrc-video-panel-{{ forloop.counter }}" data-video-channel="{{ card.key }}" data-upload-key="{{ card.upload_key }}" data-can-upload="{{ card.can_upload|yesno:'1,0' }}">
             <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <h3 class="min-w-0 break-words font-semibold text-stone-900">{{ card.label }}</h3>
                 {% if card.can_upload %}
                 <div class="flex flex-wrap gap-2">
-                    <button type="button" data-video-upload class="rounded-lg bg-accent-600 px-4 py-2 text-sm font-semibold text-on-accent hover:bg-accent-700 focus:outline-none focus:ring-2 focus:ring-accent-300">Upload version</button>
+                    <button type="button" data-video-upload class="rounded-lg bg-accent-600 px-4 py-2 text-sm font-semibold text-on-accent hover:bg-accent-700 focus:outline-none focus:ring-2 focus:ring-accent-300">{% if card.versions %}Upload version{% else %}Add video{% endif %}</button>
                     <input type="file" data-video-file class="hidden" accept="{{ video_accept }}">
                 </div>
                 {% endif %}

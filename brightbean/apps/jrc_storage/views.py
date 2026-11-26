@@ -63,6 +63,19 @@ def _authorized(user, key, workspace=None):
         ).exists():
             return
         raise Http404
+    if key.startswith("jrc_content_images/"):
+        # Only bounded previews use the generic gateway. Originals go through the download rule.
+        from apps.jrc_video.models import ImageVersion
+
+        if ImageVersion.objects.filter(
+            small_image=key,
+            item__platform_post__post__workspace_id__in=workspace_ids,
+            item__trashed_at__isnull=True,
+            item__platform_post__trashed_at__isnull=True,
+            item__platform_post__post__trashed_at__isnull=True,
+        ).exists():
+            return
+        raise Http404
     access = Q(workspace_id__in=workspace_ids) | Q(
         workspace__isnull=True, organization_id__in=organizations.values("organization_id")
     )
