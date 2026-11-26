@@ -3,7 +3,7 @@ import StarterKit from '@tiptap/starter-kit'
 import { TaskList, TaskItem } from '@tiptap/extension-list'
 import { Mark } from '@tiptap/core'
 
-const TEXT_COLORS = Object.freeze([
+export const TEXT_COLORS = Object.freeze([
   '#b91c1c', '#c2410c', '#a16207', '#15803d',
   '#0f766e', '#0369a1', '#4338ca', '#7e22ce',
 ])
@@ -57,7 +57,39 @@ export function editorExtensions() {
   return [
     StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: false }),
     TextColor,
+    HighlightColor,
     TaskList,
     TaskItem.configure({ nested: true }),
   ]
 }
+
+export const HIGHLIGHT_COLORS = Object.freeze(['#fef08a', '#fed7aa', '#fecaca', '#bbf7d0', '#bae6fd', '#ddd6fe', '#fbcfe8', '#e7e5e4'])
+const HighlightColor = Mark.create({
+  name: 'highlightColor',
+  addAttributes() {
+    return { color: {
+      default: null,
+      parseHTML: element => HIGHLIGHT_COLORS.includes(element.getAttribute('data-jrc-highlight')) ? element.getAttribute('data-jrc-highlight') : null,
+      renderHTML: attributes => HIGHLIGHT_COLORS.includes(attributes.color)
+        ? { 'data-jrc-highlight': attributes.color, style: `background-color: ${attributes.color}` } : {},
+    } }
+  },
+  parseHTML() { return [{ tag: 'mark[data-jrc-highlight]' }] },
+  renderHTML({ HTMLAttributes }) { return ['mark', HTMLAttributes, 0] },
+  renderMarkdown(node, helpers) {
+    const content = helpers.renderChildren(node)
+    const color = node.attrs?.color
+    return HIGHLIGHT_COLORS.includes(color) ? `<mark data-jrc-highlight="${color}" style="background-color: ${color}">${content}</mark>` : content
+  },
+  markdownTokenizer: {
+    name: 'jrcHighlightColor', level: 'inline',
+    start: source => source.indexOf('<mark data-jrc-highlight='),
+    tokenize(source, _tokens, lexer) {
+      const match = /^<mark data-jrc-highlight="(#[0-9a-f]{6})" style="background-color: \1">([\s\S]*?)<\/mark>/.exec(source)
+      if (!match || !HIGHLIGHT_COLORS.includes(match[1])) return undefined
+      return { type: 'jrcHighlightColor', raw: match[0], color: match[1], tokens: lexer.inlineTokens(match[2]) }
+    },
+  },
+  markdownTokenName: 'jrcHighlightColor',
+  parseMarkdown(token, helpers) { return helpers.applyMark('highlightColor', helpers.parseInline(token.tokens || []), { color: token.color }) },
+})

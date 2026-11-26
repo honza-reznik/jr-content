@@ -1,20 +1,18 @@
 """P2-B04: detail edits, mutable version metadata and the Discussion link contract."""
 
-import uuid
 from datetime import UTC, datetime
 
 import pytest
 from django.db import IntegrityError, connection, transaction
 from django.urls import reverse
 
-from apps.composer.models import ContentCategory, PlatformPost, Post
+from apps.composer.models import PlatformPost, Post
 from apps.jrc_channels.services import create_manual_channel
-from apps.jrc_production.models import ContentCategoryChange, ContentProposalChange, ContentRename
+from apps.jrc_production.models import ContentProposalChange, ContentRename
 from apps.jrc_texts import services
-from apps.jrc_texts.models import TextVersion, TextVersionNameChange
+from apps.jrc_texts.models import TextVersion, TextVersionEvent, TextVersionNameChange
 from apps.members.models import WorkspaceMembership
 from apps.notifications.audience import content_path
-from apps.workspaces.models import Workspace
 
 pytestmark = pytest.mark.django_db
 
@@ -104,32 +102,6 @@ def test_metadata_writes_follow_content_permissions(data, user, client, role, ow
     )
     assert response.status_code == (200 if allowed else 403)
     assert ContentProposalChange.objects.count() == (1 if allowed else 0)
-    category = ContentCategory.objects.create(workspace=post.workspace, name="News")
-    response = client.post(
-        reverse("jrc_production:category", args=[post.workspace_id, post.pk]), {"category": category.pk}
-    )
-    assert response.status_code == (200 if allowed else 403)
-
-
-def test_category_is_scoped_clearable_and_audited(data, client):
-    post, _ = data
-    url = reverse("jrc_production:category", args=[post.workspace_id, post.pk])
-    category = ContentCategory.objects.create(workspace=post.workspace, name="News")
-    other = Workspace.objects.create(organization=post.workspace.organization, name="Other")
-    foreign = ContentCategory.objects.create(workspace=other, name="Secret")
-    for invalid in (foreign.pk, uuid.uuid4(), "invalid"):
-        assert client.post(url, {"category": invalid}).status_code == 400
-    assert not ContentCategoryChange.objects.exists()
-    assert client.post(url, {"category": category.pk}).status_code == 200
-    assert client.post(url, {"category": category.pk}).status_code == 200
-    assert ContentCategoryChange.objects.count() == 1
-    post.refresh_from_db()
-    assert post.category == category
-    assert "Category changed from “None” to “News”" in client.get(detail(post, "history")).content.decode()
-    assert client.post(url, {"category": ""}).status_code == 200
-    post.refresh_from_db()
-    assert post.category is None
-    assert ContentCategoryChange.objects.count() == 2
 
 
 def test_version_name_rejects_another_post_and_draft(data, user, client):
@@ -169,7 +141,8 @@ def test_caption_metadata_copy_and_removed_preview(data, user, client):
     assert "Saved versions" in page
     assert "Instagram preview" not in page
     assert "data-caption-count" in page
-    assert "data-version-name" in page
+    assert "data-version-list" in page
+    assert "data-versions-url" in page
     versions = list(variant.jrc_texts.get().versions.filter(state="final"))
     assert all(version.finalized_at.strftime("%Y") in page for version in versions)
 
@@ -245,3 +218,25 @@ def test_proposal_affects_board_order_without_channel(data, user, client):
     cards = next(column["cards"] for column in response.context["columns"] if column["value"] == "idea")
     assert [card["post"].pk for card in cards] == [other.pk, post.pk]
     assert cards[0]["date_label"] == "Proposed"
+
+
+def test_version_history_limits_events_to_newest_hundred_in_database(data, user, client):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    post, _ = data
+    document = services.create_document(post.pk, user, kind="concept", markdown="History")
+    TextVersionEvent.objects.bulk_create(
+        TextVersionEvent(post=post, document=document, kind="concept", number=n, action="duplicate", user=user)
+        for n in range(1, 104)
+    )
+    with CaptureQueriesContext(connection) as queries:
+        response = client.get(detail(post, "history"))
+    assert response.status_code == 200
+    events = [row for row in response.context["history"] if row["kind"] == "text_version"]
+    assert len(events) == 100
+    assert events[0]["label"] == "Created new Concept V103"
+    assert events[-1]["label"] == "Created new Concept V4"
+    event_reads = [row["sql"] for row in queries if 'FROM "jrc_texts_textversionevent"' in row["sql"]]
+    assert len(event_reads) == 1
+    assert "LIMIT 100" in event_reads[0]

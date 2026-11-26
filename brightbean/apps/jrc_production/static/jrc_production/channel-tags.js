@@ -1,7 +1,9 @@
 // JR Content: přidáno 2026-11-14 (blok P2-B08), AGPL-3.0.
-// Channels of the content as tags: "+" adds a channel, "×" removes one, without a page load. The server
-// answers with the redrawn tags; tabs that show channels (Video, Caption, Approval, Publish) reload
-// their panel so they match.
+// Channels of the content as tags, changed without a page load. The server answers with the redrawn
+// tags; tabs that show channels (Video, Caption, Approval, Publish) reload their panel so they match.
+// P2-B25 (JRC-11): one field with the tags, like a Notion multi-select. A click into the field opens the
+// outputs to add (channel and format), typing filters them, arrows and Enter pick one, Esc closes;
+// "×" on a tag removes the output. The list uses the look of the shared select (jrc_ui).
 "use strict";
 
 (function () {
@@ -18,18 +20,15 @@
         status.setAttribute("role", error ? "alert" : "status");
     }
 
-    box.addEventListener("submit", async (event) => {
-        const form = event.target.closest("form");
-        if (!form || !box.contains(form)) return;
-        event.preventDefault();
-        if (busy) return;
-        const data = new FormData(form);
-        const removing = data.get("action") === "remove_channel";
-        if (removing) {
-            // P2-B14: the output's name ("YouTube · Shorts · Ella"), as one channel may carry several outputs.
-            const name = form.closest(".channel-tag")?.dataset.outputLabel;
-            if (!(await window.jrcUI.confirm(`Move ${name || "this output"} to Trash? You can restore its saved work.`))) return;
-        }
+    // The field is redrawn after every change, so its parts are looked up each time.
+    const input = () => box.querySelector("[data-channel-input]");
+    const list = () => box.querySelector("#channel-options");
+    const options = () => [...box.querySelectorAll("#channel-options [role=option]")];
+    const shown = () => options().filter((option) => !option.hidden);
+    const words = (text) => String(text || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLocaleLowerCase();
+
+    async function change(data, removing) {
+        if (busy) return false;
         const panel = document.querySelector("[data-content-panel] [data-tab]");
         data.set("tab", panel ? panel.dataset.tab : "");
         busy = true;
@@ -48,16 +47,165 @@
         box.removeAttribute("aria-busy");
         if (!response || response.redirected || !result || result.html === undefined) {
             say(response ? "The channels could not be changed. Reload the page and try again." : "No connection. The channels did not change; try again.", true);
-            return;
+            return false;
         }
+        close();
         box.innerHTML = result.html;
         window.htmx?.process(box);
         say(result.message || result.error || "", !response.ok);
         if (response.ok && panel && CHANNEL_TABS.has(panel.dataset.tab) && window.jrcTabs) window.jrcTabs.reload();
-        if (response.ok && removing) box.querySelector("[data-channel-add] summary, .channel-tag-remove button")?.focus();
+        if (response.ok && removing) box.querySelector("[data-channel-input], .channel-tag-remove button")?.focus();
+        return response.ok;
+    }
+
+    box.addEventListener("submit", async (event) => {
+        const form = event.target.closest("form");
+        if (!form || !box.contains(form)) return;
+        event.preventDefault();
+        if (busy) return;
+        const data = new FormData(form);
+        const removing = data.get("action") === "remove_channel";
+        if (removing) {
+            // P2-B14: the output's name ("YouTube · Shorts · Ella"), as one channel may carry several outputs.
+            const name = form.closest(".channel-tag")?.dataset.outputLabel;
+            if (!(await window.jrcUI.confirm(`Move ${name || "this output"} to Trash? You can restore its saved work.`))) return;
+        }
+        change(data, removing);
     });
 
-    // "Add channel" in a tab that needs a channel first opens the "+" right here.
+    async function add(option) {
+        const field = box.querySelector("[data-channel-field]");
+        const data = new FormData();
+        data.set("csrfmiddlewaretoken", field.dataset.csrf);
+        data.set("action", "add_channel");
+        data.set("channel", option.dataset.value);
+        // Notion keeps the list open for the next tag; so does the field, when anything is left to add.
+        if (await change(data, false)) open();
+    }
+
+    function activate(option) {
+        for (const item of options()) {
+            const on = item === option;
+            item.classList.toggle("is-active", on);
+            item.setAttribute("aria-selected", String(on));
+        }
+        const field = input();
+        if (option) {
+            field.setAttribute("aria-activedescendant", option.id);
+            option.scrollIntoView({block: "nearest"});
+        } else {
+            field.removeAttribute("aria-activedescendant");
+        }
+    }
+
+    function filter() {
+        const field = input(), menu = list();
+        if (!field || !menu) return;
+        const query = words(field.value).split(/\s+/).filter(Boolean);
+        for (const option of options()) {
+            const text = words(option.dataset.search);
+            option.hidden = !query.every((word) => text.includes(word));
+        }
+        for (const group of menu.querySelectorAll("[data-channel-group]")) {
+            group.hidden = ![...group.querySelectorAll("[role=option]")].some((option) => !option.hidden);
+        }
+        const none = menu.querySelector("[data-channel-none]");
+        none.hidden = shown().length > 0;
+        none.querySelector("[data-channel-query]").textContent = field.value.trim();
+        const active = menu.querySelector(".is-active");
+        activate(active && !active.hidden ? active : shown()[0] || null);
+        position();
+    }
+
+    function position() {
+        const menu = list(), anchor = box.querySelector("[data-channel-field]");
+        if (!menu || menu.hidden || !anchor) return;
+        const rect = anchor.getBoundingClientRect(), edge = 8;
+        const width = Math.min(Math.max(rect.width, 260), innerWidth - edge * 2);
+        const below = innerHeight - rect.bottom - edge, above = rect.top - edge;
+        const up = below < 200 && above > below;
+        menu.style.width = `${width}px`;
+        menu.style.left = `${Math.max(edge, Math.min(rect.left, innerWidth - width - edge))}px`;
+        menu.style.maxHeight = `${Math.max(120, Math.min(320, up ? above : below))}px`;
+        menu.style.top = up ? "auto" : `${rect.bottom + 4}px`;
+        menu.style.bottom = up ? `${innerHeight - rect.top + 4}px` : "auto";
+    }
+
+    function open() {
+        const field = input(), menu = list();
+        if (!field || !menu) return;
+        if (document.activeElement !== field) field.focus({preventScroll: true});
+        if (menu.hidden) {
+            menu.hidden = false;
+            menu.showPopover?.();
+            field.setAttribute("aria-expanded", "true");
+        }
+        filter();
+    }
+
+    function close() {
+        const field = input(), menu = list();
+        if (!menu || menu.hidden) return;
+        if (menu.matches(":popover-open")) menu.hidePopover();
+        menu.hidden = true;
+        field?.setAttribute("aria-expanded", "false");
+        field?.removeAttribute("aria-activedescendant");
+    }
+
+    // Choosing from the list keeps the focus in the field (the list closes when the focus leaves it).
+    box.addEventListener("mousedown", (event) => { if (event.target.closest("#channel-options")) event.preventDefault(); });
+    // A click anywhere in the field (not on a tag's "×") opens the list, like clicking into a text field.
+    box.addEventListener("click", (event) => {
+        const option = event.target.closest("#channel-options [role=option]");
+        if (option) { add(option); return; }
+        if (event.target.closest("#channel-options, .channel-tag-remove")) return;
+        if (event.target.closest("[data-channel-field].is-editable")) open();
+    });
+    box.addEventListener("input", (event) => { if (event.target.matches("[data-channel-input]")) open(); });
+    box.addEventListener("keydown", (event) => {
+        const field = event.target.closest("[data-channel-input]");
+        if (!field) return;
+        const menu = list();
+        const closed = !menu || menu.hidden;
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            if (closed) { open(); return; }
+            const items = shown();
+            if (!items.length) return;
+            const index = items.indexOf(menu.querySelector(".is-active"));
+            const step = event.key === "ArrowUp" ? -1 : 1;
+            activate(items[(index + step + items.length) % items.length]);
+        } else if (event.key === "Home" || event.key === "End") {
+            if (closed || field.value) return;
+            event.preventDefault();
+            activate(event.key === "Home" ? shown()[0] : shown().at(-1));
+        } else if (event.key === "Enter") {
+            event.preventDefault();
+            if (closed) { open(); return; }
+            const active = menu.querySelector(".is-active");
+            if (active && !active.hidden) add(active);
+        } else if (event.key === "Escape" && !closed) {
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+        } else if (event.key === "Tab") {
+            close();
+        } else if (event.key === "Backspace" && !field.value) {
+            // The last tag's "×" gets the focus; removing still asks first.
+            const last = [...box.querySelectorAll(".channel-tag-remove button")].at(-1);
+            if (last) { event.preventDefault(); close(); last.focus(); }
+        }
+    });
+    box.addEventListener("focusout", (event) => {
+        if (!event.target.matches("[data-channel-input]")) return;
+        setTimeout(() => { if (!box.contains(document.activeElement)) close(); }, 0);
+    });
+    document.addEventListener("pointerdown", (event) => { if (!box.contains(event.target)) close(); });
+    document.addEventListener("scroll", position, true);
+    window.addEventListener("resize", position);
+    window.visualViewport?.addEventListener("resize", position);
+
+    // "Add channel" in a tab that needs a channel first opens the field's list right here.
     document.addEventListener("click", (event) => {
         if (event.target.closest("[data-open-trash]")) {
             event.preventDefault();
@@ -65,23 +213,22 @@
             return;
         }
         const link = event.target.closest("[data-open-channels]");
-        if (!link) return;
-        const add = box.querySelector("[data-channel-add]");
-        if (!add) return;
+        if (!link || !input()) return;
         event.preventDefault();
-        add.open = true;
-        add.scrollIntoView({block: "center", behavior: "smooth"});
-        add.querySelector("select")?.focus();
+        box.scrollIntoView({block: "center", behavior: "smooth"});
+        open();
     });
 
-    document.body.addEventListener("jrc:trash-changed", async () => {
+    document.body.addEventListener("jrc:trash-changed", async (event) => {
         try {
             const response = await fetch(box.dataset.url, {credentials: "same-origin", signal: AbortSignal.timeout(15000)});
             if (!response.ok || response.redirected) return;
             const result = await response.json();
             box.innerHTML = result.html;
             window.htmx?.process(box);
-            window.jrcTabs?.reload();
+            // A text version changes the Trash count, but its editor already has the fresh
+            // snapshot. Reloading that panel here would race Undo and discard its new state.
+            if (event.detail?.type !== "version") window.jrcTabs?.reload();
         } catch { say("Reload the detail to see the restored output.", true); }
     });
 })();

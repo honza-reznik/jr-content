@@ -30,7 +30,6 @@ pytestmark = pytest.mark.django_db
 
 BOARD = reverse("jrc_production:board")
 CREATE = reverse("jrc_production:create")
-IDEA = reverse("jrc_production:quick_idea")
 NEW = reverse("jrc_production:new_content")
 OVERVIEW = reverse("jrc_production:overview_board")
 CALENDAR = reverse("organizations:cross_workspace_calendar")
@@ -124,7 +123,7 @@ def test_client_link_switches_the_current_workspace_for_members(editor, posts, b
     assert "Bruno bakery reel" in html and "Ella studio tour" not in html
     editor.refresh_from_db()
     assert editor.last_workspace_id == bruno.id
-    # The plain board now opens on Bruno, and so do the menu's New idea window and New content.
+    # The plain board now opens on Bruno, and so does the New content window.
     html = client.get(BOARD).content.decode()
     assert "Bruno bakery reel" in html and "Ella studio tour" not in html
     assert f'<input type="hidden" name="workspace" value="{bruno.id}">' in html
@@ -353,7 +352,9 @@ TRASH = reverse("jrc_production:trash")
 
 def test_board_keeps_search_trash_and_bulk_actions_without_a_client_filter(editor, posts):
     html = login(editor).get(BOARD).content.decode()
-    assert 'id="full-search"' in html and 'id="quick-search"' in html and f'href="{TRASH}"' in html
+    # P2-B23 (JRC-7): one search field; Find more sends the same text to the full search.
+    assert 'id="full-search"' not in html and 'id="quick-search" name="q"' in html and ">Find more</button>" in html
+    assert f'href="{TRASH}"' in html
     assert "data-bulk-move" in html and 'id="card-action-menu"' in html
     assert 'id="filter-client"' not in html and "All clients" not in html
 
@@ -445,14 +446,14 @@ def test_create_for_a_workspace_without_membership_is_missing(editor, secret):
     assert not Post.objects.filter(title="Intruder").exists()
 
 
-def test_quick_idea_only_in_the_current_workspace(editor, ella, bruno, secret):
+def test_window_creates_only_in_the_current_workspace(editor, ella, bruno, secret):
     client = login(editor)
-    assert client.post(IDEA, {"workspace": ella.id, "title": "Quick one"}, **XHR).status_code == 201
-    assert client.post(IDEA, {"workspace": bruno.id, "title": "Quick two"}, **XHR).status_code == 409
-    plain = client.post(IDEA, {"workspace": bruno.id, "title": "Quick plain"})
+    assert client.post(CREATE, {"workspace": ella.id, "title": "Quick one"}, **XHR).status_code == 201
+    assert client.post(CREATE, {"workspace": bruno.id, "title": "Quick two"}, **XHR).status_code == 409
+    plain = client.post(CREATE, {"workspace": bruno.id, "title": "Quick plain"})
     assert plain.status_code == 409 and "Nothing was saved" in plain.content.decode()
     assert not Post.objects.filter(title__in=["Quick two", "Quick plain"]).exists()
-    assert client.post(IDEA, {"workspace": secret.id, "title": "Quick three"}, **XHR).status_code == 404
+    assert client.post(CREATE, {"workspace": secret.id, "title": "Quick three"}, **XHR).status_code == 404
     assert list(Post.objects.filter(title__startswith="Quick").values_list("title", "workspace")) == [
         ("Quick one", ella.id)
     ]
@@ -468,7 +469,11 @@ def test_after_switching_the_other_client_accepts_new_content(editor, bruno):
 def test_viewer_of_the_current_workspace_gets_no_new_buttons(org, ella, bruno):
     viewer = member(make_user("viewer@example.invalid"), org, ella, role="viewer")
     html = login(viewer).get(BOARD).content.decode()
-    assert "+ New idea" not in html and 'id="quick-idea"' not in html and 'id="jrc-new-idea"' not in html
+    assert (
+        "data-open-new-content" not in html
+        and 'id="jrc-new-content"' not in html
+        and 'class="board-column-add"' not in html
+    )
 
 
 def test_api_creates_only_in_the_key_workspace(org, ella, bruno):

@@ -5,6 +5,7 @@
 <link rel="stylesheet" href="{% static 'jrc_production/detail-edit.css' %}">
 <link rel="stylesheet" href="{% static 'jrc_production/content-tabs.css' %}">
 <link rel="stylesheet" href="{% static 'jrc_production/board.css' %}">
+<link rel="stylesheet" href="{% static 'jrc_production/stage-move.css' %}">
 {# P2-B08: tabs switch without a page load, so every tab's styles are here from the start. #}
 <link rel="stylesheet" href="{% static 'jrc_thumbnails/thumbnail.css' %}">
 <link rel="stylesheet" href="{% static 'jrc_production/shotlist.css' %}">
@@ -43,7 +44,6 @@
                 {% endif %}
             </div>
             <div class="flex flex-wrap gap-2">
-                <span class="rounded-full bg-accent-50 px-3 py-1.5 text-sm font-medium text-accent-800">{{ pipeline_stage|title }}</span>
                 <span class="rounded-full bg-stone-100 px-3 py-1.5 text-sm font-medium text-stone-700">{{ post.get_status_display }}</span>
             </div>
         </div>
@@ -54,16 +54,20 @@
             <div>{% timezone workspace.effective_timezone %}
                 {% if can_edit_proposal %}
                 <form data-proposal-form action="{% url 'jrc_production:proposed_date' workspace_id=workspace.id post_id=post.id %}">{% csrf_token %}
-                    <label for="content-proposed-date" class="text-xs text-stone-500">Proposed publish date</label>
-                    <input id="content-proposed-date" name="proposed_publish_at" type="datetime-local" value="{{ post.proposed_publish_at|date:'Y-m-d\TH:i' }}" class="content-category">
+                    <label for="content-proposed-date" class="block text-xs text-stone-500">Proposed publish date</label>
+                    <input id="content-proposed-date" name="proposed_publish_at" type="datetime-local" value="{{ post.proposed_publish_at|date:'Y-m-d\TH:i' }}" class="content-field">
                     <p class="mt-1 text-xs text-stone-500">{{ workspace.effective_timezone }} · Proposal only</p>
                     <div class="proposal-actions"><button class="detail-button" type="submit">Save date</button><button class="detail-button" type="button" data-clear-proposal>Clear</button></div>
                 </form>
                 {% else %}<p class="text-xs text-stone-400">Publish date</p><p class="mt-1 text-sm font-medium text-stone-700">{% if post.scheduled_at %}{{ post.scheduled_at|date:"M j, Y · g:i A" }}{% elif post.proposed_publish_at %}Proposed · {{ post.proposed_publish_at|date:"M j, Y · g:i A" }}{% else %}Not set{% endif %}</p>{% endif %}
             {% endtimezone %}</div>
-            <div><label for="content-category" class="text-xs text-stone-400">Category</label>{% if can_edit_posts %}
-                <form data-category-form action="{% url 'jrc_production:category' workspace_id=workspace.id post_id=post.id %}">{% csrf_token %}<select id="content-category" name="category" class="content-category" data-saved="{{ post.category_id|default:'' }}"><option value="">None</option>{% for category in content_categories %}<option value="{{ category.pk }}" {% if post.category_id == category.pk %}selected{% endif %}>{{ category.name }}</option>{% endfor %}</select></form>
-                {% else %}<p class="mt-1 text-sm font-medium text-stone-700">{{ post.category.name|default:"None" }}</p>{% endif %}</div>
+            {# P2-B25 (JRC-48): Stage in place of Category; a change is a move like a drag on the board (stage-move.js). #}
+            <div class="min-w-0" data-stage-field data-url="{% url 'jrc_production:board_actions' %}" data-post="{{ post.id }}" data-stage="{{ pipeline_stage }}" data-can-approve="{{ can_approve_stage|yesno:'1,0' }}" data-moves="{{ stage_moves|join:' ' }}" data-title="{{ post.title|default:'Untitled content' }}">
+                {% if stage_moves %}<label for="content-stage" class="block text-xs text-stone-400">Stage</label>
+                <select id="content-stage" class="content-field">{% for value, label in stage_choices %}<option value="{{ value }}" {% if value == pipeline_stage %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+                <p role="status" aria-live="polite" class="stage-status" data-stage-status></p>
+                {% else %}<p class="text-xs text-stone-400">Stage</p><p class="mt-1 text-sm font-medium text-stone-700" data-stage-label>{{ pipeline_stage_label }}</p>{% endif %}
+            </div>
         </div>
     </header>
 
@@ -84,9 +88,11 @@
     </div>
 
     <div id="content-panel" data-content-panel>{% include "jrc_production/_detail_panel.html" %}</div>
+    {% if stage_moves %}{% include "jrc_production/_stage_move_dialog.html" %}{% endif %}
 </div>
 {% endblock %}
 {% block extra_js %}
+<script src="{% static 'jrc_production/stage-move.js' %}" nonce="{{ request.csp_nonce }}"></script>
 <script src="{% static 'jrc_production/detail-edit.js' %}" nonce="{{ request.csp_nonce }}"></script>
 <script src="{% static 'jrc_production/content-tabs.js' %}" nonce="{{ request.csp_nonce }}"></script>
 <script src="{% static 'jrc_production/channel-tags.js' %}" nonce="{{ request.csp_nonce }}"></script>

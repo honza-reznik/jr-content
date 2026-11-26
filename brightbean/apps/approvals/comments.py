@@ -257,6 +257,7 @@ def get_visible_comments(posts, user, workspace):
             post__trashed_at__isnull=True,
             deleted_at__isnull=True,
         )
+        .filter(text_version__trashed_at__isnull=True)
         .select_related("author", "post", "text_version__document", "shotlist_version")
         .order_by("created_at")
     )

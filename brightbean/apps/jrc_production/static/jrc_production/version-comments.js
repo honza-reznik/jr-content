@@ -21,13 +21,14 @@
         var editor = document.getElementById("script-panel");
         var card = panel.closest("[data-caption-channel]");
         if (editor && editor.querySelector("#script-reload")?.disabled) throw new Error("Wait for the selected version to load before commenting.");
+        if (card && card.dataset.versionBusy === "true") throw new Error("Wait for the selected version to load before commenting.");
         if (data.get("action") !== "resolve") {
           if (editor && (panel.dataset.kind === "script" || panel.dataset.kind === "concept")) {
             data.set("text_version", editor.dataset.commentVersion || "");
             data.set("revision", editor.dataset.commentRevision || "0");
-          } else if (card && card.dataset.base) {
-            data.set("text_version", card.dataset.base);
-            data.set("revision", card.dataset.revision || "0");
+          } else if (card && (card.dataset.commentVersion || card.dataset.base)) {
+            data.set("text_version", card.dataset.commentVersion || card.dataset.base);
+            data.set("revision", card.dataset.commentRevision || card.dataset.revision || "0");
           } else if (panel.dataset.kind === "shotlist") {
             var list = document.querySelector("[data-shotlist-current-format]");
             data.set("shotlist_version", list ? list.dataset.commentVersion : panel.dataset.version);

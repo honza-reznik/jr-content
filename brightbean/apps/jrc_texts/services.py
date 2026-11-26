@@ -22,7 +22,7 @@ from apps.members.access import effective_workspace_membership
 from apps.members.models import WorkspaceMembership
 
 from .content import normalize_content
-from .models import TextDocument, TextVersion
+from .models import TextDocument, TextVersion, TextVersionEvent
 
 
 class ConflictError(Exception):
@@ -49,6 +49,8 @@ def can_edit_text(post, membership):
 def _authorize(document, user, *, write=False):
     if document.post.trashed_at is not None:
         raise PermissionDenied("This content is in Trash. Restore it before opening its texts.")
+    if document.platform_post_id and not PlatformPost.objects.filter(pk=document.platform_post_id).exists():
+        raise PermissionDenied("This output is in Trash. Restore it before opening its texts.")
     membership = content_membership(document.post.workspace, user)
     if write and not can_edit_text(document.post, membership):
         raise PermissionDenied("You cannot edit texts for this post.")
@@ -229,7 +231,7 @@ def edit(version_id, user, *, source="editor"):
         draft.delete()
     return TextVersion.objects.create(
         document=document,
-        number=base.number + 1,
+        number=_next_number(document),
         based_on=base,
         content=base.content,
         text=base.text,
@@ -449,6 +451,12 @@ def is_open_for(version, user, device, now=None):
         or now - version.edited_at > AMEND_WINDOW
     ):
         return False
+    if (
+        version.document.events.filter(created_at__gte=version.edited_at)
+        .exclude(version_id=version.pk, action__in=["duplicate", "latest"])
+        .exists()
+    ):
+        return False
     if version.comments.exists():
         return False
     return not ApprovalAction.objects.filter(
@@ -493,7 +501,7 @@ def _autosave(document, user, *, content, text, base_version_id, revision, devic
         base.save(update_fields=["content", "text", "revision", "edited_at", "finalized_at"])
         return AutosaveResult(base, False, True, None, [])
     # Numbers never collide with a draft another writer (REST, MCP) holds inside its transaction.
-    number = (document.versions.aggregate(number=Max("number"))["number"] or 0) + 1
+    number = _next_number(document)
     version = TextVersion.objects.create(
         document=document,
         number=number,
@@ -650,3 +658,130 @@ def name_version(version_id, user, name):
         TextVersionLabel.objects.update_or_create(version=version, defaults={"name": name})
         TextVersionNameChange.objects.create(version=version, old_name=old_name, new_name=name, user=user)
     return name
+
+
+def _next_number(document):
+    # Trash and permanent deletion must never make a number available again.
+    saved = TextVersion.all_objects.filter(document=document).aggregate(value=Max("number"))["value"] or 0
+    recorded = document.events.aggregate(value=Max("number"))["value"] or 0
+    return max(saved, recorded) + 1
+
+
+def _record(version, user, action):
+    document = version.document
+    TextVersionEvent.objects.create(
+        post=document.post,
+        document=document,
+        version=version,
+        number=version.number,
+        kind=document.kind,
+        output_label=document.platform_post.output_title[:255] if document.platform_post_id else "",
+        action=action,
+        user=user,
+    )
+
+
+def _action_version(version_id, user, *, trashed=False):
+    # Same lock order as all autosaves: post, then document, then version.
+    try:
+        document_id, post_id = (
+            TextVersion.all_objects.filter(pk=version_id).values_list("document_id", "document__post_id").get()
+        )
+    except TextVersion.DoesNotExist as exc:
+        raise ConflictError("This version no longer exists. Reload the text.") from exc
+    Post.objects.select_for_update().get(pk=post_id)
+    document = _document(document_id, user, write=True)
+    try:
+        version = (
+            TextVersion.all_objects.select_for_update(of=("self",))
+            .select_related("document__platform_post")
+            .get(
+                pk=version_id,
+                state=TextVersion.State.FINAL,
+                trashed_at__isnull=not trashed,
+            )
+        )
+    except TextVersion.DoesNotExist as exc:
+        raise ConflictError("This version changed in another place. Reload the text.") from exc
+    if document.versions.filter(state=TextVersion.State.DRAFT).exists():
+        raise ConflictError("Someone is editing this text. Save or discard their draft first.")
+    return version
+
+
+def _sync_caption(document):
+    if document.kind != TextDocument.Kind.CAPTION:
+        return []
+    before = reviewed_content(document.post)
+    latest = document.versions.filter(state=TextVersion.State.FINAL).order_by("-number").first()
+    variant = PlatformPost.objects.select_for_update().get(pk=document.platform_post_id)
+    if variant.platform_specific_caption == latest.text:
+        return []
+    if variant.social_account.caption_wire_length(latest.text) > variant.social_account.char_limit:
+        raise ValidationError("This caption exceeds the output's current character limit.")
+    variant.platform_specific_caption = latest.text
+    variant.save(update_fields=["platform_specific_caption", "updated_at"])
+    return return_edited_to_review(document.post, before)
+
+
+@transaction.atomic
+def version_action(version_id, user, action, *, device=None):
+    """Explicit actions close older autosave windows; a UI copy opens its own window.
+
+    Making an older text latest appends a copy with a new number: immutable saved versions,
+    their comments and references keep their original identities.
+    """
+    if not isinstance(action, str) or action not in {"duplicate", "latest", "trash"}:
+        raise ValidationError("Choose a valid version action.")
+    device = clean_device(device) if device is not None else ""
+    version = _action_version(version_id, user)
+    document = version.document
+    if (
+        action == "latest"
+        and document.versions.filter(state=TextVersion.State.FINAL).order_by("-number").first() == version
+    ):
+        raise ValidationError("This version is already the latest.")
+    if action == "trash":
+        if document.versions.filter(state=TextVersion.State.FINAL).count() <= 1:
+            raise ValidationError("The only saved version cannot be moved to Trash.")
+        version.trashed_at = timezone.now()
+        version.save(update_fields=["trashed_at"])
+        _record(version, user, "trash")
+    else:
+        copied = TextVersion.objects.create(
+            document=document,
+            number=_next_number(document),
+            state=TextVersion.State.FINAL,
+            content=version.content,
+            text=version.text,
+            based_on=version,
+            created_by=user,
+            finalized_at=timezone.now(),
+            device=device,
+            edited_at=timezone.now() if device else None,
+        )
+        if version.name:
+            from .models import TextVersionLabel
+
+            TextVersionLabel.objects.create(version=copied, name=version.name)
+        _record(copied, user, action)
+        notify_text_version(copied, user)
+        version = copied
+    returned = _sync_caption(document)
+    return version, returned
+
+
+@transaction.atomic
+def manage_version_trash(version_id, user, *, permanently=False):
+    version = _action_version(version_id, user, trashed=True)
+    _record(version, user, "purge" if permanently else "restore")
+    if permanently:
+        # Clear references without modifying any saved content; the database trigger permits
+        # precisely removing a link to a version already in Trash.
+        version.comments.all().delete()
+        version.delete()
+    else:
+        version.trashed_at = None
+        version.save(update_fields=["trashed_at"])
+        # Restoring retains the version's number; restoring the newest also restores its text.
+        _sync_caption(version.document)
+    return version.document.post

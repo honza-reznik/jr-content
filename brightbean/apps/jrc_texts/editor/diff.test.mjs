@@ -106,3 +106,12 @@ test('long texts finish or report complexity within a bounded time', () => {
   assert.throws(() => compareDocs(doc(para(text(words))), doc(para(text(unrelated)))), /too complex/)
   assert.ok(performance.now() - started < 3000, 'Long documents must not freeze the browser')
 })
+
+test('highlight-only changes are visible and hostile highlights never become CSS', () => {
+  const source = doc(para(text('Same words')))
+  const marked = color => doc(para(text('Same words', [{ type: 'highlightColor', attrs: { color } }])))
+  const result = compareDocs(source, marked('#fef08a'))
+  assert.match(result.html, /background-color:#fef08a/)
+  assert.match(result.html, /<del>/)
+  assert.doesNotMatch(compareDocs(source, marked('red;background:url(x)')).html, /url\(/)
+})

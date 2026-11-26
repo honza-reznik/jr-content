@@ -12,9 +12,11 @@ from apps.jrc_channels.models import ChannelProfile
 from apps.members.access import effective_workspace_membership
 from apps.members.note_visibility import note_audience
 from apps.members.permissions import (
+    can_decide_at_step,
     can_publish_directly,
     can_schedule,
     can_unschedule,
+    client_approval_required,
     is_planned,
     release_blocker,
     review_available,
@@ -49,6 +51,42 @@ def pipeline_stage(post):
     return _STATUS_TO_STAGE[status]
 
 
+# P2-B25 (JRC-28): the detail tab of each phase, in the order the content goes through them.
+_WAITING_FOR_APPROVAL = {PlatformPost.Status.PENDING_REVIEW, PlatformPost.Status.PENDING_CLIENT}
+_APPROVED_OR_LATER = {PipelineStage.APPROVED, PipelineStage.READY, PipelineStage.PUBLISHED}
+
+
+def latest_phase_tab(post):
+    """The detail tab of the last phase the content has reached (JRC-28).
+
+    A detail opened without a chosen tab (a board card, the calendar) lands where the work is:
+    Publish once every output is approved or later, Approval while anything waits for a decision,
+    Content (the ``video`` tab) once the whole shotlist is checked off (it has been shot), Shotlist
+    while it has shots to do, Script once there is a script, otherwise the Concept. Links to a
+    specific tab (Copy link) are not affected.
+    """
+    from apps.jrc_texts.models import TextDocument, TextVersion
+
+    from .models import ShotlistItem
+
+    if {variant.status for variant in post.platform_posts.all()} & _WAITING_FOR_APPROVAL:
+        return "approval"
+    if pipeline_stage(post) in _APPROVED_OR_LATER:
+        return "publish"
+    # The thumbnail line belongs to every shotlist; the content has a shotlist once it has a shot.
+    lines = list(post.jrc_shotlist_items.values_list("kind", "is_done"))
+    if any(kind == ShotlistItem.Kind.ITEM for kind, _done in lines):
+        return "video" if all(done for _kind, done in lines) else "shotlist"
+    has_script = (
+        TextVersion.objects.filter(
+            document__post=post, document__kind=TextDocument.Kind.SCRIPT, state=TextVersion.State.FINAL
+        )
+        .exclude(text="")
+        .exists()
+    )
+    return "script" if has_script else "concept"
+
+
 MAX_DESCRIPTION = 5000
 
 
@@ -70,6 +108,82 @@ def initial_stages(membership):
     return stages
 
 
+MAX_SCRIPT = 50000
+
+
+def _chosen_outputs(workspace, choices):
+    """Enabled channel + format pairs from ``"<account>"`` / ``"<account>:<format>"`` choices, in channel order.
+
+    A bare account means the platform's default format (the older New content page sends those).
+    Any choice that is not an enabled channel of this client or a format it offers is refused.
+    """
+    from apps.composer import output_formats
+
+    channels = list(
+        ChannelProfile.objects.filter(social_account__workspace=workspace, is_enabled=True)
+        .select_related("social_account")
+        .order_by("created_at", "social_account_id")
+    )
+    # The formats a channel offers are set in its settings (P2-B26).
+    by_id = {str(channel.social_account_id): channel.social_account for channel in channels}
+    wanted = []
+    for value in choices:
+        account_id, _, output_format = str(value).partition(":")
+        account = by_id.get(account_id)
+        if account is None:
+            raise ValidationError("Choose enabled channels of this client.")
+        output_format = output_format or output_formats.channel_default(account)
+        if output_format not in output_formats.channel_formats(account):
+            raise ValidationError("Choose a format this channel offers.")
+        if (account.pk, output_format) not in wanted:
+            wanted.append((account.pk, output_format))
+    order = {channel.social_account_id: index for index, channel in enumerate(channels)}
+    wanted.sort(key=lambda pair: (order[pair[0]], output_formats.format_sort_key(pair[1])))
+    return [(by_id[str(account_id)], output_format) for account_id, output_format in wanted]
+
+
+def output_options(workspace, taken=()):
+    """Enabled channel + format pairs of a client, for choosing outputs (P2-B14, P2-B23).
+
+    The "+" of the output tags on the detail (``addable_outputs``, without the ``taken`` ones) and
+    the New content window offer the same list.
+    """
+    from apps.composer import output_formats
+
+    taken = set(taken)
+    options = []
+    channels = list(
+        ChannelProfile.objects.filter(social_account__workspace=workspace, is_enabled=True)
+        .select_related("social_account")
+        .order_by("social_account__account_name", "social_account_id")
+    )
+    group_labels = _channel_labels(channels)
+    for channel in channels:
+        account = channel.social_account
+        for output_format, name in output_formats.channel_formats(account).items():
+            if (account.pk, output_format) in taken:
+                continue
+            platform_name = (
+                channel.display_name or account.account_name
+                if account.platform == "custom"
+                else account.get_platform_display()
+            )
+            options.append(
+                {
+                    "value": f"{account.pk}:{output_format}",
+                    "account": account,
+                    "output_format": output_format,
+                    "format_name": name,
+                    "name": name,
+                    "channel_name": channel.display_name or account.account_name,
+                    # P2-B25: a channel's group is named by platform and name, unmistakably.
+                    "group_label": group_labels[account.pk],
+                    "label": f"{platform_name} · {name}",
+                }
+            )
+    return options
+
+
 @transaction.atomic
 def create_content(
     workspace,
@@ -80,16 +194,21 @@ def create_content(
     description="",
     stage=ProductionStage.IDEA,
     publish_at=None,
+    script="",
+    shotlist=(),
 ):
-    """Create content with only explicitly selected enabled channels (none by default).
+    """Create content with only explicitly selected enabled outputs (none by default).
 
-    P2-B03: the one creation path of the quick idea, the New idea window and the New content page.
-    ``description`` becomes version 1 of the Concept. ``stage`` (default Idea) is reached by a move
-    from Idea under the board's rules (``initial_stages`` / ``move_content``), so Review needs a
-    channel and Ready a planner, a channel and a future ``publish_at``. For the other stages
-    ``publish_at`` is stored as the proposed publication date. Nothing is saved when any step fails.
+    P2-B03: the one creation path of the New content window and the New content page.
+    ``social_account_ids`` are output choices, ``"<account>:<format>"`` or a bare account for its
+    default format (P2-B23). ``description`` becomes version 1 of the Concept, ``script`` version 1
+    of the Script and each ``shotlist`` line one shotlist item (the window's Concept / Script /
+    Shotlist tabs). ``stage`` (default Idea) is reached by a move from Idea under the board's rules
+    (``initial_stages`` / ``move_content``), so Review needs a channel and Ready a planner, a channel
+    and a future ``publish_at``. For the other stages ``publish_at`` is stored as the proposed
+    publication date. Nothing is saved when any step fails.
     """
-    from apps.composer.services import create_post
+    from apps.composer.services import add_platform_post, create_post
 
     membership = content_membership(workspace, user)
     if not can_create_content(membership):
@@ -101,32 +220,19 @@ def create_content(
     description = (description or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if len(description) > MAX_DESCRIPTION:
         raise ValidationError(f"Keep the description under {MAX_DESCRIPTION:,} characters.")
+    script = (script or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(script) > MAX_SCRIPT:
+        raise ValidationError(f"Keep the script under {MAX_SCRIPT:,} characters.")
+    shotlist = [line.strip() for line in shotlist if line.strip()]
+    if (script or shotlist) and not membership.effective_permissions.get("create_posts", False):
+        # Clients start content with a concept; scripts and shotlists are team work (can_edit_text).
+        raise ValidationError("Your role can start content with a concept only. Leave the script and shotlist empty.")
     stage = stage or ProductionStage.IDEA
     if stage not in initial_stages(membership):
         raise ValidationError("Choose a stage this content can start in.")
     if publish_at is not None and timezone.is_naive(publish_at):
         raise ValidationError("Choose a valid publication date and time.")
-    from apps.composer.output_formats import channel_default, channel_formats
-    from apps.composer.services import add_platform_post
-
-    choices = [parse_output_choice(value) for value in social_account_ids]
-    ids = {account_id for account_id, _ in choices}
-    channels = list(
-        ChannelProfile.objects.filter(social_account__workspace=workspace, is_enabled=True)
-        .select_related("social_account")
-        .order_by("created_at", "social_account_id")
-    )
-    selected = [channel.social_account for channel in channels if str(channel.social_account_id) in ids]
-    if {str(account.pk) for account in selected} != ids:
-        raise ValidationError("Choose enabled channels of this client.")
-    accounts = {str(account.pk): account for account in selected}
-    outputs = set()
-    for account_id, output_format in choices:
-        account = accounts[account_id]
-        output_format = output_format or channel_default(account)
-        if output_format not in channel_formats(account):
-            raise ValidationError("Choose a format this channel offers.")
-        outputs.add((account_id, output_format))
+    outputs = _chosen_outputs(workspace, social_account_ids)
     post = create_post(
         workspace=workspace,
         title=title,
@@ -135,13 +241,21 @@ def create_content(
         social_accounts=[],
         proposed_publish_at=None if stage == PipelineStage.READY else publish_at,
     )
+    for account, output_format in outputs:
+        add_platform_post(post, account, output_format=output_format)
     PostProduction.objects.create(post=post, stage_changed_by=user)
-    for account_id, output_format in sorted(outputs):
-        add_platform_post(post, accounts[account_id], output_format=output_format)
     if description:
         from apps.jrc_texts.services import create_initial_concept
 
         create_initial_concept(post, user, description)
+    if script:
+        from apps.jrc_texts.services import create_document, plain_text_to_content
+
+        create_document(post.pk, user, kind="script", content=plain_text_to_content(script))
+    if shotlist:
+        from .shotlist import add_initial_items
+
+        add_initial_items(post, user, shotlist)
     if stage != ProductionStage.IDEA:
         try:
             post = move_content(
@@ -272,37 +386,35 @@ def add_content_channel(post, account_id, user, output_format=""):
     return variant
 
 
-def addable_outputs(post):
-    """Enabled channel + format pairs the content does not have yet, for the "+" of the output tags."""
-    from apps.composer import output_formats
+def _channel_labels(channels):
+    """One unmistakable name per channel for the output field (P2-B25): platform and channel name
+    ("Instagram · Ella", a custom channel by its own name), with the handle or a short ID where two
+    channels would otherwise read the same."""
+    from collections import Counter
 
-    taken = set(PlatformPost.all_objects.filter(post=post).values_list("social_account_id", "output_format"))
-    options = []
-    channels = (
-        ChannelProfile.objects.filter(social_account__workspace=post.workspace, is_enabled=True)
-        .select_related("social_account")
-        .order_by("social_account__account_name", "social_account_id")
-    )
+    accounts = {channel.social_account_id: channel.social_account for channel in channels}
+    base = {}
     for channel in channels:
         account = channel.social_account
-        for output_format, name in output_formats.channel_formats(account).items():
-            if (account.pk, output_format) in taken:
-                continue
-            platform_name = (
-                channel.display_name or account.account_name
-                if account.platform == "custom"
-                else account.get_platform_display()
-            )
-            options.append(
-                {
-                    "value": f"{account.pk}:{output_format}",
-                    "account": account,
-                    "output_format": output_format,
-                    "channel_name": channel.display_name or account.account_name,
-                    "label": f"{platform_name} · {name}",
-                }
-            )
-    return options
+        name = channel.display_name or account.account_name
+        platform = account.get_platform_display()
+        base[account.pk] = name if account.platform == "custom" or name == platform else f"{platform} · {name}"
+    repeated = Counter(base.values())
+    labels = {
+        pk: f"{label} · {accounts[pk].account_handle}" if repeated[label] > 1 and accounts[pk].account_handle else label
+        for pk, label in base.items()
+    }
+    # Still the same (no handle, or the same handle): the start of the channel's ID tells them apart.
+    repeated = Counter(labels.values())
+    return {pk: f"{label} · {str(pk)[:8]}" if repeated[label] > 1 else label for pk, label in labels.items()}
+
+
+def addable_outputs(post):
+    """Enabled channel + format pairs the content does not have yet, for the "+" of the output tags."""
+    # Outputs moved to Trash (P2-B26) still hold their channel + format; they are restored, not added again.
+    return output_options(
+        post.workspace, PlatformPost.all_objects.filter(post=post).values_list("social_account_id", "output_format")
+    )
 
 
 def parse_output_choice(value):
@@ -359,41 +471,236 @@ def can_decide(post, membership, statuses=None, *, approving=False):
     return bool(pending) and all(can_decide_at_step(membership, step, approving=approving) for step in pending)
 
 
+# P2-B23 (JRC-6): one rule says both whether a move is offered and, when it is not, why. Each
+# refusal names the cause and what to do about it; ``available_moves`` lists the stages without one.
+_IN_REVIEW = {"pending_review", "pending_client", "on_hold"}
+_WENT_OUT = {"publishing", "published", "partially_published", "failed"}
+_BACK_TO_EDITING = {"changes_requested", "rejected", "approved", "scheduled"}
+
+
+def _role_name(membership):
+    custom = getattr(membership, "custom_role", None)
+    if custom is not None:
+        return custom.name
+    return (getattr(membership, "workspace_role", "") or "member").replace("_", " ")
+
+
+def _person(user):
+    return getattr(user, "display_name", "") or "its author"
+
+
+class _MoveFacts:
+    """What the move rule reads about one content and one member, read once for all eight stages."""
+
+    def __init__(self, post, membership):
+        self.post = post
+        self.membership = membership
+        self.children = list(post.platform_posts.all())
+        self.statuses = {pp.status for pp in self.children}
+        self.stage = pipeline_stage(post)
+        permissions = membership.effective_permissions
+        self.may_create = can_create_content(membership)
+        self.can_edit = self.may_create and (
+            post.author_id == membership.user_id or permissions.get("edit_others_posts", False)
+        )
+        self.planned_locked = any(is_planned(pp) for pp in self.children) and not can_unschedule(membership, post)
+
+    def allowed(self, stage):
+        """The transitions the service authorizes (formerly the body of ``available_moves``)."""
+        statuses, children, can_edit = self.statuses, self.children, self.can_edit
+        if stage in ProductionStage.values:
+            if self.planned_locked:
+                # P1-B36: back to a production stage turns planned copies into drafts (their time
+                # dropped); only a planner may take content out of the plan.
+                return False
+            if can_edit and statuses <= {"draft"} and stage != self.stage:
+                return True
+            # Content that left production returns through Editing (changes requested, rejected,
+            # approved or planned content).
+            return (
+                stage == ProductionStage.EDITING
+                and bool(children)
+                and can_edit
+                and statuses <= {"draft", *_BACK_TO_EDITING}
+                and bool(statuses & _BACK_TO_EDITING)
+            )
+        if stage == PipelineStage.REVIEW:
+            # P1-B32: no review step in "No approvals" (the same rule refuses it in the service).
+            return (
+                bool(children)
+                and can_edit
+                and statuses <= {"draft", "changes_requested", "rejected"}
+                and review_available(self.post.workspace)
+            )
+        if stage == PipelineStage.APPROVED:
+            return can_decide(self.post, self.membership, statuses, approving=True)
+        if stage == PipelineStage.READY:
+            # P1-B27: Ready (planned) straight from a draft only where the approval mode allows it.
+            return (
+                bool(children)
+                and can_schedule(self.membership)
+                and statuses <= {"draft", "approved"}
+                and not any(release_blocker(self.post.workspace, status) for status in statuses)
+            )
+        return False
+
+
+def _went_out_refusal(statuses):
+    if "publishing" in statuses:
+        return "It is being published right now. Wait until publishing finishes, then check it on its Publish tab."
+    if statuses & {"published", "partially_published"}:
+        return "It has already been published, so it cannot move back. Published content stays in Published."
+    return (
+        "Its publication failed. Open the content and plan the publication again, "
+        "or mark it as published on its Publish tab."
+    )
+
+
+def _waiting_refusal(facts, *, target):
+    """Content waiting for a decision: who decides now and what follows."""
+    statuses, membership = facts.statuses, facts.membership
+    if "on_hold" in statuses:
+        return "It is on hold at the client's request. It can move again once the client continues the review."
+    step = "pending_client" if "pending_client" in statuses else "pending_review"
+    waiting_for = "the client's approval" if step == "pending_client" else "approval by the team"
+    if target == PipelineStage.REVIEW:
+        return f"It is already in Review, waiting for {waiting_for}."
+    if can_decide_at_step(membership, step):
+        action = "Approve it, or request changes on its Approval tab"
+    elif can_decide_at_step(membership, step, approving=True):
+        # P2-B30: an organization owner/admin approves on behalf of the client; changes stay the client's.
+        action = "You can approve it for the client on its Approval tab; only the client can request changes"
+    elif step == "pending_client" and client_approval_required(facts.post.workspace):
+        action = "Only the client can approve it or request changes now"
+    else:
+        action = "Ask someone who approves for the team (an owner or a manager) to approve it or request changes"
+    return (
+        f"It is waiting for {waiting_for}. {action}. After a change request it goes back to Editing, "
+        "and from there it can move to any production stage."
+    )
+
+
+def _decision_refusal(facts):
+    """Why this member may not approve now."""
+    statuses, membership = facts.statuses, facts.membership
+    if getattr(membership, "workspace_role", "") == "viewer" or not membership.effective_permissions.get(
+        "approve_posts", False
+    ):
+        return (
+            f"Your role ({_role_name(membership)}) cannot approve content. "
+            "Approvals are made by owners, managers and, at the client step, the client."
+        )
+    if not facts.children:
+        return "Add a channel and send the content to Review first. Only content waiting for approval can be approved."
+    if statuses <= {"approved"}:
+        return "It is already approved."
+    if statuses & _WENT_OUT:
+        return _went_out_refusal(statuses)
+    if "scheduled" in statuses:
+        return "It is already approved and planned for publication."
+    if "on_hold" in statuses:
+        return _waiting_refusal(facts, target=PipelineStage.APPROVED)
+    if not statuses <= {"pending_review", "pending_client", "approved"}:
+        if not review_available(facts.post.workspace):
+            return "This client works without approvals, so nothing needs approving. Move it to Ready to publish."
+        return "Send it to Review first. Only content waiting for approval can be approved."
+    if "pending_client" in statuses and client_approval_required(facts.post.workspace):
+        return "The team has approved it. Now it waits for the client's approval, which only the client can give."
+    return (
+        "It is waiting for approval by the team first. The client approves after the team, and you will be asked then."
+    )
+
+
+def _move_refusal(facts, stage):
+    if facts.allowed(stage):
+        return ""
+    statuses, membership = facts.statuses, facts.membership
+    label = PipelineStage(stage).label
+    if stage == PipelineStage.PUBLISHED:
+        return (
+            "Content gets to Published when it is marked as published on its Publish tab "
+            "(or published automatically). Moving it there by hand is not possible."
+        )
+    if stage == PipelineStage.APPROVED:
+        return _decision_refusal(facts)
+    if stage == facts.stage and stage != PipelineStage.REVIEW:
+        return f"It is already in {label}."
+    if stage == PipelineStage.READY:
+        if not facts.children:
+            return "Add a channel first. Only content with a channel can be planned for publication."
+        if not can_schedule(membership):
+            return (
+                f"Your role ({_role_name(membership)}) cannot plan publications. "
+                "Owners and managers move content to Ready to publish."
+            )
+        if statuses & _WENT_OUT:
+            return _went_out_refusal(statuses)
+        for status in sorted(statuses):
+            reason = release_blocker(facts.post.workspace, status)
+            if reason:
+                hint = " Drag it to Approved to send it for approval." if status == "draft" else ""
+                return f"It cannot be planned yet. {reason}{hint}"
+        if "scheduled" in statuses:
+            return "Part of it is already planned. Plan the remaining outputs or change the dates on its Publish tab."
+        return "It cannot be planned from its current state. Open the content and check its outputs."
+    # Production stages and Review need the right to edit this content.
+    if not facts.may_create:
+        return (
+            f"Your role ({_role_name(membership)}) can view content but not change it. "
+            "Ask an owner or a manager for a role that can edit content."
+        )
+    if not facts.can_edit:
+        return (
+            f"Only {_person(facts.post.author)} (the author) or someone who may edit other people's content "
+            "(an owner, a manager or an editor) can move it."
+        )
+    if stage == PipelineStage.REVIEW:
+        if not review_available(facts.post.workspace):
+            return (
+                "This client works without approvals, so there is no Review step. "
+                "Move it to Ready to publish when it is done."
+            )
+        if not facts.children:
+            return "Add a channel before moving content to Review or later stages."
+    if statuses & _WENT_OUT:
+        return _went_out_refusal(statuses)
+    if statuses & _IN_REVIEW:
+        return _waiting_refusal(facts, target=stage)
+    if stage in ProductionStage.values and facts.planned_locked:
+        return (
+            "It is planned for publication. Only someone who may plan publications (an owner or a manager) "
+            "can take it out of the plan and back to production."
+        )
+    if stage == PipelineStage.REVIEW and statuses & {"approved", "scheduled"}:
+        return "It is already approved. To have it reviewed again, move it back to Editing first."
+    if stage in ProductionStage.values and statuses & _BACK_TO_EDITING:
+        if "changes_requested" in statuses:
+            cause = "Changes were requested, so it"
+        elif "rejected" in statuses:
+            cause = "It was rejected, so it"
+        elif "scheduled" in statuses:
+            cause = "It is planned for publication, so it"
+        else:
+            cause = "It is approved, so it"
+        return f"{cause} goes back to Editing first. Move it to Editing, then on to {label}."
+    return f"It cannot move to {label} from {PipelineStage(facts.stage).label}."
+
+
+def move_refusal(post, membership, stage):
+    """Why ``membership`` may not move ``post`` to ``stage`` now, as a sentence with advice; "" when it may.
+
+    The same rule as ``available_moves`` (both read ``_MoveFacts.allowed``), used by the board, the
+    content detail, REST and MCP to explain a refused move instead of a general "not allowed".
+    """
+    if stage not in PipelineStage.values:
+        return "Choose a valid stage."
+    return _move_refusal(_MoveFacts(post, membership), stage)
+
+
 def available_moves(post, membership):
     """Offer exactly the transitions the service will authorize for this snapshot."""
-    children = list(post.platform_posts.all())
-    statuses = {pp.status for pp in children}
-    permissions = membership.effective_permissions
-    can_edit = can_create_content(membership) and (
-        post.author_id == membership.user_id or permissions.get("edit_others_posts", False)
-    )
-    moves = []
-    if can_edit and statuses <= {"draft"}:
-        moves.extend(stage for stage in ProductionStage.values if stage != pipeline_stage(post))
-    if children and can_edit and statuses <= {"draft", "changes_requested", "rejected", "approved", "scheduled"}:
-        if statuses <= {"draft", "changes_requested", "rejected"}:
-            if review_available(post.workspace):
-                # P1-B32: no review step in "No approvals" (the same rule refuses it in the service).
-                moves.append(PipelineStage.REVIEW)
-            if statuses & {"changes_requested", "rejected"}:
-                moves.append(ProductionStage.EDITING)
-        else:
-            moves.append(ProductionStage.EDITING)
-    if can_decide(post, membership, statuses, approving=True):
-        moves.append(PipelineStage.APPROVED)
-    if (
-        children
-        and can_schedule(membership)
-        and statuses <= {"draft", "approved"}
-        and not any(release_blocker(post.workspace, status) for status in statuses)
-    ):
-        # P1-B27: Ready (planned) straight from a draft only where the approval mode allows it.
-        moves.append(PipelineStage.READY)
-    if any(is_planned(pp) for pp in children) and not can_unschedule(membership, post):
-        # P1-B36: back to a production stage turns planned copies into drafts (their time dropped);
-        # only a planner may take content out of the plan.
-        moves = [stage for stage in moves if stage not in ProductionStage.values]
-    return moves
+    facts = _MoveFacts(post, membership)
+    return [stage for stage in PipelineStage.values if facts.allowed(stage)]
 
 
 # Channel copies that may still be planned or marked as published; the approval workflow decides
@@ -461,8 +768,9 @@ def move_content(post, stage, user, *, expected_stage, scheduled_at=None, commen
         raise ValidationError("Choose a valid stage.")
     if not children and stage not in ProductionStage.values:
         raise ValidationError("Add a channel before moving content to Review or later stages.")
-    if stage not in available_moves(post, membership):
-        raise PermissionDenied("You cannot make this move. Check your permissions and the current stage.")
+    refusal = move_refusal(post, membership, stage)
+    if refusal:
+        raise PermissionDenied(refusal)
     if stage in ProductionStage.values:
         for child in children:
             if child.status != "draft":
@@ -603,34 +911,6 @@ def mark_published_manually(post, platform_post_id, user, *, post_url=""):
             post=post, from_stage=previous, to_stage=current, user=user, **note_audience(post.workspace, user)
         )
     return publication
-
-
-@transaction.atomic
-def change_category(post, category_id, user):
-    from apps.composer.models import ContentCategory
-
-    from .models import ContentCategoryChange
-
-    locked = Post.objects.select_for_update(of=("self",)).select_related("workspace", "category").get(pk=post.pk)
-    membership = content_membership(locked.workspace, user)
-    if not can_rename_content(locked, membership):
-        raise PermissionDenied("You cannot edit this content.")
-    category = None
-    if category_id:
-        try:
-            category = ContentCategory.objects.get(pk=category_id, workspace=locked.workspace)
-        except (ContentCategory.DoesNotExist, ValidationError) as exc:
-            raise ValidationError("Choose a category from this workspace.") from exc
-    if locked.category_id != (category.pk if category else None):
-        ContentCategoryChange.objects.create(
-            post=locked,
-            old_name=locked.category.name if locked.category else "",
-            new_name=category.name if category else "",
-            user=user,
-        )
-        locked.category = category
-        locked.save(update_fields=["category", "updated_at"])
-    return category
 
 
 def can_change_proposal(post):

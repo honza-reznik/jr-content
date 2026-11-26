@@ -433,38 +433,75 @@
     }
   });
 
-  // Nested elements must not flicker the drop target. Every upload enters
-  // startNew, which shares validation and the server permission checks.
-  root.querySelectorAll('[data-can-upload="1"]').forEach(function (card) {
-    var zone = card.querySelector("[data-video-drop]");
-    var depth = 0;
-    function highlight(on) {
-      zone.style.backgroundColor = on ? "var(--primary-soft)" : "";
-      zone.style.borderColor = on ? "var(--primary)" : "";
-      zone.dataset.dragging = on ? "1" : "0";
-    }
-    zone.addEventListener("dragenter", function (event) {
-      if (!event.dataTransfer || Array.from(event.dataTransfer.types).indexOf("Files") === -1) return;
-      event.preventDefault(); depth++; highlight(true);
-    });
-    zone.addEventListener("dragover", function (event) {
-      if (!event.dataTransfer || Array.from(event.dataTransfer.types).indexOf("Files") === -1) return;
-      event.preventDefault(); event.dataTransfer.dropEffect = active ? "none" : "copy";
-    });
-    zone.addEventListener("dragleave", function () {
-      depth = Math.max(0, depth - 1); if (!depth) highlight(false);
-    });
-    zone.addEventListener("drop", function (event) {
-      event.preventDefault(); depth = 0; highlight(false); resumeTarget = null;
-      var files = event.dataTransfer && event.dataTransfer.files;
-      if (!files || !files.length) return;
-      if (files.length !== 1) { fail(card, "Drop one video at a time."); return; }
-      startNew(card, files[0]);
-    });
+  // The tab owns the drag lifecycle; only the two explicit destinations accept
+  // files. SRT can also be dropped directly into any expanded version's SRT box.
+  var overlay = root.querySelector("[data-video-overlay]");
+  var dragDepth = 0;
+  function fileDrag(event) {
+    return event.dataTransfer && Array.from(event.dataTransfer.types).indexOf("Files") !== -1;
+  }
+  function currentCard() { return root.querySelector('[data-video-channel]:not(.hidden)'); }
+  function resetDrag() {
+    dragDepth = 0; if (overlay) overlay.hidden = true;
+    root.querySelectorAll('[data-dragging="1"]').forEach(function (el) { delete el.dataset.dragging; });
+  }
+  function srtTarget(event) { return event.target.closest("[data-transcript]"); }
+  function destination(event) { return srtTarget(event) || event.target.closest("[data-video-drop-kind], [data-video-drop]"); }
+  function showOverlay(card) {
+    var data = lastChannels.find(function (c) { return c.key === card.dataset.videoChannel; });
+    overlay.querySelector("[data-video-drop-label]").textContent = "Video → new version for " + data.label;
+    overlay.querySelector("[data-srt-drop-label]").textContent = card.dataset.selectedNumber
+      ? "SRT → subtitles for v" + card.dataset.selectedNumber : "SRT → open a video version first";
+    overlay.hidden = false;
+  }
+  root.addEventListener("dragenter", function (event) {
+    if (!fileDrag(event)) return;
+    event.preventDefault();
+    var card = currentCard();
+    if (!card || card.dataset.canUpload !== "1") return;
+    dragDepth++;
+    // Direct SRT drops remain reachable without a covering overlay.
+    if (srtTarget(event)) overlay.hidden = true;
+    else showOverlay(card);
   });
-  // A file dropped outside a permitted channel must not navigate away.
-  root.addEventListener("dragover", function (event) { event.preventDefault(); });
-  root.addEventListener("drop", function (event) { event.preventDefault(); });
+  root.addEventListener("dragover", function (event) {
+    if (!fileDrag(event)) return;
+    event.preventDefault();
+    var card = currentCard();
+    if (!card || card.dataset.canUpload !== "1") { event.dataTransfer.dropEffect = "none"; return; }
+    var target = destination(event);
+    if (target && target.hasAttribute("data-transcript")) overlay.hidden = true;
+    root.querySelectorAll('[data-dragging="1"]').forEach(function (el) { delete el.dataset.dragging; });
+    if (target) target.dataset.dragging = "1";
+    event.dataTransfer.dropEffect = active || preparing || !target ? "none" : "copy";
+  });
+  root.addEventListener("dragleave", function () {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) resetDrag();
+  });
+  root.addEventListener("drop", function (event) {
+    event.preventDefault();
+    var card = currentCard(), target = destination(event);
+    var files = event.dataTransfer && event.dataTransfer.files;
+    resetDrag(); resumeTarget = null;
+    if (!card || card.dataset.canUpload !== "1" || !files || !files.length) return;
+    if (!target) { fail(card, "Drop the file into the Video or SRT field."); return; }
+    if (files.length !== 1) { fail(card, "Drop one file at a time."); return; }
+    var file = files[0], srt = /\.srt$/i.test(file.name);
+    var kind = target.hasAttribute("data-transcript") ? "srt" : target.dataset.videoDropKind || "video";
+    if (kind === "video" && srt) { fail(card, "This is an SRT file. Drop it into SRT to add subtitles; no video was uploaded."); return; }
+    if (kind === "srt") {
+      if (!srt) { fail(card, "This field accepts .srt subtitles. Drop videos into Video to upload a new version."); return; }
+      var section = target.hasAttribute("data-transcript") ? target
+        : card.querySelector('[data-version="' + CSS.escape(card.dataset.selectedVersion || "") + '"] [data-transcript]');
+      if (!section) { fail(card, "Open a video version before adding its SRT subtitles."); return; }
+      clearError(card);
+      root.dispatchEvent(new CustomEvent("jrc-video:srt", { detail: { target: section, file: file } }));
+    } else startNew(card, file);
+  });
+  root.addEventListener("keydown", function (event) { if (event.key === "Escape") resetDrag(); });
+  window.addEventListener("dragend", resetDrag);
+  window.addEventListener("drop", resetDrag);
 
   root.addEventListener("change", function (event) {
     var input = event.target;
@@ -490,6 +527,9 @@
     if (event.detail && event.detail.panel && !event.detail.panel.contains(root)) return;
     document.removeEventListener("jrc:panel-unload", stop);
     stopped = true;
+    resetDrag();
+    window.removeEventListener("dragend", resetDrag);
+    window.removeEventListener("drop", resetDrag);
     clearTimeout(pollTimer);
     if (active) {
       active.aborted = true;

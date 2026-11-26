@@ -1,4 +1,4 @@
-"""P2-B03: no way into the old composer, the New idea window, the New content page and the board order."""
+"""P2-B03: no way into the old composer, the New content window (P2-B23), the New content page and the board order."""
 
 import re
 from datetime import timedelta
@@ -210,48 +210,46 @@ def test_offered_stages_are_exactly_the_ones_creation_accepts(organization, mode
 # --- the create view: window and page -----------------------------------------------------------------
 
 
-def test_window_creates_and_returns_to_the_page_with_a_linked_notice(http, workspace, user, channel):
+def test_window_creates_in_place_and_leaves_no_notice_for_later(http, workspace, user, channel):
+    # P2-B23 (JRC-51): the window stays on its page and shows the notice itself; no page load follows.
     page = detail(create_content(workspace, "Elsewhere", user), "shotlist")
     response = http.post(
         reverse(CREATE),
         {
             "workspace": workspace.pk,
-            "origin": "idea",
             "stage": "idea",
             "title": "<script>x</script>",
             "description": "Desc",
-            "channels": [channel.pk],
-            "next": page,
+            "outputs": [f"{channel.pk}:post"],
         },
         **XHR,
     )
     assert response.status_code == 201
     post = Post.objects.get(title="<script>x</script>")
-    assert response.json() == {"redirect": page, "url": detail(post)}
-    assert [variant.social_account_id for variant in post.platform_posts.all()] == [channel.pk]
+    data = response.json()
+    assert data["url"] == detail(post) and data["title"] == "<script>x</script>" and data["stage"] == "idea"
+    assert "&lt;script&gt;x&lt;/script&gt;" in data["card"] and "<script>x</script>" not in data["card"]
+    assert [(v.social_account_id, v.output_format) for v in post.platform_posts.all()] == [(channel.pk, "post")]
     html = http.get(page).content.decode()
-    assert f'“&lt;script&gt;x&lt;/script&gt;” was added to Idea. <a href="{detail(post)}"' in html
-    assert "<script>x</script>" not in html
+    assert "was added to Idea" not in html and "<script>x</script>" not in html
 
 
 @pytest.mark.parametrize("target", ["https://evil.example/", "//evil.example/x", "javascript:alert(1)", ""])
-def test_window_never_follows_a_foreign_next(http, workspace, target):
-    response = http.post(
-        reverse(CREATE), {"workspace": workspace.pk, "title": "Safe", "origin": "idea", "next": target}, **XHR
-    )
-    assert response.json()["redirect"] == reverse(BOARD) + f"?client={workspace.pk}"
+def test_plain_window_post_never_follows_a_foreign_next(http, workspace, target):
+    response = http.post(reverse(CREATE), {"workspace": workspace.pk, "title": "Safe", "next": target})
+    assert response.status_code == 302 and response.url == reverse(BOARD) + f"?client={workspace.pk}"
 
 
 def test_window_error_keeps_the_window_open(http, workspace):
-    response = http.post(reverse(CREATE), {"workspace": workspace.pk, "title": "  ", "origin": "idea"}, **XHR)
+    response = http.post(reverse(CREATE), {"workspace": workspace.pk, "title": "  "}, **XHR)
     assert response.status_code == 400 and response.content.decode() == "Enter a content title."
     assert response["Content-Type"].startswith("text/plain")
 
 
 def test_window_without_javascript_redirects_with_the_notice(http, workspace):
-    response = http.post(reverse(CREATE), {"workspace": workspace.pk, "title": "Plain", "origin": "idea"})
+    response = http.post(reverse(CREATE), {"workspace": workspace.pk, "title": "Plain"})
     assert response.status_code == 302 and response.url == reverse(BOARD) + f"?client={workspace.pk}"
-    response = http.post(reverse(CREATE), {"workspace": workspace.pk, "title": "", "origin": "idea"})
+    response = http.post(reverse(CREATE), {"workspace": workspace.pk, "title": ""})
     assert response.status_code == 302
 
 
@@ -294,11 +292,13 @@ def test_create_for_a_foreign_client_is_missing(http, organization):
     assert http.post(reverse(CREATE), {"workspace": foreign.pk, "title": "x"}).status_code == 404
 
 
-def test_quick_idea_announces_the_new_content_with_a_link(http, workspace):
-    response = http.post(reverse("jrc_production:quick_idea"), {"workspace": workspace.pk, "title": "Quick"}, **XHR)
+def test_window_returns_the_link_and_a_plain_post_announces_it(http, workspace):
+    # P2-B23 (JRC-51): the window shows "New content created: <title>" itself from the returned link.
+    response = http.post(reverse(CREATE), {"workspace": workspace.pk, "title": "Quick"}, **XHR)
     post = Post.objects.get(title="Quick")
-    assert response["X-Content-Url"] == detail(post)
-    http.post(reverse("jrc_production:quick_idea"), {"workspace": workspace.pk, "title": "Quick 2"})
+    assert response.json()["url"] == detail(post) and response.json()["title"] == "Quick"
+    # Without JavaScript the same form posts and the next page carries the notice with the link.
+    http.post(reverse(CREATE), {"workspace": workspace.pk, "title": "Quick 2"})
     html = http.get(reverse(BOARD)).content.decode()
     assert f'“Quick 2” was added to Idea. <a href="{detail(Post.objects.get(title="Quick 2"))}"' in html
 
@@ -400,14 +400,17 @@ def test_no_page_links_to_the_old_editor():
     assert offenders == []
 
 
-def test_calendar_and_queue_links_open_publish(http, workspace, user, channel):
+def test_calendar_links_open_the_last_phase(http, workspace, user, channel):
+    """P2-B25 (JRC-28): the calendar opens the detail without a tab, so it lands on the last phase reached;
+    planned content has every output ready to publish, so that is Publish."""
     post = create_content(workspace, "Planned", user, social_account_ids=[channel.pk])
     when = timezone.now() + timedelta(days=1)
     post.platform_posts.update(status="scheduled", scheduled_at=when)
     Post.objects.filter(pk=post.pk).update(scheduled_at=when)
     html = http.get(reverse("calendar:calendar", kwargs={"workspace_id": workspace.pk})).content.decode()
     links = set(re.findall(rf'{re.escape(detail(post))}[^"\']*', html))
-    assert links and all(link.endswith("?tab=publish") for link in links), links
+    assert links == {detail(post)}, links
+    assert 'aria-selected="true" href="?tab=publish"' in http.get(detail(post)).content.decode()
 
 
 # --- detail: back to the board, delete --------------------------------------------------------------------
@@ -449,22 +452,22 @@ def test_detail_offers_delete_by_the_one_deletion_rule(client, workspace, user, 
 
 def test_board_has_no_duplicate_new_content_panel(http, workspace):
     html = http.get(reverse(BOARD), {"client": workspace.pk}).content.decode()
-    assert "board-new" not in html and "Add to Idea" not in html
-    assert f'href="{reverse(NEW)}?client={workspace.pk}" data-new-content-link' in html
-    assert "data-open-new-idea" in html and 'id="jrc-new-idea"' in html
+    assert "board-new" not in html and "Add to Idea" not in html and "data-new-content-link" not in html
+    assert "data-open-new-content" in html and 'id="jrc-new-content"' in html
+    # P2-B23 (JRC-66): the full New content page opens from "+" in a column, already in that stage.
+    assert f'href="{reverse(NEW)}?stage=script&amp;client={workspace.pk}" aria-label="New content in Script"' in html
 
 
 def test_menu_new_creates_for_the_current_client(http, workspace, user, organization):
     post = create_content(workspace, "Here", user)
     html = http.get(detail(post)).content.decode()
-    assert f'href="{reverse(NEW)}?client={workspace.pk}" data-new-content-link' in html
-    window = html[html.index('id="jrc-new-idea"') :]
+    window = html[html.index('id="jrc-new-content"') :]
     assert f'name="workspace" value="{workspace.pk}"' in window
     # P2-B13: with another client too, the window never asks; it creates for the current client.
     other = Workspace.objects.create(organization=organization, name="Other")
     WorkspaceMembership.objects.create(workspace=other, user=user, workspace_role="owner")
     html = http.get(reverse(BOARD), {"client": ""}).content.decode()
-    window = html[html.index('id="jrc-new-idea"') :]
+    window = html[html.index('id="jrc-new-content"') :]
     assert 'id="new-idea-client"' not in html and f'name="workspace" value="{workspace.pk}"' in window
 
 
@@ -472,7 +475,9 @@ def test_viewer_sees_no_new_menu_or_window(client, workspace):
     client.force_login(member(workspace, "viewer"))
     html = client.get(reverse(BOARD)).content.decode()
     assert (
-        'class="sidebar-new-wrap' not in html and 'id="jrc-new-idea"' not in html and "data-open-new-idea" not in html
+        'class="sidebar-new-wrap' not in html
+        and 'id="jrc-new-content"' not in html
+        and "data-open-new-content" not in html
     )
 
 
@@ -485,13 +490,12 @@ def test_window_on_the_new_content_page_creates_for_the_client_the_page_shows(ht
     # The last workspace the user opened is ``workspace``; the page shows ``other``.
     http.get(detail(create_content(workspace, "Opened last", user)))
     html = http.get(reverse(NEW), {"client": other.pk}).content.decode()
-    window = html[html.index('id="jrc-new-idea"') :]
+    window = html[html.index('id="jrc-new-content"') :]
     assert f'name="workspace" value="{other.pk}"' in window
     assert f'name="workspace" value="{workspace.pk}"' not in window
-    assert f'href="{reverse(NEW)}?client={other.pk}" data-new-content-link' in html
     # P2-B13: the page made ``other`` current, so the plain page and its window stay on it.
     html = http.get(reverse(NEW)).content.decode()
-    window = html[html.index('id="jrc-new-idea"') :]
+    window = html[html.index('id="jrc-new-content"') :]
     assert 'id="new-idea-client"' not in window and f'name="workspace" value="{other.pk}"' in window
 
 

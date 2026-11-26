@@ -10,3 +10,5 @@ TEXT_COLORS = (
     "#4338ca",
     "#7e22ce",
 )
+
+HIGHLIGHT_COLORS = ("#fef08a", "#fed7aa", "#fecaca", "#bbf7d0", "#bae6fd", "#ddd6fe", "#fbcfe8", "#e7e5e4")

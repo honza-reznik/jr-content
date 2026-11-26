@@ -8,6 +8,7 @@
 //    Slovo se stejným textem, ale jiným formátováním (např. nově tučné) se bere jako změna.
 // 4. Výsledek se vykreslí jako HTML se značkami <ins> (přidáno) a <del> (smazáno).
 import { diffArrays } from 'diff'
+import { HIGHLIGHT_COLORS } from './extensions.mjs'
 
 export const MAX_COMPARE_BYTES = 250_000
 const MAX_COMPARE_MS = 1000
@@ -105,8 +106,9 @@ function inlineTokens(node, isCode) {
       const marks = markNames(child.marks)
       const link = (child.marks || []).find((m) => m.type === 'link')
       const color = (child.marks || []).find((m) => m.type === 'textColor')?.attrs?.color ?? null
+      const highlight = (child.marks || []).find(m => m.type === 'highlightColor')?.attrs?.color ?? null
       const parts = isCode ? child.text.split(/(\n)/) : child.text.split(/(\s+|[.,;:!?()„“"])/)
-      for (const part of parts) if (part) tokens.push({ t: part, marks, href: link?.attrs?.href ?? null, color })
+      for (const part of parts) if (part) tokens.push({ t: part, marks, href: link?.attrs?.href ?? null, color, highlight })
     } else if (child.type === 'hardBreak') {
       tokens.push({ t: '\n', marks: [] })
     }
@@ -114,7 +116,7 @@ function inlineTokens(node, isCode) {
   return tokens
 }
 
-const tokenKey = (tok) => tok.t + '\u0000' + tok.marks.join(',') + '\u0000' + (tok.href || '') + '\u0000' + (tok.color || '')
+const tokenKey = (tok) => tok.t + '\u0000' + tok.marks.join(',') + '\u0000' + (tok.href || '') + '\u0000' + (tok.color || '') + '\u0000' + (tok.highlight || '')
 
 function blockAttrKey(b) {
   return [b.type, b.level, b.depth, b.quote, b.marker?.list ?? '', b.marker?.checked ?? ''].join('|')
@@ -276,6 +278,7 @@ function renderTokens(tokens) {
       if (['#b91c1c', '#c2410c', '#a16207', '#15803d', '#0f766e', '#0369a1', '#4338ca', '#7e22ce'].includes(tok.color)) {
         html = `<span style="color:${tok.color}">${html}</span>`
       }
+      if (HIGHLIGHT_COLORS.includes(tok.highlight)) html = `<mark style="background-color:${tok.highlight}">${html}</mark>`
       if (tok.marks.includes('link') && safeHref(tok.href)) html = `<a href="${esc(tok.href)}" rel="noreferrer">${html}</a>`
       return html
     })

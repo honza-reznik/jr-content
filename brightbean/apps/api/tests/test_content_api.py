@@ -341,7 +341,9 @@ def test_stage_read_and_move(key, content):
     assert api(key, "post", f"{content.pk}/stage", {"stage": "shooting", "expected_stage": "idea"}).status_code == 409
     assert api(key, "post", f"{content.pk}/stage", {"stage": "nonsense", "expected_stage": "script"}).status_code == 422
     # Approval needs a move the role may make from this stage.
-    assert api(key, "post", f"{content.pk}/stage", {"stage": "approved", "expected_stage": "script"}).status_code == 403
+    refused = api(key, "post", f"{content.pk}/stage", {"stage": "approved", "expected_stage": "script"})
+    # P2-B23: the same concrete reason as on the board, not a general "not allowed".
+    assert refused.status_code == 403 and "Send it to Review first." in refused.json()["detail"]
     # Ready needs a date; the board's own rule says 403 first because the stage is not reachable.
     review = api(key, "post", f"{content.pk}/stage", {"stage": "review", "expected_stage": "script"})
     assert review.status_code == 200 and review.json()["stage"] == "review"

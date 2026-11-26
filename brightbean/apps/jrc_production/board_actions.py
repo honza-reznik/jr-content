@@ -14,7 +14,15 @@ from apps.members.permissions import can_decide_at_step
 
 from .approval import approves_on_behalf
 from .models import PipelineStage
-from .services import available_moves, can_create_content, can_decide, content_membership, move_content, pipeline_stage
+from .services import (
+    available_moves,
+    can_create_content,
+    can_decide,
+    content_membership,
+    move_content,
+    move_refusal,
+    pipeline_stage,
+)
 from .trash import manage_trash, trash_content
 
 
@@ -31,6 +39,45 @@ def can_request_approval(post, membership):
     )
 
 
+def approval_refusal(post, membership):
+    """Why this member can neither approve nor request approval (P2-B23): the first missing step."""
+    if pipeline_stage(post) != PipelineStage.REVIEW:
+        reason = move_refusal(post, membership, PipelineStage.REVIEW)
+        if reason:
+            return reason
+    return move_refusal(post, membership, PipelineStage.APPROVED) or "You cannot approve this content at this stage."
+
+
+def _approve_only_refusal(membership, post):
+    """ "Approve" (not "request approval") from the board for a member who cannot decide this step."""
+    reason = move_refusal(post, membership, PipelineStage.APPROVED)
+    if reason:
+        return reason
+    return (
+        "You cannot approve at this step. Use Move to send it for approval instead; "
+        "the person who approves this step will decide."
+    )
+
+
+def stage_moves(post, membership):
+    """Stages this member may move the content to: the board (drag, menu) and the detail's Stage (P2-B25).
+
+    The moves the service authorizes, plus Approved where the member may only ask for approval (the
+    move then sends the content to review). ``board_move`` still checks every move again.
+    """
+    moves = available_moves(post, membership)
+    if PipelineStage.APPROVED not in moves and can_request_approval(post, membership):
+        moves.append(PipelineStage.APPROVED)
+    return moves
+
+
+def can_approve_now(post, membership, moves):
+    """Moving to Approved approves (rather than asks for approval): the approval comment is offered."""
+    return can_decide(post, membership, approving=True) or (
+        PipelineStage.REVIEW in moves and can_decide_at_step(membership, "pending_review")
+    )
+
+
 @transaction.atomic
 def board_move(post, stage, user, *, expected_stage, scheduled_at=None, comment="", approval_only=False):
     # Refresh and lock before checking the decision step; another approver may have advanced it.
@@ -40,15 +87,15 @@ def board_move(post, stage, user, *, expected_stage, scheduled_at=None, comment=
         raise ValidationError("This content changed. Refresh the board and try again.")
     if stage == PipelineStage.APPROVED and not can_decide(post, membership, approving=True):
         if not can_request_approval(post, membership):
-            raise PermissionDenied("You cannot approve or request approval for this content at this stage.")
+            raise PermissionDenied(approval_refusal(post, membership))
         already_waiting = pipeline_stage(post) == PipelineStage.REVIEW
         if PipelineStage.REVIEW in available_moves(post, membership):
             if approval_only and not can_decide_at_step(membership, "pending_review"):
-                raise PermissionDenied("You cannot approve this content at this stage.")
+                raise PermissionDenied(_approve_only_refusal(membership, post))
             post = move_content(post, PipelineStage.REVIEW, user, expected_stage=expected_stage)
         if not can_decide(post, membership, approving=True):
             if approval_only:
-                raise PermissionDenied("You cannot approve this content at this stage.")
+                raise PermissionDenied(_approve_only_refusal(membership, post))
             if already_waiting:
                 return post, "Nothing changed. This content is already waiting for approval."
             return post, "Approval requested. It is waiting for the person who approves this step."

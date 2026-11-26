@@ -1,0 +1,9 @@
+{% comment %}P2-B25: the window for moving content, shared by the board and the Stage field of the detail
+(stage-move.js, stage-move.css): an approval comment for Approved, a publication date for Ready to publish.{% endcomment %}
+<dialog id="board-action-dialog" aria-labelledby="board-action-title"><form id="board-action-form">
+    <h2 id="board-action-title">Move content</h2><p id="board-action-hint"></p>
+    <label for="action-stage">Move to</label><select id="action-stage">{% for value, label in stage_choices %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select>
+    <div id="action-date-wrap" hidden><label for="action-date">Publication date &amp; time (the client's time zone)</label><input id="action-date" type="datetime-local"></div>
+    <div id="action-comment-wrap" hidden><label for="action-comment">Approval comment (optional)</label><textarea id="action-comment" maxlength="5000" rows="3"></textarea></div>
+    <div class="board-dialog-buttons"><button type="button" id="cancel-board-action" class="board-secondary">Cancel</button><button type="submit" class="board-primary">Confirm</button></div>
+</form></dialog>
