@@ -49,7 +49,7 @@
             <div>{% timezone workspace.effective_timezone %}
                 {% if can_edit_proposal %}
                 <form data-proposal-form action="{% url 'jrc_production:proposed_date' workspace_id=workspace.id post_id=post.id %}">{% csrf_token %}
-                    <label for="content-proposed-date" class="text-xs text-stone-500">Proposed publish date</label>
+                    <label for="content-proposed-date" class="block text-xs text-stone-500">Proposed publish date</label>
                     <input id="content-proposed-date" name="proposed_publish_at" type="datetime-local" value="{{ post.proposed_publish_at|date:'Y-m-d\TH:i' }}" class="content-field">
                     <p class="mt-1 text-xs text-stone-500">{{ workspace.effective_timezone }} · Proposal only</p>
                     <div class="proposal-actions"><button class="detail-button" type="submit">Save date</button><button class="detail-button" type="button" data-clear-proposal>Clear</button></div>
@@ -58,8 +58,9 @@
             {% endtimezone %}</div>
             {# P2-B25 (JRC-48): Stage in place of Category; a change is a move like a drag on the board (stage-move.js). #}
             <div class="min-w-0" data-stage-field data-url="{% url 'jrc_production:board_actions' %}" data-post="{{ post.id }}" data-stage="{{ pipeline_stage }}" data-can-approve="{{ can_approve_stage|yesno:'1,0' }}" data-moves="{{ stage_moves|join:' ' }}" data-title="{{ post.title|default:'Untitled content' }}">
-                {% if stage_moves %}<label for="content-stage" class="text-xs text-stone-400">Stage</label>
+                {% if stage_moves %}<label for="content-stage" class="block text-xs text-stone-400">Stage</label>
                 <select id="content-stage" class="content-field">{% for value, label in stage_choices %}<option value="{{ value }}" {% if value == pipeline_stage %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+                <p role="status" aria-live="polite" class="stage-status" data-stage-status></p>
                 {% else %}<p class="text-xs text-stone-400">Stage</p><p class="mt-1 text-sm font-medium text-stone-700" data-stage-label>{{ pipeline_stage_label }}</p>{% endif %}
             </div>
         </div>

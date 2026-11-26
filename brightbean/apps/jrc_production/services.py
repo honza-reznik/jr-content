@@ -321,6 +321,7 @@ def addable_outputs(post):
                     "account": account,
                     "output_format": output_format,
                     "channel_name": channel.display_name or account.account_name,
+                    "format_name": name,
                     "label": f"{platform_name} · {name}",
                 }
             )

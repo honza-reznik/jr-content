@@ -31,7 +31,7 @@ Without JavaScript the same forms post to the detail page (action add_channel / 
     {% regroup addable_outputs by channel_name as groups %}{% for group in groups %}
     <div role="group" aria-label="{{ group.grouper }}" data-channel-group>
         <div class="jrc-select-group channel-option-group" aria-hidden="true">{% include "jrc_channels/icon.html" with account=group.list.0.account %} {{ group.grouper }}</div>
-        {% for option in group.list %}<div role="option" id="channel-option-{{ forloop.parentloop.counter }}-{{ forloop.counter }}" class="jrc-select-option" aria-selected="false" data-value="{{ option.value }}" data-search="{{ group.grouper }} {{ option.label }}" data-label="{{ option.label }} · {{ group.grouper }}"><span>{{ option.label }}</span></div>{% endfor %}
+        {% for option in group.list %}<div role="option" id="channel-option-{{ forloop.parentloop.counter }}-{{ forloop.counter }}" class="jrc-select-option" aria-selected="false" data-value="{{ option.value }}" data-search="{{ group.grouper }} {{ option.label }}"><span>{{ option.format_name }}</span></div>{% endfor %}
     </div>
     {% endfor %}
     <p class="channel-options-empty" data-channel-none hidden>No output matches “<span data-channel-query></span>”.</p>

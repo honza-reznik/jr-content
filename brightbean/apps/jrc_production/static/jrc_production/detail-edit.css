@@ -23,6 +23,7 @@
 .caption-field[readonly] { background:#fafaf9; }
 /* P2-B25 (JRC-11): the tags sit in one field; a click into it opens the outputs to add (Notion-like). */
 .channel-field { margin-top:.25rem; min-height:40px; padding:.3rem .4rem; border:1px solid transparent; border-radius:.5rem; }
+.channel-field:not(.is-editable) { padding-left:0; padding-right:0; }
 .channel-field.is-editable { border-color:#d6d3d1; background:#fff; cursor:text; }
 .channel-field.is-editable:hover { border-color:var(--accent); }
 .channel-field.is-editable:focus-within { border-color:var(--accent-link); outline:2px solid var(--accent-link); outline-offset:2px; }
@@ -31,6 +32,11 @@
 .channel-field-input { flex:1; min-width:0; min-height:28px; border:0; padding:0 .25rem; background:transparent; font-size:.875rem; color:#292524; }
 .channel-field-input:focus { outline:none; box-shadow:none; }
 .channel-field-input::placeholder { color:#a8a29e; }
+/* 16 px keeps phones from zooming into the field on focus. */
+@media (max-width:1023px) { .channel-field-input { font-size:16px; } }
+.stage-status { margin:.25rem 0 0; font-size:.75rem; color:#78716c; }
+.stage-status:empty { display:none; }
+.stage-status[data-jrc-notice=error] { color:#b91c1c; }
 .channel-options .jrc-select-group { display:flex; align-items:center; gap:.4rem; }
 .channel-options-empty { margin:0; padding:.55rem .65rem; color:#78716c; font-size:.875rem; overflow-wrap:anywhere; }
 .channel-tag { display:inline-flex; align-items:center; max-width:100%; min-width:0; border-radius:.375rem; background:#f5f5f4; color:#44403c; font-size:.75rem; line-height:1rem; }

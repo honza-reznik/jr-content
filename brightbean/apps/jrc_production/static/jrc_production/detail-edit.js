@@ -68,14 +68,17 @@ if (rename) {
 // P2-B25 (JRC-48): Stage moves the content exactly like a drag on the board: the same mover, window
 // (approval comment, publication date), server rules and refusal reasons (stage-move.js, board_move).
 const STAGE_NOTICE = "jrc-detail-stage-notice";
-try {
-    const notice = sessionStorage.getItem(STAGE_NOTICE);
-    sessionStorage.removeItem(STAGE_NOTICE);
-    if (notice) setStatus(notice);
-} catch { /* Browser storage may be disabled. */ }
 const stageField = document.querySelector("[data-stage-field]");
 const stageSelect = stageField && stageField.querySelector("select");
 if (stageSelect && window.jrcStageMove) {
+    // The outcome is told next to the field (with the shared lifetime: 60 s, a refusal until closed).
+    const stageStatus = stageField.querySelector("[data-stage-status]");
+    const sayStage = (text, error = false) => window.jrcUI.message(stageStatus, text, error ? "error" : "info");
+    try {
+        const notice = sessionStorage.getItem(STAGE_NOTICE);
+        sessionStorage.removeItem(STAGE_NOTICE);
+        if (notice) sayStage(notice);
+    } catch { /* Browser storage may be disabled. */ }
     const item = {
         id: stageField.dataset.post, stage: stageField.dataset.stage, canApprove: stageField.dataset.canApprove === "1",
         moves: stageField.dataset.moves.split(" ").filter(Boolean), title: stageField.dataset.title,
@@ -98,7 +101,7 @@ if (stageSelect && window.jrcStageMove) {
                 return;
             }
             revert();
-            setStatus(row.message, true);
+            sayStage(row.message, true);
         },
     });
     stageSelect.addEventListener("change", () => {
