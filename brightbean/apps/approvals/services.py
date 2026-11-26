@@ -279,7 +279,7 @@ def approve_post(target, user, workspace, comment=""):
     two_stage = client_approval_required(workspace)
     moved = []
     for_client = {}
-    advanced_to_client = False
+    advanced = set()
     with transaction.atomic():
         for pp in targets:
             from_pending_review = pp.status == "pending_review"
@@ -290,7 +290,7 @@ def approve_post(target, user, workspace, comment=""):
             moved.append(pp)
             for_client[pp.pk] = behalf
             if two_stage and from_pending_review and _transition_or_skip(pp, "pending_client"):
-                advanced_to_client = True
+                advanced.add(pp.pk)
 
         if not moved:
             return moved
@@ -308,7 +308,7 @@ def approve_post(target, user, workspace, comment=""):
                     post, pp, user, ApprovalAction.ActionType.APPROVED, comment, on_behalf_of_client=for_client[pp.pk]
                 )
 
-        if advanced_to_client:
+        if advanced:
             ApprovalReminder.objects.update_or_create(
                 post=post,
                 stage="pending_client",
@@ -316,11 +316,14 @@ def approve_post(target, user, workspace, comment=""):
             )
             _notify_clients(post, workspace)
 
-    # Only tell the author "approved" when the post actually reached approved —
-    # in two-stage mode an internal approval that advances to pending_client is
-    # not done yet (the client still has to sign off, which re-enters this fn).
-    if not advanced_to_client:
-        behalf = any(for_client.values())
+    # Tell the author "approved" for the copies that actually reached approved. In two-stage mode an
+    # internal approval that advances a copy to pending_client is not done yet (the client was asked
+    # above and signs off later, which re-enters this function). One decision may do both (P2-B30: an
+    # owner/admin approves one copy for the client and passes another to the client): each part is
+    # announced on its own, so the approval on behalf of the client is never swallowed.
+    final = [pp for pp in moved if pp.pk not in advanced]
+    if final:
+        behalf = any(for_client[pp.pk] for pp in final)
         by = f"{user.display_name} on behalf of the client" if behalf else user.display_name
         for recipient, is_author in _decision_recipients(post, workspace, user, for_client=behalf):
             if is_author:

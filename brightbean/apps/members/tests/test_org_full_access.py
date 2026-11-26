@@ -338,6 +338,55 @@ def test_team_step_by_admin_is_not_on_behalf_and_mixed_bundle_is_recorded_per_co
     assert flags == {first.pk: True, second.pk: False}
 
 
+def test_mixed_bundle_announces_the_approval_for_the_client_and_asks_the_client(org, author, ella, client_user):
+    """Review 2 (STŘEDNÍ): one decision approves a copy for the client and passes another to the client.
+
+    The approval on behalf of the client is announced as the client's own (author and team, in-app and by
+    e-mail when subscribed); the passed copy asks the client. Neither part swallows the other.
+    """
+    from django.core import mail
+    from django.test import override_settings
+
+    from apps.approvals.services import approve_post
+    from apps.common.testing import run_email_queue
+    from apps.jrc_production.services import add_content_channel
+    from apps.notifications.models import Channel, NotificationPreference
+
+    post = create_content(ella, "Mixed outputs", author)
+    for name in ("A", "B"):
+        add_content_channel(post, create_manual_channel(ella, "custom", f"Mixed {name}").pk, author)
+    manager = person(org, "member", ella, "manager", email="mixed-manager@example.invalid")
+    admin = person(org, "admin", email="mixed-admin@example.invalid")
+    move_content(post, PipelineStage.REVIEW, author, expected_stage=pipeline_stage(post))
+    first, second = list(post.platform_posts.order_by("pk"))
+    approve_post(first, manager, ella)  # the team's step for the first copy only
+    assert {pp.pk: pp.status for pp in post.platform_posts.all()} == {
+        first.pk: "pending_client",
+        second.pk: "pending_review",
+    }
+    Notification.objects.all().delete()
+    NotificationPreference.objects.create(
+        user=manager, event_type=EventType.POST_APPROVED, channel=Channel.EMAIL, is_enabled=True
+    )
+
+    with override_settings(APP_URL="http://127.0.0.1:13000"):
+        approve_post(post, admin, ella)
+        run_email_queue()
+
+    assert {pp.pk: pp.status for pp in post.platform_posts.all()} == {first.pk: "approved", second.pk: "pending_client"}
+    approved = Notification.objects.filter(event_type=EventType.POST_APPROVED)
+    by = f"{admin.display_name} on behalf of the client"
+    assert {n.user.email: (n.title, n.body) for n in approved} == {
+        author.email: ("Post approved", f'Your post "Mixed outputs" was approved by {by}.'),
+        manager.email: ("Approved on behalf of the client", f'{by} approved "Mixed outputs".'),
+    }
+    asked = Notification.objects.filter(event_type=EventType.CLIENT_APPROVAL_REQUESTED)
+    assert set(asked.values_list("user__email", flat=True)) == {client_user.email}
+    assert not approved.filter(user=client_user).exists()
+    sent = [m for m in mail.outbox if m.to == [manager.email]]
+    assert len(sent) == 1 and "on behalf of the client" in sent[0].subject + sent[0].body
+
+
 @pytest.mark.parametrize("ws_role", ["owner", "manager", "editor"])
 def test_nobody_else_approves_for_the_client(org, posts, author, client_user, ws_role):
     post = posts["Ella"]
