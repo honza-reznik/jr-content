@@ -9,7 +9,7 @@ from apps.approvals.models import PostComment
 from apps.composer.models import PlatformPost, Post
 from apps.composer.services import children_are_locked, sync_post_scheduled_at
 from apps.jrc_channels.models import ChannelProfile
-from apps.members.models import WorkspaceMembership
+from apps.members.access import effective_workspace_membership
 from apps.members.note_visibility import note_audience
 from apps.members.permissions import (
     can_publish_directly,
@@ -325,12 +325,8 @@ def remove_content_channel(post, platform_post_id, user):
 def content_membership(workspace, user):
     if not user or not user.is_authenticated or not user.is_active:
         raise PermissionDenied("Sign in to access content.")
-    membership = (
-        WorkspaceMembership.objects.filter(user=user, workspace=workspace, workspace__is_archived=False)
-        .select_related("custom_role")
-        .first()
-    )
-    if membership is None:
+    membership = effective_workspace_membership(user, workspace)
+    if membership is None or membership.workspace.is_archived:
         raise PermissionDenied("You do not have access to this client.")
     return membership
 
@@ -344,13 +340,14 @@ def can_create_content(membership):
     return is_client(membership) or membership.effective_permissions.get("create_posts", False)
 
 
-def can_decide(post, membership, statuses=None):
+def can_decide(post, membership, statuses=None, *, approving=False):
     """May this member approve or request changes right now (F7-B02)?
 
     One rule for both decisions, used by ``available_moves`` and the Approval card. Single-stage
     workspaces let team members with ``approve_posts`` decide on content in review. In the two-stage
     mode (internal, then client) the team decides while the content waits for the team and the
-    client only after the team has approved it.
+    client only after the team has approved it. ``approving``: the question is about approving; an
+    organization owner/admin may also approve the client's step on behalf of the client (P2-B30).
     """
     if statuses is None:
         statuses = {pp.status for pp in post.platform_posts.all()}
@@ -359,7 +356,7 @@ def can_decide(post, membership, statuses=None):
     if not statuses or not statuses <= {"pending_review", "pending_client", "approved"}:
         return False
     pending = statuses - {"approved"}
-    return bool(pending) and all(can_decide_at_step(membership, step) for step in pending)
+    return bool(pending) and all(can_decide_at_step(membership, step, approving=approving) for step in pending)
 
 
 def available_moves(post, membership):
@@ -382,7 +379,7 @@ def available_moves(post, membership):
                 moves.append(ProductionStage.EDITING)
         else:
             moves.append(ProductionStage.EDITING)
-    if can_decide(post, membership, statuses):
+    if can_decide(post, membership, statuses, approving=True):
         moves.append(PipelineStage.APPROVED)
     if (
         children

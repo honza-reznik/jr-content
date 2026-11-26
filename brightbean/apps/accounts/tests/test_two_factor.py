@@ -159,12 +159,47 @@ class TestRfcVectors:
         assert re.fullmatch(r"[A-Z2-7]{32}", secret)
         assert len(twofactor._secret_bytes(secret)) == 20
         assert secret != twofactor.generate_secret()
-        user = User(email="ella+test@example.invalid")
-        uri = twofactor.otpauth_uri(user, secret)
-        assert uri == (
-            f"otpauth://totp/JR%20Content%3Aella%2Btest%40example.invalid?secret={secret}&issuer=JR%20Content"
-        )
         assert twofactor.format_secret("ABCDEFGHIJKL") == "ABCD EFGH IJKL"
+
+    # P2-B30 (JRC-41): "JR Content: <name>" (the e-mail without a name), issuer JR Content, JR logo over HTTPS.
+    def test_uri_without_name_shows_the_email_and_no_logo_over_http(self, settings):
+        settings.JRC_PUBLIC_ORIGIN = "http://127.0.0.1:13603"
+        secret = twofactor.generate_secret()
+        uri = twofactor.otpauth_uri(User(email="ella+test@example.invalid"), secret)
+        assert uri == (
+            f"otpauth://totp/JR%20Content%3A%20ella%2Btest%40example.invalid?secret={secret}&issuer=JR%20Content"
+        )
+
+    def test_uri_names_the_person_and_carries_the_https_logo(self, settings):
+        settings.JRC_PUBLIC_ORIGIN = "https://content.example.invalid"
+        settings.STATIC_URL = "/jrc/static/"
+        secret = twofactor.generate_secret()
+        uri = twofactor.otpauth_uri(User(email="ella@example.invalid", name="  Ella Šamánková / Studio "), secret)
+        assert uri == (
+            "otpauth://totp/JR%20Content%3A%20Ella%20%C5%A0am%C3%A1nkov%C3%A1%20%2F%20Studio"
+            f"?secret={secret}&issuer=JR%20Content"
+            "&image=https%3A%2F%2Fcontent.example.invalid%2Fjrc%2Fstatic%2Fimg%2Fjrc-logo-256.png"
+        )
+        from urllib.parse import parse_qs, unquote, urlsplit
+
+        parts = urlsplit(uri)
+        assert unquote(parts.path) == "/JR Content: Ella Šamánková / Studio"
+        query = parse_qs(parts.query)
+        assert query["issuer"] == ["JR Content"] and query["secret"] == [secret]
+        assert query["image"] == ["https://content.example.invalid/jrc/static/img/jrc-logo-256.png"]
+        # The QR code still encodes the longer link.
+        assert qr_svg(uri, title="t").startswith("<svg")
+
+    def test_logo_is_a_static_png(self):
+        from pathlib import Path
+
+        from django.conf import settings as django_settings
+
+        logo = Path(django_settings.BASE_DIR) / "static" / twofactor.LOGO_PATH
+        data = logo.read_bytes()
+        assert data[:8] == b"\x89PNG\r\n\x1a\n"
+        width, height = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+        assert (width, height) == (256, 256)
 
 
 # -- QR code -----------------------------------------------------------------------

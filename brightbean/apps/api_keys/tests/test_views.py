@@ -703,11 +703,15 @@ class TestEditKey:
 
 @pytest.fixture
 def foreign_workspace(db, organization, admin_user):
-    """A second workspace of the same organization the admin is NOT a member of."""
+    """A workspace of another organization (P2-B30: in their own organization the owner/admin reaches every
+    workspace, so the boundary that stays is the organization). The admin is a member of that organization."""
+    from apps.organizations.models import Organization
     from apps.social_accounts.models import SocialAccount
     from apps.workspaces.models import Workspace
 
-    ws = Workspace.objects.create(name="Foreign Client WS", organization=organization)
+    other = Organization.objects.create(name="Foreign agency")
+    OrgMembership.objects.create(user=admin_user, organization=other, org_role=OrgMembership.OrgRole.MEMBER)
+    ws = Workspace.objects.create(name="Foreign Client WS", organization=other)
     SocialAccount.objects.create(
         workspace=ws,
         platform="instagram",
@@ -898,11 +902,17 @@ class TestWorkspaceOfferIsMemberOnly:
         assert ApiKey.objects.count() == 0
         assert b"Secret Foreign Channel" not in r.content
 
-    def test_org_owner_without_membership_gets_nothing_from_org_role(self, admin_client, admin_user, workspace):
-        """Organization role alone (admin_user is the org owner) never adds a workspace."""
+    def test_org_owner_without_membership_is_offered_every_workspace_of_the_organization(
+        self, admin_client, admin_user, organization, workspace
+    ):
+        """P2-B30 (JRC-55): the organization owner (admin_user) has full access without a membership row."""
+        from apps.workspaces.models import Workspace
+
         WorkspaceMembership.objects.filter(user=admin_user, workspace=workspace).delete()
-        html = admin_client.get(reverse("api_keys:list")).content.decode()
-        assert workspace.name not in html.split('id="workspace_id"', 1)[-1].split("</select>", 1)[0]
+        extra = Workspace.objects.create(name="Never joined WS", organization=organization)
+        offered = admin_client.get(reverse("api_keys:list")).content.decode()
+        offered = offered.split('id="workspace_id"', 1)[-1].split("</select>", 1)[0]
+        assert workspace.name in offered and extra.name in offered
 
     def test_archived_workspace_is_not_offered(self, admin_client, workspace):
         workspace.is_archived = True

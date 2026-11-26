@@ -1,7 +1,9 @@
 """HTTP-level tests for invite / role-management hierarchy enforcement.
 
 Covers V1 from the May-2026 security audit: an org admin must not be able to
-invite users with org/workspace roles above their own, nor demote an org owner.
+invite users with org roles above their own, nor demote an org owner. Since
+P2-B30 (JRC-55) an org owner/admin works as owner in every workspace of the
+organization, so the workspace-role cap binds everyone else.
 """
 
 from django.template.loader import render_to_string
@@ -60,7 +62,8 @@ class InviteRoleHierarchyTests(TestCase):
 
         self.url = reverse("members:invite")
 
-    def test_admin_cannot_invite_as_owner_of_workspace_they_only_view(self):
+    def test_admin_invites_as_owner_into_a_workspace_they_only_view(self):
+        # P2-B30 (JRC-55): an organization admin works as owner in every workspace of the organization.
         _login(self.client, self.admin)
         response = self.client.post(
             self.url,
@@ -71,10 +74,10 @@ class InviteRoleHierarchyTests(TestCase):
                 f"ws_role_{self.workspace_a.id}": "owner",
             },
         )
-        self.assertEqual(response.status_code, 422)
-        self.assertFalse(Invitation.objects.filter(email="victim@example.com").exists())
+        self.assertLess(response.status_code, 400)
+        self.assertTrue(Invitation.objects.filter(email="victim@example.com").exists())
 
-    def test_admin_cannot_invite_into_workspace_they_dont_belong_to(self):
+    def test_admin_invites_into_a_workspace_without_membership(self):
         _login(self.client, self.admin)
         response = self.client.post(
             self.url,
@@ -85,8 +88,35 @@ class InviteRoleHierarchyTests(TestCase):
                 f"ws_role_{self.workspace_b.id}": "viewer",
             },
         )
-        self.assertEqual(response.status_code, 422)
+        self.assertLess(response.status_code, 400)
+        self.assertTrue(Invitation.objects.filter(email="victim@example.com").exists())
+
+    def test_regular_member_stays_bounded_by_their_workspace_role(self):
+        """Without the owner/admin role the workspace role still caps what can be granted (unchanged)."""
+        from apps.members.services import create_invitation
+
+        member = _make_user("member@example.com")
+        OrgMembership.objects.create(user=member, organization=self.org, org_role="member")
+        WorkspaceMembership.objects.create(user=member, workspace=self.workspace_a, workspace_role="viewer")
+        for workspace, role in ((self.workspace_a, "owner"), (self.workspace_b, "viewer")):
+            with self.assertRaisesMessage(ValueError, "higher than your own"):
+                create_invitation(
+                    self.org,
+                    "victim@example.com",
+                    "member",
+                    [{"workspace_id": str(workspace.id), "role": role}],
+                    member,
+                )
         self.assertFalse(Invitation.objects.filter(email="victim@example.com").exists())
+
+    def test_admin_of_another_organization_has_no_authority_here(self):
+        from apps.members.services import _inviter_workspace_level
+
+        other = Organization.objects.create(name="Other Org")
+        stranger = _make_user("stranger@example.com")
+        OrgMembership.objects.create(user=stranger, organization=other, org_role="admin")
+        self.assertEqual(_inviter_workspace_level(stranger, self.org, self.workspace_b.id), 0)
+        self.assertEqual(_inviter_workspace_level(stranger, other, self.workspace_b.id), 0)
 
     def test_admin_cannot_invite_as_admin(self):
         # Only owners can grant admin (lateral grants from admin → admin forbidden).
@@ -272,7 +302,9 @@ class ManageWorkspacesExistingRoleTests(TestCase):
         )
         self.victim_org_membership = OrgMembership.objects.get(user=self.victim, organization=self.org)
 
-    def test_viewer_level_admin_cannot_demote_owner_via_workspace_form(self):
+    def test_admin_with_a_viewer_row_still_works_as_owner_and_may_demote_owner(self):
+        # P2-B30 (JRC-55): the organization admin role means owner rights in every workspace,
+        # whatever stored row the admin has there.
         _login(self.client, self.admin)
         url = reverse(
             "members:manage_workspaces",
@@ -285,22 +317,22 @@ class ManageWorkspacesExistingRoleTests(TestCase):
                 f"ws_role_{self.workspace.id}": "viewer",
             },
         )
-        self.assertEqual(response.status_code, 422)
+        self.assertLess(response.status_code, 400)
+        self.victim_ws_membership.refresh_from_db()
+        self.assertEqual(self.victim_ws_membership.workspace_role, "viewer")
+
+    def test_lower_workspace_role_cannot_demote_or_remove_owner(self):
+        """The existing-role check stays for anyone who is not an organization owner/admin."""
+        from apps.members.services import update_workspace_assignments
+
+        manager = _make_user("manager@example.com")
+        OrgMembership.objects.create(user=manager, organization=self.org, org_role="member")
+        WorkspaceMembership.objects.create(user=manager, workspace=self.workspace, workspace_role="manager")
+        for assignments in ([{"workspace_id": str(self.workspace.id), "role": "viewer"}], []):
+            with self.assertRaisesMessage(ValueError, "higher than your own"):
+                update_workspace_assignments(self.org, self.victim, assignments, inviter=manager)
         self.victim_ws_membership.refresh_from_db()
         self.assertEqual(self.victim_ws_membership.workspace_role, "owner")
-
-    def test_viewer_level_admin_cannot_remove_owner_via_workspace_form(self):
-        # Unchecking the workspace box deletes the membership — also a state
-        # change the lower-tier caller must not be allowed to perform.
-        _login(self.client, self.admin)
-        url = reverse(
-            "members:manage_workspaces",
-            kwargs={"membership_id": self.victim_org_membership.id},
-        )
-        # No ws_<id> key in POST = "remove this workspace assignment".
-        response = self.client.post(url, data={})
-        self.assertEqual(response.status_code, 422)
-        self.assertTrue(WorkspaceMembership.objects.filter(id=self.victim_ws_membership.id).exists())
 
     def test_admin_who_is_also_owner_can_change_owner_to_viewer(self):
         # Sanity: if the admin actually IS owner of the workspace, the demote

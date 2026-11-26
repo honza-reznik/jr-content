@@ -32,6 +32,7 @@ from apps.jrc_texts.editor_colors import TEXT_COLORS
 from apps.jrc_texts.models import TextDocument, TextVersion, TextVersionNameChange
 from apps.jrc_texts.services import ConflictError
 from apps.jrc_video.downloads import can_download_final, missing_for_publication
+from apps.members.access import accessible_workspaces, effective_memberships, effective_workspace_membership
 from apps.members.models import WorkspaceMembership
 from apps.members.permissions import (
     can_comment,
@@ -85,11 +86,9 @@ _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 
 
 def _memberships(user):
-    return list(
-        WorkspaceMembership.objects.filter(user=user, workspace__is_archived=False)
-        .select_related("workspace", "custom_role")
-        .order_by("workspace__name")
-    )
+    """The memberships of every active client the user may work in (P2-B30: also as organization owner/admin)."""
+    found = effective_memberships(user, accessible_workspaces(user).values_list("pk", flat=True))
+    return sorted(found.values(), key=lambda membership: (membership.workspace.name, str(membership.workspace_id)))
 
 
 def current_membership(request):
@@ -117,17 +116,8 @@ def open_workspace(request, workspace_id):
     current = current_membership(request)
     if current is not None and str(current.workspace_id) == str(workspace_id):
         return current
-    membership = (
-        WorkspaceMembership.objects.filter(
-            user=request.user,
-            workspace_id=workspace_id,
-            workspace__is_archived=False,
-            workspace__organization__deleted_at__isnull=True,
-        )
-        .select_related("workspace__organization", "custom_role")
-        .first()
-    )
-    if membership is None:
+    membership = effective_workspace_membership(request.user, workspace_id)
+    if membership is None or membership.workspace.is_archived:
         raise Http404
     request.workspace = membership.workspace
     request.workspace_membership = membership
@@ -214,7 +204,7 @@ def _board_card(post, membership, comment_count=0):
         "post": post,
         "stage": stage,
         "moves": [(value, PipelineStage(value).label) for value in moves],
-        "can_approve": can_decide(post, membership)
+        "can_approve": can_decide(post, membership, approving=True)
         or (PipelineStage.REVIEW in moves and can_decide_at_step(membership, "pending_review")),
         "can_trash": can_delete_content(membership, post, list(variants))
         and not any(pp.status == "publishing" for pp in variants),
@@ -628,7 +618,7 @@ def move(request, workspace_id, post_id):
 def rename(request, workspace_id, post_id):
     """Rename content from its detail page. The one rule is ``services.rename_content``."""
     workspace = get_object_or_404(Workspace, pk=workspace_id)
-    if not WorkspaceMembership.objects.filter(user=request.user, workspace=workspace).exists():
+    if effective_workspace_membership(request.user, workspace) is None:
         raise Http404
     post = get_object_or_404(Post, pk=post_id, workspace=workspace)
     ajax = request.headers.get("Accept") == "application/json"
@@ -825,7 +815,7 @@ def _create_missing_copy(post, account_id):
 def content_detail(request, workspace_id, post_id):
     """Show a workspace member the shared content page and its audit history."""
     workspace = get_object_or_404(Workspace, pk=workspace_id)
-    membership = WorkspaceMembership.objects.filter(user=request.user, workspace=workspace).first()
+    membership = effective_workspace_membership(request.user, workspace)
     if membership is None:
         raise Http404
 
@@ -959,7 +949,8 @@ def content_detail(request, workspace_id, post_id):
         {
             "kind": "approval",
             "created_at": action.created_at,
-            "label": action.get_action_display(),
+            # P2-B30: "Approved by Jana on behalf of the client" when an owner/admin approved for the client.
+            "label": action.summary() if action.on_behalf_of_client else action.get_action_display(),
             "actor": action.user,
             "note": action.comment,
             "can_view_note": can_view_internal_notes or action.note_visibility == "external",
@@ -1298,7 +1289,7 @@ def channels(request, workspace_id, post_id):
     answers with the re-rendered tags so the page shows exactly what is stored.
     """
     workspace = get_object_or_404(Workspace, pk=workspace_id)
-    membership = WorkspaceMembership.objects.filter(user=request.user, workspace=workspace).first()
+    membership = effective_workspace_membership(request.user, workspace)
     if membership is None:
         raise Http404
     post = get_object_or_404(Post.objects.filter(workspace=workspace), pk=post_id)
@@ -1348,7 +1339,7 @@ def channels(request, workspace_id, post_id):
 def caption_autosave(request, workspace_id, post_id, platform_post_id):
     """Automatic saving of one channel caption (P2-B08); the version rule is in ``autosave_caption``."""
     workspace = get_object_or_404(Workspace, pk=workspace_id)
-    membership = WorkspaceMembership.objects.filter(user=request.user, workspace=workspace).first()
+    membership = effective_workspace_membership(request.user, workspace)
     if membership is None:
         raise Http404
     post = get_object_or_404(Post.objects.filter(workspace=workspace), pk=post_id)
@@ -1471,7 +1462,7 @@ def shotlist_action(request, workspace_id, post_id):
     the re-rendered list instead, so ticking items on a phone does not reload the page.
     """
     workspace = get_object_or_404(Workspace, pk=workspace_id)
-    membership = WorkspaceMembership.objects.filter(user=request.user, workspace=workspace).first()
+    membership = effective_workspace_membership(request.user, workspace)
     if membership is None:
         raise Http404
     post = get_object_or_404(Post.objects.select_related("workspace"), pk=post_id, workspace=workspace)
@@ -1576,7 +1567,7 @@ def mark_published(request, workspace_id, post_id):
 
 def _comment_post_for_member(request, workspace_id, post_id):
     workspace = get_object_or_404(Workspace, pk=workspace_id)
-    membership = WorkspaceMembership.objects.filter(user=request.user, workspace=workspace).first()
+    membership = effective_workspace_membership(request.user, workspace)
     if membership is None:
         # The same answer RBACMiddleware gives a stranger on every jrc_* URL (P2-FABLE).
         raise Http404
@@ -1668,8 +1659,13 @@ def approval_decision(request, workspace_id, post_id):
     expected_stage = request.POST.get("expected_stage", "")
     try:
         if decision == "approve":
+            from .approval import approves_on_behalf
+
+            on_behalf = approves_on_behalf(post, request.workspace_membership)
             moved = move_content(post, PipelineStage.APPROVED, request.user, expected_stage=expected_stage)
-            if pipeline_stage(moved) == PipelineStage.APPROVED:
+            if pipeline_stage(moved) == PipelineStage.APPROVED and on_behalf:
+                messages.success(request, "Approved on behalf of the client.")
+            elif pipeline_stage(moved) == PipelineStage.APPROVED:
                 messages.success(request, "Approved. Thank you.")
             else:
                 messages.success(request, "Approved by the team. It now waits for the client's approval.")

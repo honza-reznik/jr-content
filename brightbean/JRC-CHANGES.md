@@ -1,5 +1,26 @@
 # Úpravy JR Content
 
+## 2026-11-25 — P2-B30 (oprávnění ownera a admina organizace, schválení za klienta, název 2FA)
+
+- **Jedno pravidlo přístupu do workspace** `apps/members/access.py`: `effective_workspace_membership(user, workspace)`
+  vrací skutečné `WorkspaceMembership`, nebo pro **ownera a admina organizace** `OrgAccessMembership` (proxy model, jen
+  v paměti, role owner, `save()`/`delete()` vyhodí `TypeError`) i bez řádku členství a i když mají řádek s nižší rolí
+  (ten je v `real_membership`). Běžný člen organizace bez členství nic (404), cizí organizace nikdy, smazaná organizace nikdy.
+  Přepojeno: `RBACMiddleware`, `member_workspaces`, `default_workspace_membership` (web i OAuth/MCP), nástěnka, detail,
+  kalendář, komentáře, texty, náhledy, kanály, video (FreeFrame synchronizace včetně ownerů/adminů, kontrola přístupu,
+  nahrávání), soukromé soubory, API klíče (vydání, úprava, ověření při každém požadavku, oprávnění), admin přehled.
+  Zrušeno pravidlo P2-B13 „admin bez členství vidí v přehledu jen to, co klient“. Seznamy členů, pozvánky a příjemci
+  upozornění dál čtou jen skutečná členství; stránka Members u ownera/admina píše „Full access to every workspace…“.
+- Změna role v organizaci (`OrgMembership`) zařadí synchronizaci FreeFrame všech workspace organizace; migrace
+  `jrc_video.0010` ji po nasazení zařadí pro všechny workspace s video projektem (worker `--pending`).
+- **Schválení za klienta** (P-024): `can_decide_at_step(..., approving=True)` pustí ownera/admina organizace na krok
+  `pending_client` dvoustupňového režimu, jen ke schválení (ne žádost o změny ani zamítnutí). `ApprovalAction.on_behalf_of_client`
+  (migrace `approvals.0007`), historie „Approved by <jméno> on behalf of the client“, upozornění týmu jako po schválení klientem.
+  Platí v detailu, na nástěnce (i hromadně), v REST (`_KeyMembership.is_org_access`) a MCP.
+- **2FA**: odkaz `otpauth://totp/JR%20Content%3A%20<jméno nebo e-mail>?secret=…&issuer=JR%20Content&image=<https logo>`;
+  `image` jen když `JRC_PUBLIC_ORIGIN` je HTTPS (`static/img/jrc-logo-256.png`, PNG z `jrc-logo.svg`). Stávající tajemství beze změny.
+- Testy: `members/tests/test_org_full_access.py`, `accounts/tests/test_two_factor.py` (URI), upravené testy dřívějšího pravidla.
+
 ## 2026-11-15 — P2-FABLE (celková kontrola kódu)
 
 - Deaktivovaný účet (`User.is_active=False`) ztrácí přístup i přes REST/MCP: klíč `bb_studio_…`, který vydal,

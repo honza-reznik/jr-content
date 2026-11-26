@@ -1,10 +1,10 @@
 """Privacy of history notes is captured when the action is performed."""
 
-from .models import WorkspaceMembership
+from .access import effective_workspace_membership
 
 
 def note_audience(workspace, user):
-    membership = WorkspaceMembership.objects.filter(workspace=workspace, user=user).first() if user else None
+    membership = effective_workspace_membership(user, workspace) if user else None
     if membership is None:
         return {"actor_role": "", "note_visibility": "internal"}
     return {

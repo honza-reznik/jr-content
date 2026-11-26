@@ -31,7 +31,13 @@ def test_old_history_migrates_to_internal_without_guessing_current_role(workspac
             post_id=post.pk, user_id=user.pk, from_stage="idea", to_stage="script", note="Old stage note"
         )
         MigrationExecutor(connection).migrate(new)
-        for row in (ApprovalAction.objects.get(pk=action.pk), StageChange.objects.get(pk=change.pk)):
+        # Only the columns of this schema step: later migrations add more (P2-B30 on_behalf_of_client).
+        fields = ("note_visibility", "actor_role")
+        rows = (
+            ApprovalAction.objects.only(*fields).get(pk=action.pk),
+            StageChange.objects.only(*fields).get(pk=change.pk),
+        )
+        for row in rows:
             assert row.note_visibility == "internal"
             assert row.actor_role == ""
     finally:

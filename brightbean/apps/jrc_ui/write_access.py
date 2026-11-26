@@ -307,17 +307,13 @@ def enforce_write_rule(request, rule, kwargs):
     if rule.domain == "service" and "workspace_id" not in kwargs:
         # Board writers resolve the submitted workspace, never last_workspace. A workspace
         # the user does not belong to is reported as missing, like a foreign URL workspace.
-        from apps.members.models import WorkspaceMembership
+        from apps.members.access import effective_workspace_membership
 
         try:
             workspace_id = UUID(request.POST.get("workspace", ""))
         except (ValueError, TypeError, AttributeError):
             raise Http404 from None
-        membership = (
-            WorkspaceMembership.objects.select_related("workspace", "user", "custom_role")
-            .filter(user=request.user, workspace_id=workspace_id)
-            .first()
-        )
+        membership = effective_workspace_membership(request.user, workspace_id)
         if membership is None:
             raise Http404
     else:
