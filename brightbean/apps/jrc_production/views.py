@@ -69,6 +69,7 @@ from .services import (
     content_membership,
     create_content,
     initial_stages,
+    latest_phase_tab,
     mark_published_manually,
     move_content,
     parse_output_choice,
@@ -695,16 +696,6 @@ def proposed_date(request, workspace_id, post_id):
 TABS = ("concept", "script", "shotlist", "video", "caption", "approval", "discussion", "publish", "history")
 
 
-def _default_tab(post):
-    """A content without a script opens on its Concept (e.g. a quick idea); otherwise on the Script."""
-    has_script = (
-        TextVersion.objects.filter(document__post=post, document__kind=TextDocument.Kind.SCRIPT, state="final")
-        .exclude(text="")
-        .exists()
-    )
-    return "script" if has_script else "concept"
-
-
 def _word_diff(previous, current):
     """Return safe, whitespace-preserving word diff fragments for a template."""
 
@@ -847,7 +838,8 @@ def content_detail(request, workspace_id, post_id):
     if active_tab == "comments":  # Existing links and notifications remain valid.
         active_tab = "discussion"
     if active_tab not in TABS:
-        active_tab = _default_tab(post)
+        # P2-B25 (JRC-28): without a chosen tab the detail opens on the last phase reached.
+        active_tab = latest_phase_tab(post)
 
     is_client = membership.workspace_role in (
         WorkspaceMembership.WorkspaceRole.CLIENT,
@@ -1117,8 +1109,10 @@ def content_detail(request, workspace_id, post_id):
         from apps.jrc_video.models import VideoAccount, VideoProject
 
         video_uploads.refresh_on_open(request.user, post)
+        video_cards = video_uploads.channel_cards(request.user, post, membership)
         video_context = {
-            "video_cards": video_uploads.channel_cards(request.user, post, membership),
+            "video_cards": video_cards,
+            "video_open": video_uploads.opening_output(video_cards),
             "video_accept": video_uploads.allowed_extensions_attr(),
             "video_max_bytes": video_uploads.max_upload_bytes(),
             # Without a synchronized project and account the sign-in would fail: say so instead.

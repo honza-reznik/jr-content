@@ -675,7 +675,16 @@ def channel_cards(user, post, membership):
                     else None
                 ),
                 "versions": versions,
+                # P2-B25 (JRC-69): an uploaded video, also while it converts; not an upload still running.
+                "has_video": any(
+                    row.status in (VideoVersion.Status.PROCESSING, VideoVersion.Status.READY) for row in rows
+                ),
                 "unfinished": next((v for v in versions if v["mine"] and v["status"] == "uploading"), None),
             }
         )
     return cards
+
+
+def opening_output(cards):
+    """The output the Video tab opens on (JRC-69): the first one with a video, else the first one."""
+    return next((card["key"] for card in cards if card["has_video"]), cards[0]["key"] if cards else "")

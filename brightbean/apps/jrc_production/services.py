@@ -50,6 +50,42 @@ def pipeline_stage(post):
     return _STATUS_TO_STAGE[status]
 
 
+# P2-B25 (JRC-28): the detail tab of each phase, in the order the content goes through them.
+_WAITING_FOR_APPROVAL = {PlatformPost.Status.PENDING_REVIEW, PlatformPost.Status.PENDING_CLIENT}
+_APPROVED_OR_LATER = {PipelineStage.APPROVED, PipelineStage.READY, PipelineStage.PUBLISHED}
+
+
+def latest_phase_tab(post):
+    """The detail tab of the last phase the content has reached (JRC-28).
+
+    A detail opened without a chosen tab (a board card, the calendar) lands where the work is:
+    Publish once every output is approved or later, Approval while anything waits for a decision,
+    Content (the ``video`` tab) once the whole shotlist is checked off (it has been shot), Shotlist
+    while it has shots to do, Script once there is a script, otherwise the Concept. Links to a
+    specific tab (Copy link) are not affected.
+    """
+    from apps.jrc_texts.models import TextDocument, TextVersion
+
+    from .models import ShotlistItem
+
+    if {variant.status for variant in post.platform_posts.all()} & _WAITING_FOR_APPROVAL:
+        return "approval"
+    if pipeline_stage(post) in _APPROVED_OR_LATER:
+        return "publish"
+    # The thumbnail line belongs to every shotlist; the content has a shotlist once it has a shot.
+    lines = list(post.jrc_shotlist_items.values_list("kind", "is_done"))
+    if any(kind == ShotlistItem.Kind.ITEM for kind, _done in lines):
+        return "video" if all(done for _kind, done in lines) else "shotlist"
+    has_script = (
+        TextVersion.objects.filter(
+            document__post=post, document__kind=TextDocument.Kind.SCRIPT, state=TextVersion.State.FINAL
+        )
+        .exclude(text="")
+        .exists()
+    )
+    return "script" if has_script else "concept"
+
+
 MAX_DESCRIPTION = 5000
 
 

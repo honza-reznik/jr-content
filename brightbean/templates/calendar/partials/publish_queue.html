@@ -35,7 +35,7 @@ Shows all scheduled platform posts grouped by date. Loaded via HTMX into #tab-co
 
                 <!-- Right: post card -->
                 <div x-data class="flex-1 bg-white rounded-xl border border-stone-200 hover:border-stone-300 transition-colors group">
-                    <div class="p-4 cursor-pointer" @click="window.location='{% url 'jrc_production:content_detail' workspace_id=workspace.id post_id=pp.post_id %}?tab=publish'">
+                    <div class="p-4 cursor-pointer" @click="window.location='{% url 'jrc_production:content_detail' workspace_id=workspace.id post_id=pp.post_id %}'">
                         <!-- Channel info -->
                         <div class="flex items-center gap-2 mb-2">
                             <span class="w-6 h-6 rounded-md flex items-center justify-center" style="background:{{ pp.social_account.jrc_accent_color }};color:{{ pp.social_account.jrc_accent_text_color }}">
