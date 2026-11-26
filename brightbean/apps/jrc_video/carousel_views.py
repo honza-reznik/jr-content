@@ -1,22 +1,27 @@
 """Session and CSRF protected carousel actions and bounded file downloads."""
 
 import zipfile
+from contextlib import suppress
 from copy import copy
+from tempfile import TemporaryFile
 
+from botocore.exceptions import BotoCoreError, ClientError
 from django.contrib import messages
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
-from django.http import FileResponse, StreamingHttpResponse
-from django.shortcuts import get_object_or_404, redirect
+from django.http import FileResponse, HttpResponse
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_GET, require_POST
+from requests.exceptions import RequestException
 
 from apps.approvals import comments
 from apps.members.permissions import can_publish_directly
 
 from . import carousel
+from .client import FreeFrameClient, FreeFrameError
 from .downloads import can_download_final, channel_caption
 from .models import ImageVersion
-from .upload_views import _context, _secure, _video_download
+from .upload_views import _context, _secure, _video_download, _video_download_info
 
 
 def detail(post):
@@ -136,26 +141,14 @@ def image_file(request, workspace_id, post_id, version_id):
     return response
 
 
-class ZipSink:
-    """Non-seekable ZIP writer. Only the current network chunk stays in memory."""
-
-    def __init__(self):
-        self.offset, self.chunks = 0, []
-
-    def write(self, data):
-        self.chunks.append(data)
-        self.offset += len(data)
-        return len(data)
-
-    def tell(self):
-        return self.offset
-
-    def flush(self):
-        pass
-
-    def drain(self):
-        chunks, self.chunks = self.chunks, []
-        return chunks
+def _close_video_source(response):
+    # This response is an internal source, not a completed Django request. HttpResponse.close()
+    # emits request_finished and would close the DB before session middleware saves this request.
+    for closer in response._resource_closers:
+        with suppress(Exception):
+            closer()
+    response._resource_closers.clear()
+    response.closed = True
 
 
 @_secure
@@ -164,42 +157,83 @@ def download_zip(request, workspace_id, post_id, platform_post_id):
     _, membership, post = _context(request, workspace_id, post_id)
     output = get_object_or_404(post.platform_posts, pk=platform_post_id)
     selected = list(carousel.items(output))
-    if not selected or not can_download_final(membership, output, caption=channel_caption(output), video=None):
+    if not selected or not can_download_final(
+        membership, output, caption=channel_caption(output), video=None, content=selected
+    ):
         raise PermissionDenied("Every item must be final and this output available for download.")
-    # Authorize the complete ordered manifest before returning even the first ZIP byte.
+    # Check every video before offering converted-file consent or reading any file.
+    information = {}
+    api = FreeFrameClient()
+    try:
+        for item in selected:
+            if item.kind == "video":
+                information[item.pk] = _video_download_info(
+                    api, item.video.ff_asset_id, item.video.final_version.ff_version_id
+                )
+    except FreeFrameError:
+        return HttpResponse("Content download is unavailable. Try again.", status=503, content_type="text/plain")
+    if any(info.get("download_note") for info in information.values()) and request.GET.get("converted") != "1":
+        return render(
+            request,
+            "jrc_video/download_fallback.html",
+            {"download_url": request.path + "?converted=1", "is_zip": True},
+        )
     download_request = copy(request)
-    download_request.GET = request.GET.copy()
-    download_request.GET["converted"] = "1"
-
-    def stream():
-        sink = ZipSink()
-        with zipfile.ZipFile(sink, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
+    download_request.META = request.META.copy()
+    download_request.META.pop("HTTP_RANGE", None)
+    download_request.__dict__.pop("headers", None)
+    # A failed or truncated source must produce HTTP 503 before the first ZIP byte.
+    # TemporaryFile keeps large videos on disk and is closed by FileResponse (also on disconnect).
+    target_file = TemporaryFile()  # noqa: SIM115 - FileResponse owns the open file after success.
+    try:
+        with zipfile.ZipFile(target_file, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
             for position, item in enumerate(selected, 1):
+                expected = None
                 if item.kind == "image":
                     source = item.final_image.image.open("rb")
-                    name = item.final_image.original_name
+                    name, expected = item.final_image.original_name, item.final_image.size
                     chunks = iter(lambda source=source: source.read(65536), b"")
                     close = source.close
                 else:
                     version = item.video.final_version
-                    response = _video_download(download_request, item.video.ff_asset_id, version.ff_version_id)
+                    response = _video_download(
+                        download_request,
+                        item.video.ff_asset_id,
+                        version.ff_version_id,
+                        download_info=information[item.pk],
+                    )
                     if response.status_code != 200 or not response.streaming:
-                        response.close()
-                        raise RuntimeError("Video download unavailable; ZIP incomplete.")
-                    name, chunks, close = version.original_filename, response.streaming_content, response.close
+                        _close_video_source(response)
+                        raise OSError("Video download unavailable.")
+                    name, chunks = information[item.pk]["filename"], response.streaming_content
+
+                    def close(response=response):
+                        _close_video_source(response)
+
                 name = (name or "content").replace("\\", "/").rsplit("/", 1)[-1]
                 try:
+                    if item.kind == "video" and response.has_header("Content-Length"):
+                        expected = int(response["Content-Length"])
+                    written = 0
                     with archive.open(f"{position:03d}-{name}", "w", force_zip64=True) as target:
                         for chunk in chunks:
                             target.write(chunk)
-                            yield from sink.drain()
-                    yield from sink.drain()
+                            written += len(chunk)
+                    if expected is not None and written != expected:
+                        raise OSError("Incomplete content file.")
                 finally:
                     close()
-        yield from sink.drain()
-
-    return StreamingHttpResponse(
-        stream(),
-        content_type="application/zip",
-        headers={"Content-Disposition": 'attachment; filename="content.zip"', "Cache-Control": "private, no-store"},
-    )
+        target_file.seek(0)
+        return FileResponse(
+            target_file,
+            content_type="application/zip",
+            as_attachment=True,
+            filename="content.zip",
+            headers={"Cache-Control": "private, no-store"},
+        )
+    except (OSError, RuntimeError, ValueError, RequestException, BotoCoreError, ClientError, FreeFrameError):
+        target_file.close()
+        return HttpResponse("Content download is unavailable. Try again.", status=503, content_type="text/plain")
+    except BaseException:
+        target_file.close()
+        raise

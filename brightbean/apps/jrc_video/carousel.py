@@ -5,7 +5,7 @@ import uuid
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files import File
 from django.db import transaction
-from django.db.models import Max
+from django.db.models import Max, Prefetch
 from django.utils import timezone
 
 from apps.approvals.edits import return_edited_to_review, reviewed_content
@@ -18,10 +18,15 @@ from .models import ContentItem, ImageVersion, VideoAsset, VideoVersion
 from .uploads import can_upload
 
 
-def items(output):
-    return ContentItem.objects.filter(platform_post=output, trashed_at__isnull=True).select_related(
+def items(output, *, with_image_versions=False):
+    content = ContentItem.objects.filter(platform_post=output, trashed_at__isnull=True).select_related(
         "video__final_version", "final_image", "platform_post__post__workspace", "platform_post__social_account"
     )
+    if with_image_versions:
+        content = content.prefetch_related(
+            Prefetch("image_versions", queryset=ImageVersion.objects.select_related("uploaded_by"))
+        )
+    return content
 
 
 def allows_carousel(output):

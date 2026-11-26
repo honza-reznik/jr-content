@@ -11,7 +11,7 @@ def _final_ready(video):
     return bool(video and video.final_version_id and video.final_version.status == VideoVersion.Status.READY)
 
 
-def missing_for_publication(variant, *, caption, video, download=False):
+def missing_for_publication(variant, *, caption, video, download=False, content=None):
     """What this channel copy still needs before it may be marked as published or its final files downloaded.
 
     One list for the server rule and for the texts of disabled buttons (P1-B27): the approval
@@ -22,7 +22,8 @@ def missing_for_publication(variant, *, caption, video, download=False):
     missing = []
     from .carousel import items, ready
 
-    content = list(items(variant))
+    if content is None:
+        content = list(items(variant))
     if variant.status != PlatformPost.Status.PUBLISHED:
         reason = release_blocker(variant.post.workspace, variant.status)
         if reason:
@@ -37,7 +38,7 @@ def missing_for_publication(variant, *, caption, video, download=False):
     return missing
 
 
-def can_download_final(membership, variant, *, caption, video):
+def can_download_final(membership, variant, *, caption, video, content=None):
     """Use the same rule in download endpoints and when displaying their links."""
     return bool(
         can_publish_directly(membership)
@@ -49,7 +50,7 @@ def can_download_final(membership, variant, *, caption, video):
             PlatformPost.Status.SCHEDULED,
             PlatformPost.Status.PUBLISHED,
         }
-        and not missing_for_publication(variant, caption=caption, video=video, download=True)
+        and not missing_for_publication(variant, caption=caption, video=video, download=True, content=content)
     )
 
 
@@ -61,8 +62,13 @@ def channel_caption(variant):
 
 
 def downloadable_final(membership, variant):
-    """Return the ready final only when the channel meets all download conditions."""
-    video = VideoAsset.objects.filter(platform_post=variant).select_related("final_version").first()
+    """Legacy single-video URL and thumbnails use the first video in carousel order."""
+    video = (
+        VideoAsset.objects.filter(platform_post=variant)
+        .select_related("final_version")
+        .order_by("content_item__position", "content_item__created_at", "content_item__pk")
+        .first()
+    )
     return video if can_download_final(membership, variant, caption=channel_caption(variant), video=video) else None
 
 

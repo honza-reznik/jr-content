@@ -4,6 +4,7 @@
 import io
 import uuid
 import zipfile
+from unittest.mock import patch
 
 import pytest
 from django.core.exceptions import ValidationError
@@ -248,13 +249,8 @@ def test_reverse_refuses_before_losing_images_or_comment_links(setup, output, us
         MigrationExecutor(connection).migrate(latest)
 
 
-def test_mixed_zip_streams_videos_and_images_in_order(client, output, setup, user):
-    from unittest.mock import patch
-
-    from django.http import StreamingHttpResponse
-
-    from apps.jrc_video.models import VideoAsset
-
+@pytest.fixture
+def mixed_zip(client, output, setup, user):
     carousel.upload_image(setup, output, user, image("photo.png"))
     asset = VideoAsset.objects.create(platform_post=output, ff_asset_id=uuid.uuid4())
     version = VideoVersion.objects.create(
@@ -273,14 +269,111 @@ def test_mixed_zip_streams_videos_and_images_in_order(client, output, setup, use
         "jrc_video:items_zip",
         kwargs={"workspace_id": setup.workspace_id, "post_id": setup.pk, "platform_post_id": output.pk},
     )
-    with patch(
-        "apps.jrc_video.carousel_views._video_download", return_value=StreamingHttpResponse(iter([b"video-", b"bytes"]))
-    ) as download:
+    return address, asset, version
+
+
+def test_mixed_zip_streams_videos_and_images_in_order(client, mixed_zip):
+    from django.http import StreamingHttpResponse
+
+    address, asset, version = mixed_zip
+    with (
+        patch(
+            "apps.jrc_video.carousel_views._video_download",
+            return_value=StreamingHttpResponse(iter([b"video-", b"bytes"])),
+        ) as download,
+        patch("apps.jrc_video.carousel_views._video_download_info", return_value={"filename": "clip.mp4"}),
+    ):
         response = client.get(address)
         archive = zipfile.ZipFile(io.BytesIO(b"".join(response.streaming_content)))
+        response.close()
     assert archive.namelist() == ["001-photo.png", "002-clip.mp4"]
     assert archive.read("002-clip.mp4") == b"video-bytes"
     assert download.call_args.args[1:] == (asset.ff_asset_id, version.ff_version_id)
+
+
+def test_zip_conversion_requires_consent_and_checks_every_video(client, mixed_zip, output, user):
+    from django.http import StreamingHttpResponse
+
+    address, asset, version = mixed_zip
+    second = VideoAsset.objects.create(platform_post=output, ff_asset_id=uuid.uuid4())
+    final = VideoVersion.objects.create(
+        video=second,
+        number=1,
+        ff_version_id=uuid.uuid4(),
+        uploaded_by=user,
+        status="ready",
+        original_filename="second.mov",
+    )
+    second.final_version = final
+    second.save()
+    with (
+        patch(
+            "apps.jrc_video.carousel_views._video_download_info",
+            side_effect=[{"filename": "clip.mp4", "download_note": "converted"}, {"filename": "second.mov"}],
+        ) as info,
+        patch("apps.jrc_video.carousel_views._video_download") as download,
+    ):
+        response = client.get(address)
+        assert response.status_code == 200 and not response.streaming
+        assert b"ZIP will contain converted MP4" in response.content
+        assert (address + "?converted=1").encode() in response.content
+        assert info.call_count == 2
+        download.assert_not_called()
+    with (
+        patch(
+            "apps.jrc_video.carousel_views._video_download_info",
+            side_effect=[{"filename": "clip.mp4", "download_note": "converted"}, {"filename": "second.mov"}],
+        ),
+        patch(
+            "apps.jrc_video.carousel_views._video_download",
+            side_effect=lambda *a, **kw: StreamingHttpResponse(iter([b"video"])),
+        ) as download,
+    ):
+        response = client.get(address + "?converted=1", HTTP_RANGE="bytes=0-1")
+        assert response.status_code == 200 and response.streaming
+        archive = zipfile.ZipFile(io.BytesIO(b"".join(response.streaming_content)))
+        response.close()
+        assert archive.namelist() == ["001-photo.png", "002-clip.mp4", "003-second.mov"]
+        assert "Range" not in download.call_args.args[0].headers
+
+
+@pytest.mark.parametrize("failure", ["info", "status", "stream", "truncated", "image"])
+def test_zip_fails_before_sending_an_archive_and_closes_sources(client, mixed_zip, failure, output):
+    from django.http import HttpResponse, StreamingHttpResponse
+
+    from apps.jrc_video.client import FreeFrameError
+
+    def broken_stream():
+        yield b"partial"
+        raise OSError("Connection lost")
+
+    address, _, _ = mixed_zip
+    response = (
+        HttpResponse(status=503)
+        if failure == "status"
+        else StreamingHttpResponse(
+            broken_stream() if failure == "stream" else iter([b"video"]),
+            headers={"Content-Length": "100"} if failure == "truncated" else {},
+        )
+    )
+    if failure == "image":
+        item = ContentItem.objects.get(platform_post=output, kind="image")
+        item.final_image.image.delete(save=False)
+    with (
+        patch(
+            "apps.jrc_video.carousel_views._video_download_info",
+            side_effect=FreeFrameError("Unavailable") if failure == "info" else None,
+            return_value={"filename": "clip.mp4"},
+        ),
+        patch("apps.jrc_video.carousel_views._video_download", return_value=response) as download,
+    ):
+        result = client.get(address)
+    assert result.status_code == 503 and not result.streaming
+    assert result["Content-Type"] == "text/plain"
+    if failure in {"status", "stream", "truncated"}:
+        assert response.closed
+    else:
+        download.assert_not_called()
 
 
 def test_trashed_video_is_hidden_and_direct_version_actions_are_refused(client, output, setup, user, ff):
@@ -351,3 +444,83 @@ def test_role_revocation_synchronizes_the_project_of_every_carousel_video(output
     assert set(VideoAsset.objects.filter(platform_post=output).values_list("ff_asset_id", flat=True)) == set(
         identifiers
     )
+
+
+@pytest.mark.parametrize("kind", ["image", "trashed_image", "trashed_video"])
+@pytest.mark.parametrize("endpoint", ["save", "autosave", "autosave_fallback", "composer_delete"])
+def test_channel_removal_protects_carousel_history(client, output, setup, user, kind, endpoint):
+    from apps.composer.services import channel_removal_blocker
+    from apps.jrc_production.tests.test_channel_removal import remove_via
+
+    if kind == "trashed_video":
+        asset = VideoAsset.objects.create(platform_post=output, ff_asset_id=uuid.uuid4())
+        item = asset.content_item
+        saved = VideoVersion.objects.create(video=asset, number=1, ff_version_id=uuid.uuid4(), uploaded_by=user)
+    else:
+        saved = carousel.upload_image(setup, output, user, image())
+        item = saved.item
+        comment = comments.create_comment(setup, user, "Preserve image history", image_version_id=saved.pk)
+    if kind.startswith("trashed"):
+        carousel.change_items(setup, output, user, trash_id=item.pk)
+    assert channel_removal_blocker(output) == ("video" if kind == "trashed_video" else "content items")
+    client.force_login(user)
+    result = remove_via(client, setup, output, endpoint)
+    assert result.status_code == (409 if endpoint in {"save", "composer_delete"} else 200)
+    assert PlatformPost.objects.filter(pk=output.pk).exists()
+    assert ContentItem.objects.filter(pk=item.pk).exists()
+    assert type(saved).objects.filter(pk=saved.pk).exists()
+    if kind != "trashed_video":
+        assert comments.PostComment.objects.get(pk=comment.pk).image_version_id == saved.pk
+
+
+@pytest.mark.parametrize("role", ["owner", "client", "editor"])
+def test_image_history_query_count_does_not_grow_per_item_or_version(output, setup, user, role):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    from apps.jrc_video.presentation import content_outputs
+
+    actor = user if role == "owner" else make_user(setup.workspace, f"queries-{role}@example.invalid", role)
+    membership = effective_workspace_membership(actor, setup.workspace)
+    first = carousel.upload_image(setup, output, user, image())
+    PlatformPost.objects.filter(pk=output.pk).update(status="approved", platform_specific_caption="Caption")
+    content_outputs(setup, actor, membership)  # warm unrelated lazy workspace relations
+    with CaptureQueriesContext(connection) as baseline:
+        one = content_outputs(setup, actor, membership)
+    for index in range(9):
+        version = carousel.upload_image(setup, output, user, image(f"{index}.png"))
+        for _number in range(2):
+            carousel.upload_image(setup, output, user, image(), item_id=version.item_id)
+    carousel.upload_image(setup, output, user, image(), item_id=first.item_id)
+    PlatformPost.objects.filter(pk=output.pk).update(status="approved")
+    with CaptureQueriesContext(connection) as expanded:
+        many = content_outputs(setup, actor, membership)
+        for row in many[0]["items"]:
+            for entry in row["versions"]:
+                assert entry["version"].uploaded_by == user
+    assert len(many[0]["items"]) == 10 and len(one[0]["items"]) == 1
+    assert len(expanded) == len(baseline), (len(baseline), len(expanded))
+    for row in many[0]["items"]:
+        for entry in row["versions"]:
+            expected = role == "owner" or (role == "client" and row["item"].final_image_id == entry["version"].pk)
+            assert bool(entry["download_url"]) == expected
+
+
+def test_legacy_final_download_uses_first_video_in_carousel_order(output, setup, user):
+    from apps.jrc_video.downloads import downloadable_final
+
+    assets = [VideoAsset.objects.create(platform_post=output, ff_asset_id=uuid.uuid4()) for _ in range(2)]
+    for asset in assets:
+        asset.final_version = VideoVersion.objects.create(
+            video=asset, number=1, ff_version_id=uuid.uuid4(), uploaded_by=user, status="ready"
+        )
+        asset.save()
+    membership = effective_workspace_membership(user, setup.workspace)
+    PlatformPost.objects.filter(pk=output.pk).update(status="approved", platform_specific_caption="Caption")
+    output.refresh_from_db()
+    assert downloadable_final(membership, output).pk == assets[0].pk
+    order = [str(assets[1].content_item.pk), str(assets[0].content_item.pk)]
+    carousel.change_items(setup, output, user, order=order)
+    PlatformPost.objects.filter(pk=output.pk).update(status="approved")
+    output.refresh_from_db()
+    assert downloadable_final(membership, output).pk == assets[1].pk

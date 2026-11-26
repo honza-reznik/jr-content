@@ -3,10 +3,10 @@
 from django.urls import reverse
 
 from apps.approvals.comments import get_comments_for_post, section_key
-from apps.members.permissions import can_comment, can_moderate_comments
+from apps.jrc_production.services import is_client
+from apps.members.permissions import can_comment, can_moderate_comments, can_publish_directly
 
 from .carousel import allows_carousel, items, ready
-from .carousel_views import can_download_image
 from .downloads import can_download_final, channel_caption
 from .models import VideoAccount, VideoProject
 from .player import can_mark_final
@@ -21,8 +21,14 @@ def content_outputs(post, user, membership):
     player_ready = project and VideoAccount.objects.filter(user=user).exists()
     rows = []
     for output in enabled_outputs(post):
-        content = list(items(output))
-        download = can_download_final(membership, output, caption=channel_caption(output), video=None)
+        content = list(items(output, with_image_versions=True))
+        download = can_download_final(membership, output, caption=channel_caption(output), video=None, content=content)
+        image_download = (
+            can_publish_directly(membership)
+            and not post.workspace.is_archived
+            and not post.trashed_at
+            and not output.trashed_at
+        )
         entry = {
             "output": output,
             "items": [],
@@ -42,7 +48,7 @@ def content_outputs(post, user, membership):
         for index, item in enumerate(content, 1):
             row = {"item": item, "position": index, "ready": ready(item), "versions": [], "download_url": ""}
             if item.kind == "image":
-                for version in item.image_versions.select_related("uploaded_by"):
+                for version in item.image_versions.all():
                     address = reverse(
                         "jrc_video:image_file",
                         kwargs={"workspace_id": post.workspace_id, "post_id": post.pk, "version_id": version.pk},
@@ -51,7 +57,10 @@ def content_outputs(post, user, membership):
                         {
                             "version": version,
                             "preview_url": address + "?preview=1",
-                            "download_url": address if can_download_image(membership, version) else "",
+                            "download_url": address
+                            if image_download
+                            and (not is_client(membership) or (download and item.final_image_id == version.pk))
+                            else "",
                             "comments": [
                                 c
                                 for c in comments
