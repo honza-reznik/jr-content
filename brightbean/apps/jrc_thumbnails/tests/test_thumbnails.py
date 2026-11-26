@@ -173,7 +173,7 @@ def test_upload_permissions_and_controls(client, post, variant, workspace, user,
     response = client.post(url("upload", post, variant), {"image": image_upload(), "tab": "publish"})
     assert response.status_code == (302 if allowed else 403)
     assert ChannelThumbnail.objects.exists() == allowed
-    for tab in ("caption", "publish"):
+    for tab in ("thumbnails", "publish"):
         response = client.get(detail(post), {"tab": tab})
         assert response.status_code == 200
         assert (b"data-thumbnail-form" in response.content) == allowed
@@ -305,7 +305,7 @@ def test_download_conditions_match_final_video(
         video_service.assert_not_called()
     gateway.head_object.assert_not_called()
     gateway.get_object.assert_not_called()
-    for tab in ("caption", "publish"):
+    for tab in ("thumbnails", "publish"):
         response = client.get(detail(post), {"tab": tab})
         assert response.status_code == 200
         assert b"data-thumbnail-image" in response.content
@@ -361,7 +361,7 @@ def test_ready_downloads_and_buttons_match_final_video(
         response = client.get(url("download", post, variant, thumbnail))
         assert response.status_code == 200
         assert b"".join(response.streaming_content) == b"0123456789"
-    for tab in ("caption", "publish"):
+    for tab in ("thumbnails", "publish"):
         content = client.get(detail(post), {"tab": tab}).content
         assert url("download", post, variant, current).encode() in content
         assert url("download", post, variant, previous).encode() in content
@@ -434,10 +434,11 @@ def test_anonymous_and_wrong_methods(client, post, variant, user, gateway):
 
 
 def test_validation_error_and_return_tab_are_safe(client, post, variant, user):
+    VideoAsset.objects.create(platform_post=variant, ff_asset_id=uuid4())
     client.force_login(user)
     response = client.post(url("upload", post, variant), {"tab": "https://external.invalid"}, follow=True)
     assert response.status_code == 200
-    assert response.redirect_chain[0][0].endswith(f"?tab=caption#thumbnail-{variant.pk}")
+    assert response.redirect_chain[0][0].endswith(f"?tab=thumbnails&output={variant.pk}#thumbnail-{variant.pk}")
     assert b"Choose an image to upload" in response.content
     assert not ChannelThumbnail.objects.exists()
 
@@ -462,10 +463,14 @@ def test_screens_include_current_and_complete_history(client, post, variant, use
         ]
     )
     client.force_login(user)
-    for tab in ("caption", "publish"):
+    for tab in ("thumbnails", "publish"):
         content = client.get(detail(post), {"tab": tab}).content
         assert b"Version 23" in content
-        assert b"Earlier versions (22)" in content
+        assert (
+            (b"Earlier versions (22)" in content)
+            if tab == "publish"
+            else (content.count(b"data-thumbnail-version=") == 23)
+        )
         current = ChannelThumbnail.objects.get(number=23)
         assert f'src="{current.small_image.url}"'.encode() in content
         assert f'href="{current.image.url}"'.encode() in content
@@ -627,3 +632,298 @@ def test_failed_preview_keeps_upload_and_falls_back_to_original(client, post, va
     client.force_login(user)
     content = client.get(detail(post), {"tab": "publish"}).content
     assert f'src="{thumbnail.image.url}"'.encode() in content
+
+
+# P2-B29: thumbnails have their own tab, per-version conversations and reversible deletion.
+def test_thumbnail_tab_video_outputs_selection_and_caption_separation(client, post, variant, workspace, user):
+    second = PlatformPost.objects.create(
+        post=post, social_account=create_manual_channel(workspace, "youtube", "Video B")
+    )
+    empty = PlatformPost.objects.create(
+        post=post, social_account=create_manual_channel(workspace, "facebook", "No video")
+    )
+    VideoAsset.objects.create(platform_post=second, ff_asset_id=uuid4())
+    legacy = upload(post, variant, user)
+    client.force_login(user)
+    response = client.get(detail(post), {"tab": "thumbnails", "output": second.pk})
+    assert response.status_code == 200
+    page = response.content.decode()
+    assert f'<option value="{second.pk}" selected>' in page
+    assert f'<option value="{variant.pk}"' in page  # Legacy image without a video remains accessible.
+    assert f'<option value="{empty.pk}"' not in page
+    assert "No thumbnail yet." in page
+    assert b"data-copy-tab-link" in response.content
+    assert b"data-channel-thumbnail" not in client.get(detail(post), {"tab": "caption"}).content
+    assert b"data-thumbnail" not in client.get(detail(post), {"tab": "approval"}).content
+    fragment = client.get(detail(post), {"tab": "thumbnails", "output": variant.pk}, HTTP_X_JRC_TAB="1")
+    assert fragment["X-JRC-Tab"] == "thumbnails"
+    assert str(legacy.pk).encode() in fragment.content
+
+
+@pytest.mark.parametrize(
+    "role,own,allowed",
+    [
+        ("owner", False, True),
+        ("manager", False, True),
+        ("editor", False, True),
+        ("contributor", True, True),
+        ("contributor", False, False),
+        ("client", True, False),
+        ("viewer", True, False),
+    ],
+)
+def test_copy_trash_restore_permissions(client, post, variant, workspace, user, role, own, allowed):
+    thumbnail = upload(post, variant, user)
+    other = PlatformPost.objects.create(post=post, social_account=create_manual_channel(workspace, "youtube", "Other"))
+    VideoAsset.objects.create(platform_post=other, ff_asset_id=uuid4())
+    if not own:
+        post.author = None
+        post.save(update_fields=["author"])
+    WorkspaceMembership.objects.filter(workspace=workspace, user=user).update(workspace_role=role)
+    client.force_login(user)
+    copied = client.post(url("copy", post, variant, thumbnail), {"target": str(other.pk)})
+    assert copied.status_code == (302 if allowed else 403)
+    result = client.post(url("trash", post, variant, thumbnail))
+    assert result.status_code == (302 if allowed else 403)
+    thumbnail.refresh_from_db()
+    assert (thumbnail.trashed_at is not None) == allowed
+    if allowed:
+        services.manage_trash(thumbnail.pk, user)
+        thumbnail.refresh_from_db()
+        assert thumbnail.trashed_at is None
+    else:
+        ChannelThumbnail.all_objects.filter(pk=thumbnail.pk).update(trashed_at=timezone.now())
+        with pytest.raises(PermissionDenied):
+            services.manage_trash(thumbnail.pk, user)
+        with pytest.raises(PermissionDenied):
+            services.manage_trash(thumbnail.pk, user, permanently=True)
+
+
+def test_copy_creates_independent_bytes_history_and_no_comments(post, variant, workspace, user):
+    from apps.approvals.comments import create_comment
+
+    thumbnail = upload(post, variant, user)
+    create_comment(post, user, "Source comment", thumbnail_version_id=thumbnail.pk)
+    other = PlatformPost.objects.create(post=post, social_account=create_manual_channel(workspace, "youtube", "Other"))
+    VideoAsset.objects.create(platform_post=other, ff_asset_id=uuid4())
+    copy = services.copy_thumbnail(thumbnail, other, user)
+    assert copy.number == 1
+    assert copy.image.name != thumbnail.image.name
+    assert not copy.comments.exists()
+    with thumbnail.image.open("rb") as source, copy.image.open("rb") as target:
+        assert source.read() == target.read()
+    assert services.copy_thumbnail(thumbnail, other, user).number == 2
+    with pytest.raises(ValidationError):
+        services.copy_thumbnail(thumbnail, variant, user)
+    with pytest.raises(ValidationError):
+        services.copy_thumbnail(
+            thumbnail,
+            PlatformPost.objects.create(
+                post=post, social_account=create_manual_channel(workspace, "facebook", "No video")
+            ),
+            user,
+        )
+
+
+@pytest.mark.parametrize("target", ["same", "other-post", "other-workspace", "trashed", "bad", "missing"])
+def test_copy_rejects_cross_boundaries_and_invalid_identity(client, post, variant, workspace, user, target):
+    thumbnail = upload(post, variant, user)
+    if target == "same":
+        identity = variant.pk
+    elif target in ("bad", "missing"):
+        identity = "not-a-uuid" if target == "bad" else str(uuid4())
+    else:
+        dest_workspace = workspace
+        if target == "other-workspace":
+            dest_workspace = Workspace.objects.create(organization=workspace.organization, name="Foreign")
+        dest_post = Post.objects.create(workspace=dest_workspace, author=user) if target != "trashed" else post
+        other = PlatformPost.objects.create(
+            post=dest_post, social_account=create_manual_channel(dest_workspace, "youtube", "Other")
+        )
+        if target == "trashed":
+            other.trashed_at = timezone.now()
+            other.save(update_fields=["trashed_at"])
+        identity = other.pk
+    client.force_login(user)
+    result = client.post(url("copy", post, variant, thumbnail), {"target": str(identity)})
+    assert result.status_code == (302 if target == "same" else 404)
+    assert ChannelThumbnail.all_objects.count() == 1
+
+
+def test_trash_falls_back_in_publish_board_calendar_and_restores_comments(
+    client, post, variant, user, gateway, downloadable
+):
+
+    from apps.approvals import comments
+    from apps.jrc_thumbnails.templatetags.jrc_thumbnails import thumbnail_preview
+
+    first = upload(post, variant, user)
+    latest = upload(post, variant, user, image_upload("WEBP"))
+    thread = comments.create_comment(post, user, "Version 2 note", thumbnail_version_id=latest.pk)
+    client.force_login(user)
+    assert thumbnail_preview(post, variant) == latest.small_image.url
+    services.trash_thumbnail(latest, user)
+    post.refresh_from_db()
+    assert thumbnail_preview(post, variant) == first.small_image.url
+    assert comments.get_comments_for_post(post, user) == []
+    assert client.get(url("download", post, variant, latest)).status_code == 404
+    assert client.get(reverse("jrc_private_file", kwargs={"path": latest.image.name})).status_code == 404
+    publish = client.get(detail(post), {"tab": "publish"}).content
+    assert first.small_image.url.encode() in publish and latest.small_image.url.encode() not in publish
+    board = client.get(reverse("jrc_production:board"), {"client": str(post.workspace_id)}).content
+    assert b"data-board-thumbnail" in board and first.small_image.url.encode() in board
+    variant.scheduled_at = timezone.now()
+    variant.save(update_fields=["scheduled_at"])
+    calendar_url = reverse("calendar:calendar", args=[post.workspace_id])
+    for view in ("month", "week", "day"):
+        calendar = client.get(calendar_url, {"mode": "calendar", "view": view})
+        assert calendar.status_code == 200
+        assert b"data-calendar-thumbnail" in calendar.content
+        assert first.small_image.url.encode() in calendar.content
+        assert latest.small_image.url.encode() not in calendar.content
+    services.manage_trash(latest.pk, user)
+    assert comments.get_comments_for_post(post, user)[0].pk == thread.pk
+    assert upload(post, variant, user).number == 3
+
+
+@pytest.mark.parametrize("role", ["owner", "manager", "editor", "contributor", "client", "viewer"])
+def test_thumbnail_version_comments_roles_visibility_threads_and_links(client, post, variant, workspace, user, role):
+    from apps.accounts.models import User
+    from apps.approvals import comments
+    from apps.approvals.models import PostComment
+
+    first = upload(post, variant, user)
+    second = upload(post, variant, user)
+    internal = comments.create_comment(post, user, "Team secret", thumbnail_version_id=first.pk)
+    shared = comments.create_comment(
+        post, user, "Shared feedback", visibility="external", thumbnail_version_id=first.pk
+    )
+    comments.create_comment(post, user, "Other version feedback", visibility="external", thumbnail_version_id=second.pk)
+    actor = User.objects.create_user(email=f"thumb-{role}@example.invalid", name=role, tos_accepted_at=timezone.now())
+    WorkspaceMembership.objects.create(workspace=workspace, user=actor, workspace_role=role)
+    client.force_login(actor)
+    panel = reverse("jrc_production:version_comments", args=[workspace.pk, post.pk])
+    query = {"kind": "thumbnails", "output": str(variant.pk), "thumbnail_version": str(first.pk)}
+    content = client.get(panel, query).content
+    assert b"Shared feedback" in content
+    assert (b"Team secret" in content) == (role not in ("client", "viewer"))
+    assert b"Other version feedback" not in content
+    assert b"Thumbnail" in content and b"V1" in content
+    result = client.post(panel, {**query, "parent_id": str(shared.pk), "body": "A reply", "visibility": "internal"})
+    assert result.status_code == (403 if role == "viewer" else 200)
+    if role != "viewer":
+        reply = PostComment.objects.get(author=actor)
+        assert reply.thumbnail_version_id == first.pk and reply.visibility == "external"
+    resolved = client.post(panel, {**query, "action": "resolve", "comment_id": str(shared.pk), "resolved": "true"})
+    assert resolved.status_code == (200 if role in ("owner", "manager") else 403)
+    badge = reverse("jrc_production:comment_version", args=[workspace.pk, post.pk, shared.pk])
+    assert client.get(badge).json()["image"] == first.image.url
+    hidden = reverse("jrc_production:comment_version", args=[workspace.pk, post.pk, internal.pk])
+    assert client.get(hidden).status_code == (404 if role in ("client", "viewer") else 200)
+    assert f"thumbnail_version={first.pk}" in comments.comment_url(shared)
+    assert f"output={variant.pk}" in comments.comment_url(shared)
+    assert "tab=thumbnails" in comments.comment_url(shared)
+    # Replies cannot escape the original thumbnail version.
+    invalid = client.post(
+        panel, {**query, "thumbnail_version": str(second.pk), "parent_id": str(shared.pk), "body": "Wrong version"}
+    )
+    assert invalid.status_code == (403 if role == "viewer" else 404)
+
+
+def test_thumbnail_client_comment_notification_and_mention_privacy(client, post, variant, workspace, user):
+    from apps.accounts.models import User
+    from apps.approvals import comments
+    from apps.notifications.models import EventType, Notification
+
+    version = upload(post, variant, user)
+    actor = User.objects.create_user(
+        email="thumb-client@example.invalid", name="Client", tos_accepted_at=timezone.now()
+    )
+    WorkspaceMembership.objects.create(workspace=workspace, user=actor, workspace_role="client")
+    comment = comments.create_comment(
+        post, actor, f"Please change @{user.email.split('@')[0]}", thumbnail_version_id=version.pk
+    )
+    notice = Notification.objects.filter(user=user, event_type=EventType.CONTENT_CLIENT_COMMENT).latest("created_at")
+    assert notice.data["action_url"] == comments.comment_url(comment)
+    assert "Please change" not in notice.body
+    assert comments.section_key(comment) == ("thumbnails", str(version.pk))
+
+
+def test_nonmember_cannot_read_or_mutate_thumbnail_versions(client, post, variant, workspace, user):
+    from apps.accounts.models import User
+
+    version = upload(post, variant, user)
+    outsider = User.objects.create_user(email="thumb-outsider@example.invalid", tos_accepted_at=timezone.now())
+    client.force_login(outsider)
+    assert client.get(detail(post), {"tab": "thumbnails"}).status_code == 404
+    for action in ("copy", "trash"):
+        assert client.post(url(action, post, variant, version), {"target": str(variant.pk)}).status_code == 404
+        assert client.get(url(action, post, variant, version)).status_code == 404
+    panel = reverse("jrc_production:version_comments", args=[workspace.pk, post.pk])
+    assert (
+        client.post(
+            panel, {"kind": "thumbnails", "output": variant.pk, "thumbnail_version": version.pk, "body": "No"}
+        ).status_code
+        == 404
+    )
+
+
+def test_thumbnail_trash_registry_scope_and_permanent_cleanup(
+    client, post, variant, user, workspace, django_capture_on_commit_callbacks
+):
+    from django.core.files.storage import default_storage
+
+    from apps.approvals import comments
+    from apps.jrc_production.trash_views import content_trash_count
+
+    version = upload(post, variant, user)
+    comment = comments.create_comment(post, user, "Keep until purge", thumbnail_version_id=version.pk)
+    services.trash_thumbnail(version, user)
+    assert content_trash_count(post, services.member(workspace, user)) == 1
+    client.force_login(user)
+    trash = reverse("jrc_production:trash")
+    response = client.get(
+        trash, {"client": str(workspace.pk), "post": str(post.pk), "type": "thumbnail", "dialog": "1"}
+    )
+    assert b"Thumbnail V1" in response.content and b"Restore" in response.content
+    names = [version.image.name, version.small_image.name]
+    with django_capture_on_commit_callbacks(execute=True):
+        services.manage_trash(version.pk, user, permanently=True)
+    assert not any(default_storage.exists(name) for name in names)
+    assert not ChannelThumbnail.all_objects.exists()
+    from apps.approvals.models import PostComment
+
+    assert not PostComment.objects.filter(pk=comment.pk).exists()
+
+
+def test_trashed_latest_never_reuses_number_and_restore_does_not_replace_newer_version(post, variant, user):
+    first = upload(post, variant, user)
+    second = upload(post, variant, user)
+    services.trash_thumbnail(second, user)
+    third = upload(post, variant, user)
+    assert third.number == 3
+    services.manage_trash(second.pk, user)
+    assert list(variant.jrc_thumbnails.values_list("pk", flat=True)) == [third.pk, second.pk, first.pk]
+
+
+def test_output_purge_removes_active_and_trashed_thumbnails_with_comments(
+    post, variant, user, django_capture_on_commit_callbacks
+):
+    from django.core.files.storage import default_storage
+
+    from apps.approvals import comments
+    from apps.approvals.models import PostComment
+    from apps.jrc_production.trash import manage_output_trash, trash_output
+
+    first = upload(post, variant, user)
+    second = upload(post, variant, user)
+    comments.create_comment(post, user, "Active version", thumbnail_version_id=first.pk)
+    comments.create_comment(post, user, "Trashed version", thumbnail_version_id=second.pk)
+    services.trash_thumbnail(second, user)
+    names = [version.image.name for version in (first, second)]
+    trash_output(variant, user)
+    with django_capture_on_commit_callbacks(execute=True):
+        manage_output_trash(variant.pk, user, permanently=True)
+    assert not ChannelThumbnail.all_objects.exists()
+    assert not PostComment.objects.filter(post=post).exists()
+    assert not any(default_storage.exists(name) for name in names)

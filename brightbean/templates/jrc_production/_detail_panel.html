@@ -143,6 +143,8 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                 </article>
                 {% empty %}<div class="rounded-xl border border-dashed border-stone-300 px-4 py-10 text-center text-sm text-stone-500">No outputs on enabled channels for this content.</div>{% endfor %}
             </div>
+        {% elif active_tab == "thumbnails" %}
+            {% thumbnail_tab %}
         {% elif active_tab == "caption" %}
             <style>.jrc-caption-preview .preview-card{background:#fff;border:1px solid #e7e5e4;border-radius:14px;overflow:hidden}</style>
             <div class="mb-5"><h2 class="text-lg font-semibold text-stone-900">Captions</h2><p class="mt-1 text-sm text-stone-500">Each output (channel and format) has its own plain text caption. Changes save automatically; every saved version is kept.</p></div>
@@ -171,7 +173,6 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                     </form>
                     <div data-caption-versions>{% include "jrc_production/_caption_versions.html" %}</div></div>
                     {% if item.variant %}{% version_comments "caption" output=item.variant.pk %}{% endif %}
-                    {% channel_thumbnail item.variant "caption" %}
                 </article>
                 {% empty %}<div class="rounded-xl border border-dashed border-stone-300 px-4 py-10 text-center text-sm text-stone-500">No channels yet. Add a channel before writing a caption.</div>{% endfor %}
             </div>
@@ -185,6 +186,6 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
 {% if active_tab == "content" %}<script src="{% static 'jrc_video/upload.js' %}" nonce="{{ request.csp_nonce }}"></script><script src="{% static 'jrc_video/video-tab.js' %}" nonce="{{ request.csp_nonce }}"></script>{% endif %}
 {% if active_tab == "shotlist" %}<script src="{% static 'jrc_production/shotlist.js' %}" nonce="{{ request.csp_nonce }}"></script>{% endif %}
 {% if active_tab == "publish" %}<script src="{% static 'jrc_production/publish.js' %}" nonce="{{ request.csp_nonce }}"></script>{% endif %}
-{% if active_tab == "caption" or active_tab == "publish" %}<script src="{% static 'jrc_thumbnails/thumbnail.js' %}" nonce="{{ request.csp_nonce }}"></script>{% endif %}
+{% if active_tab == "thumbnails" or active_tab == "publish" %}<script src="{% static 'jrc_thumbnails/thumbnail.js' %}" nonce="{{ request.csp_nonce }}"></script>{% endif %}
 
-{% if active_tab == "concept" or active_tab == "script" or active_tab == "shotlist" or active_tab == "caption" %}<script src="{% static 'jrc_production/version-comments.js' %}" nonce="{{ request.csp_nonce }}"></script>{% endif %}
+{% if active_tab == "concept" or active_tab == "script" or active_tab == "shotlist" or active_tab == "caption" or active_tab == "thumbnails" %}<script src="{% static 'jrc_production/version-comments.js' %}" nonce="{{ request.csp_nonce }}"></script>{% endif %}

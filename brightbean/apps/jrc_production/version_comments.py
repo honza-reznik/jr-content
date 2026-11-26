@@ -17,10 +17,16 @@ from . import shotlist
 from .services import content_membership
 
 
-def panel_context(post, user, kind, *, platform_post="", output_format=""):
+def panel_context(post, user, kind, *, platform_post="", output_format="", thumbnail_version=""):
     membership = content_membership(post.workspace, user)
     version = None
-    if kind == "shotlist":
+    if kind == "thumbnails":
+        from apps.jrc_thumbnails.models import ChannelThumbnail
+
+        copy = get_object_or_404(post.platform_posts, pk=platform_post)
+        version = get_object_or_404(ChannelThumbnail, pk=thumbnail_version, post=post, platform_post=copy)
+        key = (kind, str(version.pk))
+    elif kind == "shotlist":
         output_format = shotlist.clean_format(post, output_format)
         version = shotlist.current_version(post, output_format)
         key = (kind, output_format)
@@ -67,6 +73,7 @@ def panel(request, workspace_id, post_id):
             params.get("kind"),
             platform_post=params.get("output", ""),
             output_format=params.get("format", ""),
+            thumbnail_version=params.get("thumbnail_version", ""),
         )
         if request.method == "POST":
             action = params.get("action", "add")
@@ -85,12 +92,14 @@ def panel(request, workspace_id, post_id):
             elif action == "add":
                 version = ctx["comment_version"]
                 is_shotlist = ctx["comment_kind"] == "shotlist"
+                is_thumbnail = ctx["comment_kind"] == "thumbnails"
                 if not version and not is_shotlist:
                     raise ValueError("Save a text version before commenting.")
                 text_id = params.get("text_version") or None
                 shot_id = params.get("shotlist_version") or None
                 state = params.get("shotlist_state") if is_shotlist and not shot_id else None
-                if not text_id and not shot_id and not state:
+                thumbnail_id = params.get("thumbnail_version") if is_thumbnail else None
+                if not text_id and not shot_id and not state and not thumbnail_id:
                     raise ValueError("Choose a saved version before commenting.")
                 # Service validates that replies stay in the same document. Root requests must match this panel too.
                 from apps.jrc_texts.models import TextVersion
@@ -102,7 +111,11 @@ def panel(request, workspace_id, post_id):
                 )
                 target_shot = get_object_or_404(ShotlistVersion, pk=shot_id, post=post) if shot_id else None
                 expected = (
-                    ("shotlist", ctx["comment_format"]) if is_shotlist else service.version_section(version, None)
+                    ("shotlist", ctx["comment_format"])
+                    if is_shotlist
+                    else ("thumbnails", str(version.pk))
+                    if is_thumbnail
+                    else service.version_section(version, None)
                 )
                 if (text_id or shot_id) and service.version_section(target_text, target_shot) != expected:
                     raise ValueError("Choose a version from this section.")
@@ -114,6 +127,7 @@ def panel(request, workspace_id, post_id):
                     parent_id=root.pk if root else None,
                     text_version_id=text_id,
                     shotlist_version_id=shot_id,
+                    thumbnail_version_id=thumbnail_id,
                     version_revision=params.get("revision") or None,
                     shotlist_state=state,
                     shotlist_format=ctx["comment_format"],
@@ -126,6 +140,7 @@ def panel(request, workspace_id, post_id):
                 ctx["comment_kind"],
                 platform_post=ctx["comment_output"],
                 output_format=ctx["comment_format"],
+                thumbnail_version=str(ctx["comment_version"].pk) if ctx["comment_kind"] == "thumbnails" else "",
             )
     except PermissionError as exc:
         raise PermissionDenied(str(exc)) from exc

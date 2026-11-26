@@ -13,6 +13,8 @@ from django.shortcuts import get_object_or_404, render
 from django.views.decorators.http import require_GET, require_POST
 
 from apps.composer.models import PlatformPost, Post
+from apps.jrc_thumbnails.services import manage_trash as manage_thumbnail_trash
+from apps.jrc_thumbnails.services import trash_items as thumbnail_items
 from apps.jrc_video.carousel import manage_item_trash, trash_items
 from apps.members.permissions import can_delete_content
 
@@ -95,6 +97,7 @@ TRASH_TYPES = {
     "content": ("Content", content_items, manage_trash),
     "output": ("Output", output_items, manage_output_trash),
     "item": ("Item", trash_items, manage_item_trash),
+    "thumbnail": ("Thumbnail version", thumbnail_items, manage_thumbnail_trash),
 }
 
 

@@ -9,7 +9,7 @@
 (function () {
     const box = document.querySelector("[data-channel-tags]");
     if (!box) return;
-    const CHANNEL_TABS = new Set(["video", "caption", "approval", "publish"]);
+    const CHANNEL_TABS = new Set(["video", "content", "thumbnails", "caption", "approval", "publish"]);
     let busy = false;
 
     function say(text, error) {

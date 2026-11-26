@@ -20,6 +20,7 @@ CONTENT_TABS = (
     "shotlist",
     "content",
     "video",
+    "thumbnails",
     "caption",
     "approval",
     "comments",

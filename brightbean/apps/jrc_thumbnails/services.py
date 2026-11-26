@@ -136,9 +136,8 @@ def generate_small_image(image_file):
 def upload_thumbnail(post, platform_post, user, upload, membership):
     """Store a new version; the newest version is the channel's current thumbnail.
 
-    The thumbnail goes out, so a new one after approval sends the copy back to review where the mode
-    requires approval, a planned one out of the plan (P-025, P1-B37); ``thumbnail.returned`` lists
-    those copies for the notice.
+    Thumbnails do not require approval (JRC-23/73). The shared edit guard therefore leaves
+    approval and scheduling intact; ``thumbnail.returned`` stays empty for this edit.
     """
     from apps.approvals.edits import return_edited_to_review, reviewed_content
 
@@ -152,10 +151,12 @@ def upload_thumbnail(post, platform_post, user, upload, membership):
     with transaction.atomic():
         # Same lock order as channel removal: the parent first, then the copy's history.
         post = Post.objects.select_for_update().select_related("workspace").get(pk=post.pk)
+        if not can_upload(post, member(post.workspace, user)):
+            raise PermissionDenied("You cannot upload thumbnails for this content.")
         if not post.platform_posts.filter(pk=platform_post.pk).exists():
             raise ValidationError("Choose a channel of this content.")
         before = reviewed_content(post)
-        last = ChannelThumbnail.objects.filter(platform_post=platform_post).aggregate(n=Max("number"))["n"] or 0
+        last = ChannelThumbnail.all_objects.filter(platform_post=platform_post).aggregate(n=Max("number"))["n"] or 0
         thumbnail = ChannelThumbnail(
             id=uuid.uuid4(),
             post=post,
@@ -177,6 +178,92 @@ def upload_thumbnail(post, platform_post, user, upload, membership):
         thumbnail.save()
         thumbnail.returned = return_edited_to_review(post, before)
     return thumbnail
+
+
+def video_outputs(post):
+    """Video outputs plus legacy thumbnails, including their recoverable versions.
+
+    Legacy thumbnails without a video remain reachable instead of disappearing on migration.
+    """
+    from apps.jrc_production.views import enabled_outputs
+    from apps.jrc_video.models import VideoAsset
+
+    ids = set(VideoAsset.objects.filter(platform_post__post=post).values_list("platform_post_id", flat=True))
+    ids.update(ChannelThumbnail.all_objects.filter(post=post).values_list("platform_post_id", flat=True))
+    return [output for output in enabled_outputs(post) if output.pk in ids]
+
+
+@transaction.atomic
+def copy_thumbnail(thumbnail, target, user):
+    """Copy bytes to a new independently owned version; comments stay with their source."""
+    from apps.composer.models import Post
+
+    post = Post.objects.select_for_update().select_related("workspace").get(pk=thumbnail.post_id)
+    membership = member(post.workspace, user)
+    if not can_upload(post, membership):
+        raise PermissionDenied("You cannot upload thumbnails for this content.")
+    source = ChannelThumbnail.objects.get(pk=thumbnail.pk, post=post, platform_post__trashed_at__isnull=True)
+    targets = [output for output in video_outputs(post) if output.pk != source.platform_post_id]
+    if target not in targets:
+        raise ValidationError("Choose another video output of this content.")
+    with source.image.open("rb") as stored:
+        image = ContentFile(stored.read(), name=source.image.name.rsplit("/", 1)[-1])
+    return upload_thumbnail(post, target, user, image, membership)
+
+
+@transaction.atomic
+def trash_thumbnail(thumbnail, user):
+    from django.utils import timezone
+
+    from apps.composer.models import Post
+
+    post = Post.objects.select_for_update().select_related("workspace").get(pk=thumbnail.post_id)
+    if not can_upload(post, member(post.workspace, user)):
+        raise PermissionDenied("You cannot change thumbnails for this content.")
+    thumbnail = ChannelThumbnail.objects.get(pk=thumbnail.pk, post=post, platform_post__trashed_at__isnull=True)
+    thumbnail.trashed_at = timezone.now()
+    thumbnail.save(update_fields=["trashed_at"])
+    return thumbnail
+
+
+def trash_items(membership, post_id=None):
+    thumbnails = ChannelThumbnail.all_objects.filter(
+        post__workspace=membership.workspace,
+        post__trashed_at__isnull=True,
+        platform_post__trashed_at__isnull=True,
+        trashed_at__isnull=False,
+    ).select_related("post__workspace", "platform_post__social_account__jrc_channel")
+    if post_id:
+        thumbnails = thumbnails.filter(post_id=post_id)
+    for thumbnail in thumbnails:
+        yield {
+            "id": thumbnail.pk,
+            "post": thumbnail.post,
+            "title": f"{thumbnail.post.title} · {thumbnail.platform_post.output_label} · Thumbnail V{thumbnail.number}",
+            "date": thumbnail.trashed_at,
+            "can_manage": can_upload(thumbnail.post, membership),
+        }
+
+
+@transaction.atomic
+def manage_trash(thumbnail_id, user, *, permanently=False):
+    from apps.composer.models import Post
+
+    parent_id = ChannelThumbnail.all_objects.values_list("post_id", flat=True).get(
+        pk=thumbnail_id, trashed_at__isnull=False
+    )
+    post = Post.objects.select_for_update().select_related("workspace").get(pk=parent_id)
+    thumbnail = ChannelThumbnail.all_objects.get(
+        pk=thumbnail_id, post=post, trashed_at__isnull=False, platform_post__trashed_at__isnull=True
+    )
+    if not can_upload(post, member(post.workspace, user)):
+        raise PermissionDenied("You cannot change thumbnails for this content.")
+    if permanently:
+        thumbnail.delete()
+    else:
+        thumbnail.trashed_at = None
+        thumbnail.save(update_fields=["trashed_at"])
+    return post
 
 
 def download_filename(thumbnail):

@@ -34,11 +34,11 @@ def version_audience(post, exclude_user=None):
     return users
 
 
-def _send(post, users, *, event_type, title, body, tab):
+def _send(post, users, *, event_type, title, body, tab, action_url=""):
     data = {
         "post_id": str(post.id),
         "workspace_id": str(post.workspace_id),
-        "action_url": content_path(post, tab),
+        "action_url": action_url or content_path(post, tab),
     }
     for user in users:
         notify(user=user, event_type=event_type, title=title, body=body, data=data)
@@ -101,7 +101,7 @@ def notify_video_version(version):
         logger.exception("Could not send the new-video notification for version %s", version.pk)
 
 
-def notify_client_comment(post, actor, *, tab="discussion", isolate=True):
+def notify_client_comment(post, actor, *, tab="discussion", isolate=True, action_url=""):
     """The content team sees client feedback without exposing the comment in alerts."""
 
     def send():
@@ -112,6 +112,7 @@ def notify_client_comment(post, actor, *, tab="discussion", isolate=True):
             title="New client comment in Discussion" if tab == "discussion" else "New client comment",
             body=f'{actor.display_name} commented on "{content_label(post)}".',
             tab=tab,
+            action_url=action_url,
         )
 
     if not isolate:

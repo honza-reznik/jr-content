@@ -289,7 +289,8 @@ def _board_context(request):
             shotlist_done=Count("jrc_shotlist_items", filter=Q(jrc_shotlist_items__is_done=True), distinct=True),
         )
         .prefetch_related(
-            Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel"))
+            Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel")),
+            Prefetch("jrc_thumbnails", queryset=_thumbnail_previews(), to_attr="thumbnail_previews"),
         )
         .order_by("-updated_at", "id")
     )
@@ -642,7 +643,18 @@ def proposed_date(request, workspace_id, post_id):
 
 
 # P1-B08: Concept (the idea worked out in versions) comes before the Script.
-TABS = ("concept", "script", "shotlist", "content", "caption", "approval", "discussion", "publish", "history")
+TABS = (
+    "concept",
+    "script",
+    "shotlist",
+    "content",
+    "thumbnails",
+    "caption",
+    "approval",
+    "discussion",
+    "publish",
+    "history",
+)
 
 
 def _enabled_caption_accounts(post):
@@ -658,6 +670,12 @@ def _enabled_caption_accounts(post):
         for account in accounts.order_by("account_name")
         if getattr(getattr(account, "jrc_channel", None), "is_enabled", True)
     ]
+
+
+def _thumbnail_previews():
+    from apps.jrc_thumbnails.models import ChannelThumbnail
+
+    return ChannelThumbnail.objects.select_related("platform_post__social_account__jrc_channel")
 
 
 def enabled_outputs(post):
