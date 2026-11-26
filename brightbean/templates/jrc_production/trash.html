@@ -11,4 +11,4 @@
   <ul class="board-trash-list">{% for card in cards %}<li data-post="{{ card.post.id }}"><div class="board-trash-title"><strong>{{ card.post.title|default:"Untitled content" }}</strong><span>{{ card.post.workspace.name }} · {{ card.post.trashed_at|date:"M j, Y H:i" }}</span></div>{% if card.can_manage %}<button type="button" data-restore class="board-secondary">Restore</button><button type="button" data-purge class="board-secondary">Delete permanently</button>{% else %}<span>Ask someone with editing permissions to restore or delete this content.</span>{% endif %}</li>{% empty %}<li>Trash is empty.</li>{% endfor %}</ul>
 </div>
 {% endblock %}
-{% block extra_js %}<script src="{% static 'jrc_production/board.js' %}" nonce="{{ request.csp_nonce }}" defer></script>{% endblock %}
+{% block extra_js %}<script src="{% static 'jrc_production/stage-move.js' %}" nonce="{{ request.csp_nonce }}" defer></script><script src="{% static 'jrc_production/board.js' %}" nonce="{{ request.csp_nonce }}" defer></script>{% endblock %}

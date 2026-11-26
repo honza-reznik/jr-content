@@ -4,7 +4,6 @@
   if (!root) return;
   const results = document.getElementById('board-results');
   const storageKey = 'jrc-board-action-results';
-  let busy = false;
   function report(rows) {
     results.replaceChildren();
     const heading = document.createElement('p');
@@ -24,39 +23,26 @@
     sessionStorage.removeItem(storageKey);
     if (previous) report(JSON.parse(previous));
   } catch { /* Browser storage may be disabled. */ }
-  async function send(items, action, fields = {}) {
-    if (busy || !items.length) return;
-    busy = true;
-    root.setAttribute('aria-busy', 'true');
-    const rows = [];
-    try {
-      for (let offset = 0; offset < items.length; offset += 100) {
-        const chunk = items.slice(offset, offset + 100);
-        const response = await fetch(root.dataset.boardActions, {
-          method: 'POST', credentials: 'same-origin', signal: AbortSignal.timeout(90000),
-          headers: { 'Content-Type': 'application/json', 'X-CSRFToken': document.querySelector('[name=csrfmiddlewaretoken]').value },
-          body: JSON.stringify({ action, items: chunk.map(card => ({ id: card.dataset.post, expected_stage: card.dataset.stage })), ...fields }),
-        });
-        if (!response.ok) throw new Error('The action could not be completed. Refresh the page and check the items before trying again.');
-        const data = await response.json();
-        for (const row of data.results) {
-          const card = chunk.find(item => item.dataset.post === row.id);
-          row.title = card?.querySelector('h3, .board-trash-title strong')?.textContent || 'Content';
-          rows.push(row);
-        }
-      }
+  // P2-B25: moving, approving and Trash go through the shared mover (stage-move.js), also used by the
+  // Stage field of the content detail. A card is described by its data attributes.
+  const describe = card => ({
+    id: card.dataset.post, stage: card.dataset.stage, canApprove: card.dataset.canApprove === '1',
+    moves: [...card.querySelectorAll('[name=stage] option')].map(option => option.value),
+    title: card.querySelector('h3, .board-trash-title strong')?.textContent || 'Content', card,
+  });
+  const mover = window.jrcStageMove.create({
+    url: root.dataset.boardActions,
+    onBusy: on => { if (on) root.setAttribute('aria-busy', 'true'); else root.removeAttribute('aria-busy'); },
+    onResult: (rows, failed) => {
       report(rows);
-      if (rows.some(row => row.ok)) {
+      if (!failed && rows.some(row => row.ok)) {
         try { sessionStorage.setItem(storageKey, JSON.stringify(rows)); } catch { return; }
         location.reload();
       }
-    } catch (error) {
-      report([...rows, { ok: false, message: error.message || 'Connection lost. Refresh the board to check the result.' }]);
-    } finally {
-      busy = false;
-      root.removeAttribute('aria-busy');
-    }
-  }
+    },
+  });
+  const send = (cards, action, fields) => mover.send(cards.map(describe), action, fields);
+  const openAction = (cards, target, kind) => mover.openAction(cards.map(describe), target, kind);
   if (root.hasAttribute('data-trash-page')) {
     root.addEventListener('click', async event => {
       const item = event.target.closest('[data-post]');
@@ -116,41 +102,6 @@
   }
   document.getElementById('quick-search').addEventListener('input', filter);
   document.addEventListener('board:changed', filter);
-  const dialog = document.getElementById('board-action-dialog');
-  const stage = document.getElementById('action-stage');
-  let actionItems = [], actionKind = 'move';
-  function actionFields() {
-    document.getElementById('action-comment-wrap').hidden = stage.value !== 'approved'
-      || (actionKind !== 'approve' && actionItems.every(card => card.dataset.canApprove !== '1'));
-    document.getElementById('action-date-wrap').hidden = stage.value !== 'ready';
-    document.getElementById('action-date').required = stage.value === 'ready';
-    document.getElementById('board-action-hint').textContent = stage.value === 'approved'
-      ? (actionKind === 'approve' || actionItems.every(card => card.dataset.canApprove === '1') ? 'Confirm approval. Each item follows this client’s review steps. Items you cannot approve will stay in place with an explanation.' : 'Eligible items will be sent for approval; no review step is skipped.')
-      : 'Each item is checked separately. Items that cannot move will stay in their current stage.';
-  }
-  function openAction(items, target = '', kind = 'move') {
-    if (!items.length || busy) return;
-    actionItems = items;
-    actionKind = kind;
-    const choices = items.length === 1 ? [...items[0].querySelectorAll('[name=stage] option')].map(option => option.value) : null;
-    for (const option of stage.options) option.disabled = choices !== null && !choices.includes(option.value);
-    // A drag may deliberately target an unavailable stage: the server explains the refusal.
-    if (target) stage.value = target;
-    else stage.value = [...stage.options].find(option => !option.disabled)?.value || 'idea';
-    stage.disabled = Boolean(target);
-    document.getElementById('action-date').value = '';
-    document.getElementById('action-comment').value = '';
-    document.getElementById('board-action-title').textContent = `${stage.value === 'approved' ? 'Approve / request approval' : 'Move content'} · ${items.length} item${items.length === 1 ? '' : 's'}`;
-    actionFields();
-    dialog.showModal();
-  }
-  stage.addEventListener('change', actionFields);
-  document.getElementById('cancel-board-action').addEventListener('click', () => dialog.close());
-  document.getElementById('board-action-form').addEventListener('submit', event => {
-    event.preventDefault();
-    dialog.close();
-    send(actionItems, actionKind, { stage: stage.value, scheduled_at: document.getElementById('action-date').value, comment: document.getElementById('action-comment').value });
-  });
   root.querySelector('[data-bulk-move]')?.addEventListener('click', () => openAction(selected()));
   root.querySelector('[data-bulk-approve]')?.addEventListener('click', () => openAction(selected(), 'approved', 'approve'));
   root.querySelector('[data-bulk-trash]')?.addEventListener('click', async () => { if (await window.jrcUI.confirm(`Move ${selected().length} selected items to Trash?`)) send(selected(), 'trash'); });
@@ -216,9 +167,7 @@
   }
   function drop(card, column) {
     if (!column || column.dataset.stage === card.dataset.stage) return;
-    const target = column.dataset.stage;
-    if (['approved', 'ready'].includes(target)) openAction([card], target);
-    else send([card], 'move', { stage: target });
+    mover.move([describe(card)], column.dataset.stage);
   }
   grid.addEventListener('dragstart', event => {
     const card = event.target.closest('.board-card');

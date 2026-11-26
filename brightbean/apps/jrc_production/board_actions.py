@@ -30,6 +30,25 @@ def can_request_approval(post, membership):
     )
 
 
+def stage_moves(post, membership):
+    """Stages this member may move the content to: the board (drag, menu) and the detail's Stage (P2-B25).
+
+    The moves the service authorizes, plus Approved where the member may only ask for approval (the
+    move then sends the content to review). ``board_move`` still checks every move again.
+    """
+    moves = available_moves(post, membership)
+    if PipelineStage.APPROVED not in moves and can_request_approval(post, membership):
+        moves.append(PipelineStage.APPROVED)
+    return moves
+
+
+def can_approve_now(post, membership, moves):
+    """Moving to Approved approves (rather than asks for approval): the approval comment is offered."""
+    return can_decide(post, membership) or (
+        PipelineStage.REVIEW in moves and can_decide_at_step(membership, "pending_review")
+    )
+
+
 @transaction.atomic
 def board_move(post, stage, user, *, expected_stage, scheduled_at=None, comment="", approval_only=False):
     # Refresh and lock before checking the decision step; another approver may have advanced it.

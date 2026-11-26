@@ -65,15 +65,46 @@ if (rename) {
         if (event.key === "Escape" && !pending) { event.preventDefault(); cancelled = true; input.value = saved; close(); start.focus(); }
     });
 }
-const category = document.querySelector("[data-category-form]");
-if (category) category.addEventListener("change", async () => {
-    const select = category.elements.category;
-    const request = submit(category);
-    select.disabled = true;
-    try { const data = await request; select.dataset.saved = data.category; setStatus("Category saved."); }
-    catch (error) { select.value = select.dataset.saved; setStatus(error.message, true); }
-    finally { select.disabled = false; }
-});
+// P2-B25 (JRC-48): Stage moves the content exactly like a drag on the board: the same mover, window
+// (approval comment, publication date), server rules and refusal reasons (stage-move.js, board_move).
+const STAGE_NOTICE = "jrc-detail-stage-notice";
+try {
+    const notice = sessionStorage.getItem(STAGE_NOTICE);
+    sessionStorage.removeItem(STAGE_NOTICE);
+    if (notice) setStatus(notice);
+} catch { /* Browser storage may be disabled. */ }
+const stageField = document.querySelector("[data-stage-field]");
+const stageSelect = stageField && stageField.querySelector("select");
+if (stageSelect && window.jrcStageMove) {
+    const item = {
+        id: stageField.dataset.post, stage: stageField.dataset.stage, canApprove: stageField.dataset.canApprove === "1",
+        moves: stageField.dataset.moves.split(" ").filter(Boolean), title: stageField.dataset.title,
+    };
+    const revert = () => { stageSelect.value = item.stage; window.jrcUI.refresh(stageField); };
+    const mover = window.jrcStageMove.create({
+        url: stageField.dataset.url,
+        onBusy: on => { stageSelect.disabled = on; },
+        onCancel: revert,
+        onResult: (rows, failed) => {
+            const row = rows[0] || { ok: false, message: "The stage did not change. Reload the page and try again." };
+            if (!failed && row.ok) {
+                // The stage decides what the header and the tabs offer: show the page again on the open tab.
+                try { sessionStorage.setItem(STAGE_NOTICE, row.message); } catch { /* the message is not essential */ }
+                const url = new URL(location.href);
+                const panel = document.querySelector("[data-content-panel] [data-tab]");
+                if (panel && panel.dataset.tab) url.searchParams.set("tab", panel.dataset.tab);
+                url.hash = "";
+                location.replace(url.href);
+                return;
+            }
+            revert();
+            setStatus(row.message, true);
+        },
+    });
+    stageSelect.addEventListener("change", () => {
+        if (stageSelect.value !== item.stage) mover.move([item], stageSelect.value);
+    });
+}
 const proposal = document.querySelector("[data-proposal-form]");
 if (proposal) {
     proposal.addEventListener("submit", async event => {

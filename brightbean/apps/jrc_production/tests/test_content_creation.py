@@ -398,14 +398,17 @@ def test_no_page_links_to_the_old_editor():
     assert offenders == []
 
 
-def test_calendar_and_queue_links_open_publish(http, workspace, user, channel):
+def test_calendar_links_open_the_last_phase(http, workspace, user, channel):
+    """P2-B25 (JRC-28): the calendar opens the detail without a tab, so it lands on the last phase reached;
+    planned content has every output ready to publish, so that is Publish."""
     post = create_content(workspace, "Planned", user, social_account_ids=[channel.pk])
     when = timezone.now() + timedelta(days=1)
     post.platform_posts.update(status="scheduled", scheduled_at=when)
     Post.objects.filter(pk=post.pk).update(scheduled_at=when)
     html = http.get(reverse("calendar:calendar", kwargs={"workspace_id": workspace.pk})).content.decode()
     links = set(re.findall(rf'{re.escape(detail(post))}[^"\']*', html))
-    assert links and all(link.endswith("?tab=publish") for link in links), links
+    assert links == {detail(post)}, links
+    assert 'aria-selected="true" href="?tab=publish"' in http.get(detail(post)).content.decode()
 
 
 # --- detail: back to the board, delete --------------------------------------------------------------------
