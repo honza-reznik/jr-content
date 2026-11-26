@@ -13,6 +13,8 @@ from django.shortcuts import get_object_or_404, render
 from django.views.decorators.http import require_GET, require_POST
 
 from apps.composer.models import PlatformPost, Post
+from apps.jrc_thumbnails.services import manage_trash as manage_thumbnail_trash
+from apps.jrc_thumbnails.services import trash_items as thumbnail_items
 from apps.members.permissions import can_delete_content
 
 from .trash import manage_output_trash, manage_trash
@@ -56,6 +58,7 @@ def output_items(membership, post_id=None):
 TRASH_TYPES = {
     "content": ("Content", content_items, manage_trash),
     "output": ("Output", output_items, manage_output_trash),
+    "thumbnail": ("Thumbnail version", thumbnail_items, manage_thumbnail_trash),
 }
 
 

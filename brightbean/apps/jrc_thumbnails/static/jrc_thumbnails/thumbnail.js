@@ -47,3 +47,37 @@ document.querySelectorAll("[data-thumbnail-form]").forEach((form) => {
         form.submit();
     });
 });
+
+// P2-B29: local drop target and progressive output picker. The server revalidates every file.
+document.querySelectorAll("[data-thumbnail-drop]").forEach((form) => {
+    const input = form.querySelector("[data-thumbnail-input]");
+    const status = form.querySelector("[data-thumbnail-status]");
+    ["dragenter", "dragover"].forEach((type) => form.addEventListener(type, (event) => {
+        if (!event.dataTransfer?.types.includes("Files")) return;
+        event.preventDefault();
+        form.classList.add("is-dragging");
+    }));
+    form.addEventListener("dragleave", (event) => {
+        if (!form.contains(event.relatedTarget)) form.classList.remove("is-dragging");
+    });
+    form.addEventListener("drop", (event) => {
+        event.preventDefault();
+        form.classList.remove("is-dragging");
+        if (event.dataTransfer.files.length !== 1) {
+            window.jrcUI.message(status, "Drop exactly one JPG, PNG or WebP image.", "error");
+            return;
+        }
+        input.files = event.dataTransfer.files;
+        input.dispatchEvent(new Event("change", {bubbles: true}));
+    });
+});
+document.querySelectorAll("[data-thumbnail-output]").forEach((select) => {
+    select.form.querySelector("[data-thumbnail-output-submit]").hidden = true;
+    select.addEventListener("change", () => select.form.requestSubmit());
+});
+document.querySelectorAll("[data-thumbnail-trash]").forEach((form) => {
+    form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (await window.jrcUI.confirm("Move this thumbnail version to Trash? You can restore it later.")) form.submit();
+    });
+});

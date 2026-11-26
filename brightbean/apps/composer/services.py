@@ -41,8 +41,11 @@ def channel_removal_blocker(variant):
         if VideoAsset.objects.filter(platform_post=variant).exists():
             return "video"
     # JR Content: upraveno 2026-11-04 (blok P1-B10), AGPL-3.0: nahrané náhledy kanálu se nemažou.
-    if apps.is_installed("apps.jrc_thumbnails") and variant.jrc_thumbnails.exists():
-        return "thumbnail"
+    if apps.is_installed("apps.jrc_thumbnails"):
+        from apps.jrc_thumbnails.models import ChannelThumbnail
+
+        if ChannelThumbnail.all_objects.filter(platform_post=variant).exists():
+            return "thumbnail"
     return None
 
 

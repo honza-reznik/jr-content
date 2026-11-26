@@ -1,4 +1,4 @@
-{% load tz %}{% with post=card.post title=card.post.title|default:"Untitled content" %}
+{% load tz jrc_thumbnails %}{% with post=card.post title=card.post.title|default:"Untitled content" %}
 <article class="board-card" data-post="{{ post.id }}" data-client="{{ post.workspace_id }}" data-stage="{{ card.stage }}" data-can-approve="{{ card.can_approve|yesno:'1,0' }}" data-can-trash="{{ card.can_trash|yesno:'1,0' }}" draggable="{% if card.moves %}true{% else %}false{% endif %}" data-dated="{% if card.date %}1{% else %}0{% endif %}">
   <div class="board-card-tools">
     {% if card.moves or card.can_approve or card.can_trash %}<input class="board-select" type="checkbox" aria-label="Select {{ title }}">{% endif %}
@@ -6,6 +6,7 @@
     <button type="button" data-card-menu aria-label="Actions for {{ title }}" aria-haspopup="menu">⋯</button>
   </div>
   <span class="board-client"><span aria-hidden="true" style="display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;background:{{ post.workspace.accent_color }}"></span>{{ post.workspace.name }}</span>
+  {% thumbnail_preview post as thumbnail_url %}{% if thumbnail_url %}<img src="{{ thumbnail_url }}" alt="Thumbnail for {{ title }}" loading="lazy" style="display:block;width:100%;max-height:120px;object-fit:contain;border-radius:8px;margin:8px 0" data-board-thumbnail>{% endif %}
   <h3><a class="board-card-link" href="{% url 'jrc_production:content_detail' workspace_id=post.workspace_id post_id=post.id %}" title="{{ title }}">{{ title }}</a></h3>
   <div class="board-meta">
     <span class="board-channels">{% for channel in card.channels %}<span class="board-channel" style="background:{{ channel.account.jrc_accent_color }};color:{{ channel.account.jrc_accent_text_color }}" title="{{ channel.name }} · {{ channel.formats|join:', ' }}">{% include "jrc_channels/icon.html" with account=channel.account %} <span class="board-formats">{{ channel.formats|join:", " }}</span> · {{ channel.name }}</span>{% empty %}<span class="board-channel board-channel-none" title="Add a channel on the content detail before Review.">No channel</span>{% endfor %}</span>

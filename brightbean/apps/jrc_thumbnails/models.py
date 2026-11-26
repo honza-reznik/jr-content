@@ -15,6 +15,11 @@ def thumbnail_path(instance, filename):
     return f"jrc_thumbnails/{instance.post.workspace_id}/{instance.platform_post_id}/{instance.id}{suffix}.{extension}"
 
 
+class ActiveThumbnailManager(models.Manager):
+    def get_queryset(self):
+        return super().get_queryset().filter(trashed_at__isnull=True)
+
+
 class ChannelThumbnail(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     # Deleting the whole content removes its thumbnails; removing one channel copy is
@@ -33,8 +38,13 @@ class ChannelThumbnail(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
     )
     created_at = models.DateTimeField(auto_now_add=True)
+    trashed_at = models.DateTimeField(null=True, blank=True)
+
+    objects = ActiveThumbnailManager()
+    all_objects = models.Manager()
 
     class Meta:
+        base_manager_name = "all_objects"
         ordering = ["-number"]
         constraints = [
             models.UniqueConstraint(fields=["platform_post", "number"], name="jrc_thumbnail_version_number"),

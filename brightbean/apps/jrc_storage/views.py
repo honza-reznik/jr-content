@@ -59,7 +59,10 @@ def _authorized(user, key, workspace=None):
         from apps.jrc_thumbnails.models import ChannelThumbnail
 
         if ChannelThumbnail.objects.filter(
-            Q(image=key) | Q(small_image=key), post__workspace_id__in=workspace_ids
+            Q(image=key) | Q(small_image=key),
+            post__workspace_id__in=workspace_ids,
+            post__trashed_at__isnull=True,
+            platform_post__trashed_at__isnull=True,
         ).exists():
             return
         raise Http404

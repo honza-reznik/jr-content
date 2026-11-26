@@ -8,6 +8,10 @@ from ..models import ChannelThumbnail
 register = template.Library()
 
 
+def _upload_error(request, variant):
+    return request.session.pop(f"thumbnail_error:{variant.pk}", "")
+
+
 def _membership(context):
     """One lookup per page even when several channels render a thumbnail."""
     cache = context.render_context
@@ -65,6 +69,72 @@ def channel_thumbnail(context, variant, mode="caption", label=""):
         "can_upload": mode != "approval" and post is not None and services.can_upload(post, membership),
         "upload_url": reverse("jrc_thumbnails:upload", kwargs=kwargs),
         "max_bytes": services.MAX_BYTES,
-        "upload_error": context["request"].session.pop(f"thumbnail_error:{variant.pk}", ""),
+        "upload_error": _upload_error(context["request"], variant),
         "csrf_token": context.get("csrf_token"),
     }
+
+
+@register.inclusion_tag("jrc_thumbnails/_tab.html", takes_context=True)
+def thumbnail_tab(context):
+    request, post = context["request"], context["post"]
+    outputs = services.video_outputs(post)
+    selected = next((output for output in outputs if str(output.pk) == request.GET.get("output")), None)
+    selected = selected or (outputs[0] if outputs else None)
+    membership = _membership(context)
+    versions = list(selected.jrc_thumbnails.select_related("uploaded_by")) if selected else []
+    base = {"workspace_id": post.workspace_id, "post_id": post.pk, "platform_post_id": selected.pk} if selected else {}
+    history = []
+    may_download = selected is not None and services.can_download(membership, selected)
+    for version in versions:
+        kwargs = {**base, "thumbnail_id": version.pk}
+        history.append(
+            {
+                "thumbnail": version,
+                "url": (version.small_image or version.image).url,
+                "download_url": reverse("jrc_thumbnails:download", kwargs=kwargs) if may_download else "",
+                "copy_url": reverse("jrc_thumbnails:copy", kwargs=kwargs),
+                "trash_url": reverse("jrc_thumbnails:trash", kwargs=kwargs),
+            }
+        )
+    return {
+        "request": request,
+        "post": post,
+        "workspace": post.workspace,
+        "csrf_token": context.get("csrf_token"),
+        "outputs": outputs,
+        "selected": selected,
+        "targets": [output for output in outputs if output != selected],
+        "versions": history,
+        "can_upload": services.can_upload(post, membership),
+        "upload_url": reverse("jrc_thumbnails:upload", kwargs=base) if selected else "",
+        "upload_error": _upload_error(request, selected) if selected else "",
+        "max_bytes": services.MAX_BYTES,
+    }
+
+
+@register.simple_tag
+def thumbnail_preview(post, output=None):
+    """Current active thumbnail for an output, or the newest of a content's enabled outputs."""
+    rows = getattr(post, "thumbnail_previews", None)
+    if rows is None:
+        rows = list(
+            ChannelThumbnail.objects.filter(
+                post=post,
+                platform_post__trashed_at__isnull=True,
+            ).select_related("platform_post__social_account__jrc_channel")
+        )
+    rows = [
+        row
+        for row in rows
+        if (
+            row.platform_post.trashed_at is None
+            and row.platform_post.social_account.workspace_id == post.workspace_id
+            and getattr(getattr(row.platform_post.social_account, "jrc_channel", None), "is_enabled", True)
+            and (output is None or row.platform_post_id == output.pk)
+        )
+    ]
+    if output is not None:
+        current = max(rows, key=lambda row: (row.number, row.created_at, str(row.pk))) if rows else None
+    else:
+        current = max(rows, key=lambda row: (row.created_at, row.number, str(row.pk))) if rows else None
+    return (current.small_image or current.image).url if current else ""
