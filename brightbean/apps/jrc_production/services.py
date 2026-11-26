@@ -73,6 +73,77 @@ def initial_stages(membership):
     return stages
 
 
+MAX_SCRIPT = 50000
+
+
+def _chosen_outputs(workspace, choices):
+    """Enabled channel + format pairs from ``"<account>"`` / ``"<account>:<format>"`` choices, in channel order.
+
+    A bare account means the platform's default format (the older New content page sends those).
+    Any choice that is not an enabled channel of this client or a format it offers is refused.
+    """
+    from apps.composer import output_formats
+
+    channels = list(
+        ChannelProfile.objects.filter(social_account__workspace=workspace, is_enabled=True)
+        .select_related("social_account")
+        .order_by("created_at", "social_account_id")
+    )
+    by_id = {str(channel.social_account_id): channel.social_account for channel in channels}
+    wanted = []
+    for value in choices:
+        account_id, _, output_format = str(value).partition(":")
+        account = by_id.get(account_id)
+        if account is None:
+            raise ValidationError("Choose enabled channels of this client.")
+        output_format = output_format or output_formats.default_format(account.platform)
+        if not output_formats.is_allowed(account.platform, output_format):
+            raise ValidationError("Choose a format the channel offers.")
+        if (account.pk, output_format) not in wanted:
+            wanted.append((account.pk, output_format))
+    order = {channel.social_account_id: index for index, channel in enumerate(channels)}
+    wanted.sort(key=lambda pair: (order[pair[0]], output_formats.format_sort_key(pair[1])))
+    return [(by_id[str(account_id)], output_format) for account_id, output_format in wanted]
+
+
+def output_options(workspace, taken=()):
+    """Enabled channel + format pairs of a client, for choosing outputs (P2-B14, P2-B23).
+
+    The "+" of the output tags on the detail (``addable_outputs``, without the ``taken`` ones) and
+    the New content window offer the same list.
+    """
+    from apps.composer import output_formats
+
+    taken = set(taken)
+    options = []
+    channels = (
+        ChannelProfile.objects.filter(social_account__workspace=workspace, is_enabled=True)
+        .select_related("social_account")
+        .order_by("social_account__account_name", "social_account_id")
+    )
+    for channel in channels:
+        account = channel.social_account
+        for output_format, name in output_formats.formats_for(account.platform).items():
+            if (account.pk, output_format) in taken:
+                continue
+            platform_name = (
+                channel.display_name or account.account_name
+                if account.platform == "custom"
+                else account.get_platform_display()
+            )
+            options.append(
+                {
+                    "value": f"{account.pk}:{output_format}",
+                    "account": account,
+                    "output_format": output_format,
+                    "format_name": name,
+                    "channel_name": channel.display_name or account.account_name,
+                    "label": f"{platform_name} · {name}",
+                }
+            )
+    return options
+
+
 @transaction.atomic
 def create_content(
     workspace,
@@ -83,16 +154,21 @@ def create_content(
     description="",
     stage=ProductionStage.IDEA,
     publish_at=None,
+    script="",
+    shotlist=(),
 ):
-    """Create content with only explicitly selected enabled channels (none by default).
+    """Create content with only explicitly selected enabled outputs (none by default).
 
-    P2-B03: the one creation path of the quick idea, the New idea window and the New content page.
-    ``description`` becomes version 1 of the Concept. ``stage`` (default Idea) is reached by a move
-    from Idea under the board's rules (``initial_stages`` / ``move_content``), so Review needs a
-    channel and Ready a planner, a channel and a future ``publish_at``. For the other stages
-    ``publish_at`` is stored as the proposed publication date. Nothing is saved when any step fails.
+    P2-B03: the one creation path of the New content window and the New content page.
+    ``social_account_ids`` are output choices, ``"<account>:<format>"`` or a bare account for its
+    default format (P2-B23). ``description`` becomes version 1 of the Concept, ``script`` version 1
+    of the Script and each ``shotlist`` line one shotlist item (the window's Concept / Script /
+    Shotlist tabs). ``stage`` (default Idea) is reached by a move from Idea under the board's rules
+    (``initial_stages`` / ``move_content``), so Review needs a channel and Ready a planner, a channel
+    and a future ``publish_at``. For the other stages ``publish_at`` is stored as the proposed
+    publication date. Nothing is saved when any step fails.
     """
-    from apps.composer.services import create_post
+    from apps.composer.services import add_platform_post, create_post
 
     membership = content_membership(workspace, user)
     if not can_create_content(membership):
@@ -104,33 +180,53 @@ def create_content(
     description = (description or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if len(description) > MAX_DESCRIPTION:
         raise ValidationError(f"Keep the description under {MAX_DESCRIPTION:,} characters.")
+    script = (script or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(script) > MAX_SCRIPT:
+        raise ValidationError(f"Keep the script under {MAX_SCRIPT:,} characters.")
+    shotlist = [line.strip() for line in shotlist if line.strip()]
+    if (script or shotlist) and not membership.effective_permissions.get("create_posts", False):
+        # Clients start content with a concept; scripts and shotlists are team work (can_edit_text).
+        raise ValidationError("Your role can start content with a concept only. Leave the script and shotlist empty.")
     stage = stage or ProductionStage.IDEA
     if stage not in initial_stages(membership):
         raise ValidationError("Choose a stage this content can start in.")
     if publish_at is not None and timezone.is_naive(publish_at):
         raise ValidationError("Choose a valid publication date and time.")
-    ids = {str(value) for value in social_account_ids}
-    channels = list(
-        ChannelProfile.objects.filter(social_account__workspace=workspace, is_enabled=True)
-        .select_related("social_account")
-        .order_by("created_at", "social_account_id")
-    )
-    selected = [channel.social_account for channel in channels if str(channel.social_account_id) in ids]
-    if {str(account.pk) for account in selected} != ids:
-        raise ValidationError("Choose enabled channels of this client.")
+    outputs = _chosen_outputs(workspace, social_account_ids)
+    accounts = []
+    for account, _format in outputs:
+        if account not in accounts:
+            accounts.append(account)
+    # One copy per channel from the composer's rule (workspace, reconnect checks), then the formats.
     post = create_post(
         workspace=workspace,
         title=title,
         author=user,
         caption="",
-        social_accounts=selected,
+        social_accounts=accounts,
         proposed_publish_at=None if stage == PipelineStage.READY else publish_at,
     )
+    copies = {copy.social_account_id: copy for copy in post.platform_posts.all()}
+    for account, output_format in outputs:
+        copy = copies.pop(account.pk, None)
+        if copy is not None:
+            copy.output_format = output_format
+            copy.save(update_fields=["output_format"])
+        else:
+            add_platform_post(post, account, output_format=output_format)
     PostProduction.objects.create(post=post, stage_changed_by=user)
     if description:
         from apps.jrc_texts.services import create_initial_concept
 
         create_initial_concept(post, user, description)
+    if script:
+        from apps.jrc_texts.services import create_document, plain_text_to_content
+
+        create_document(post.pk, user, kind="script", content=plain_text_to_content(script))
+    if shotlist:
+        from .shotlist import add_initial_items
+
+        add_initial_items(post, user, shotlist)
     if stage != ProductionStage.IDEA:
         try:
             post = move_content(
@@ -262,35 +358,7 @@ def add_content_channel(post, account_id, user, output_format=""):
 
 def addable_outputs(post):
     """Enabled channel + format pairs the content does not have yet, for the "+" of the output tags."""
-    from apps.composer import output_formats
-
-    taken = set(post.platform_posts.values_list("social_account_id", "output_format"))
-    options = []
-    channels = (
-        ChannelProfile.objects.filter(social_account__workspace=post.workspace, is_enabled=True)
-        .select_related("social_account")
-        .order_by("social_account__account_name", "social_account_id")
-    )
-    for channel in channels:
-        account = channel.social_account
-        for output_format, name in output_formats.formats_for(account.platform).items():
-            if (account.pk, output_format) in taken:
-                continue
-            platform_name = (
-                channel.display_name or account.account_name
-                if account.platform == "custom"
-                else account.get_platform_display()
-            )
-            options.append(
-                {
-                    "value": f"{account.pk}:{output_format}",
-                    "account": account,
-                    "output_format": output_format,
-                    "channel_name": channel.display_name or account.account_name,
-                    "label": f"{platform_name} · {name}",
-                }
-            )
-    return options
+    return output_options(post.workspace, post.platform_posts.values_list("social_account_id", "output_format"))
 
 
 def parse_output_choice(value):
@@ -485,8 +553,7 @@ def _decision_refusal(facts):
     if "pending_client" in statuses and client_approval_required(facts.post.workspace):
         return "The team has approved it. Now it waits for the client's approval, which only the client can give."
     return (
-        "It is waiting for approval by the team first. The client approves after the team, "
-        "and you will be asked then."
+        "It is waiting for approval by the team first. The client approves after the team, and you will be asked then."
     )
 
 

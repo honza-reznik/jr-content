@@ -71,6 +71,7 @@ from .services import (
     initial_stages,
     mark_published_manually,
     move_content,
+    output_options,
     parse_output_choice,
     pipeline_stage,
     publication_blocker,
@@ -95,8 +96,8 @@ def _memberships(user):
 def current_membership(request):
     """The membership in the current workspace, the client the menu shows (P2-B13).
 
-    One workspace = one client: the board, New idea, New content and the quick idea read and
-    write only here. ``RBACMiddleware`` resolves it (the workspace of the address, else the last
+    One workspace = one client: the board and the New content window and page read and write
+    only here. ``RBACMiddleware`` resolves it (the workspace of the address, else the last
     one opened, else the earliest joined, the rule MCP uses too); None when the user works in no client.
     """
     membership = getattr(request, "workspace_membership", None)
@@ -210,14 +211,22 @@ def _board_card(post, membership, comment_count=0):
     moves = available_moves(post, membership)
     if PipelineStage.APPROVED not in moves and can_request_approval(post, membership):
         moves.append(PipelineStage.APPROVED)
+    can_approve = can_decide(post, membership) or (
+        PipelineStage.REVIEW in moves and can_decide_at_step(membership, "pending_review")
+    )
+    can_trash = can_delete_content(membership, post, list(variants)) and not any(
+        pp.status == "publishing" for pp in variants
+    )
     return {
         "post": post,
         "stage": stage,
         "moves": [(value, PipelineStage(value).label) for value in moves],
-        "can_approve": can_decide(post, membership)
-        or (PipelineStage.REVIEW in moves and can_decide_at_step(membership, "pending_review")),
-        "can_trash": can_delete_content(membership, post, list(variants))
-        and not any(pp.status == "publishing" for pp in variants),
+        # P2-B23: the stages a drag or the card menu offers; a drag elsewhere is explained by the server.
+        "move_values": " ".join(str(value) for value in moves),
+        # Selected with Shift / Cmd / Ctrl (or a held finger) for the action bar.
+        "selectable": bool(moves or can_approve or can_trash),
+        "can_approve": can_approve,
+        "can_trash": can_trash,
         # Ready needs a date; offered from Approved, and from a draft where approval is not required (P1-B27).
         "can_plan": PipelineStage.READY in moves,
         "client_review": any(pp.status == "pending_client" for pp in variants),
@@ -308,7 +317,12 @@ def _board_context(request):
 
         posts, search_warning = search_content(posts, request.user, query)
     comment_counts = _visible_comment_counts(posts, request.user)
-    columns = {value: {"value": value, "label": label, "cards": []} for value, label in PipelineStage.choices}
+    # P2-B23 (JRC-66): "+" in a column opens New content in that stage, only where this role may start content.
+    startable = set(initial_stages(membership)) if membership else set()
+    columns = {
+        value: {"value": value, "label": label, "cards": [], "can_add": value in startable}
+        for value, label in PipelineStage.choices
+    }
     waiting = []
     for post in posts:
         membership = by_workspace[str(post.workspace_id)]
@@ -377,7 +391,7 @@ def trash(request):
 
 
 def creation_options(membership):
-    """What may be created in the current workspace (P2-B03, P2-B13): New idea and New content.
+    """What may be created in the current workspace (P2-B03, P2-B13, P2-B23): the New content window and page.
 
     ``membership`` is the one in the current workspace (``current_membership``). New content always
     goes there, so there is never a client to choose: ``fixed`` is that client with its enabled
@@ -386,14 +400,23 @@ def creation_options(membership):
     """
     if membership is None or not can_create_content(membership):
         return {"clients": [], "fixed": None}
+    channels = list(
+        SocialAccount.objects.filter(workspace_id=membership.workspace_id, jrc_channel__is_enabled=True)
+        .select_related("jrc_channel")
+        .order_by("account_name", "id")
+    )
+    # P2-B23 (JRC-50): the window offers each channel with its formats, as the detail's output tags do.
+    by_account = {}
+    for option in output_options(membership.workspace):
+        by_account.setdefault(option["account"].pk, []).append(option)
     entry = {
         "workspace": membership.workspace,
-        "channels": list(
-            SocialAccount.objects.filter(workspace_id=membership.workspace_id, jrc_channel__is_enabled=True)
-            .select_related("jrc_channel")
-            .order_by("account_name", "id")
-        ),
+        "channels": channels,
+        "outputs": [{"account": account, "formats": by_account.get(account.pk, [])} for account in channels],
         "stages": [(value, PipelineStage(value).label) for value in initial_stages(membership)],
+        # Clients start content with a concept only; the script and the shotlist are team work.
+        "can_write_texts": bool(membership.effective_permissions.get("create_posts", False)),
+        "can_plan": PipelineStage.READY in initial_stages(membership),
     }
     return {"clients": [entry], "fixed": entry}
 
@@ -485,10 +508,27 @@ def new_content(request):
     return _new_content_page(request, values=values)
 
 
+def _card_for(post, membership):
+    """A board card of just created content, as the board renders it (P2-B23: the window adds it in place)."""
+    post = (
+        Post.objects.select_related("workspace", "author", "jrc_production")
+        .annotate(
+            shotlist_total=Count("jrc_shotlist_items", distinct=True),
+            shotlist_done=Count("jrc_shotlist_items", filter=Q(jrc_shotlist_items__is_done=True), distinct=True),
+        )
+        .prefetch_related(
+            Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel"))
+        )
+        .get(pk=post.pk)
+    )
+    post.comment_version_labels = []
+    return post, _board_card(post, membership)
+
+
 @login_required
 @require_POST
 def create(request):
-    """Create content from the New idea window or the New content page (P2-B03)."""
+    """Create content from the New content window or the New content page (P2-B03, P2-B23)."""
     # Resolve against the current user's memberships before parsing a submitted UUID.
     memberships = {str(m.workspace_id): m for m in _memberships(request.user)}
     membership = memberships.get(request.POST.get("workspace", ""))
@@ -507,7 +547,8 @@ def create(request):
         "description": request.POST.get("description", ""),
         "stage": request.POST.get("stage", "") or ProductionStage.IDEA,
         "publish_at": request.POST.get("publish_at", ""),
-        "channels": request.POST.getlist("channels"),
+        # The window sends outputs (channel:format); the New content page channels (default format).
+        "channels": request.POST.getlist("outputs") + request.POST.getlist("channels"),
     }
     try:
         post = create_content(
@@ -518,6 +559,8 @@ def create(request):
             description=values["description"],
             stage=values["stage"],
             publish_at=_publish_at(workspace, values["publish_at"]),
+            script=request.POST.get("script", ""),
+            shotlist=request.POST.get("shotlist", "").splitlines(),
         )
     except ValidationError as exc:
         error = " ".join(exc.messages)
@@ -532,69 +575,25 @@ def create(request):
         # The page opens the new content itself; the notice says where it went.
         messages.success(request, f"Content created in {PipelineStage(pipeline_stage(post)).label}.")
         return redirect(detail_url)
-    messages.success(request, created_message(post, detail_url))
-    target = _safe_next(request) or reverse("jrc_production:board") + f"?client={workspace.id}"
     if in_place:
-        return JsonResponse({"redirect": target, "url": detail_url}, status=201)
-    return redirect(target)
-
-
-@login_required
-@require_POST
-def quick_idea(request):
-    """Save a one-line idea without channel or date; the board stays open for the next one."""
-    memberships = {str(m.workspace_id): m for m in _memberships(request.user)}
-    membership = memberships.get(request.POST.get("workspace", ""))
-    if membership is None:
-        raise Http404
-    in_place = request.headers.get("X-Requested-With") == "XMLHttpRequest"
-    refused = _refuse_other_workspace(request, membership)
-    if refused:
-        return _refusal_response(request, refused, reverse("jrc_production:board"))
-    board_client = request.POST.get("board_client", "")
-    board_client = board_client if board_client in memberships else ""
-    board_channel = request.POST.get("board_channel", "")
-    board_channel = board_channel if board_channel == "none" or _UUID_RE.match(board_channel) else ""
-    try:
-        post = create_content(membership.workspace, request.POST.get("title", ""), request.user)
-    except ValidationError as exc:
-        error = " ".join(exc.messages)
-        if in_place:
-            return HttpResponseBadRequest(error, content_type="text/plain; charset=utf-8")
-        messages.error(request, error)
-        return redirect(reverse("jrc_production:board") + "?" + urlencode({"client": board_client}))
-    if not in_place:
-        detail_url = reverse(
-            "jrc_production:content_detail", kwargs={"workspace_id": membership.workspace_id, "post_id": post.id}
+        # P2-B23 (JRC-51): the window stays on the page it was opened from; the page announces the
+        # content itself ("New content created: <title>") and the board adds its card in place.
+        post, card = _card_for(post, membership)
+        html = render_to_string(
+            "jrc_production/_board_card.html", {"card": card, "selected_client": str(workspace.id)}, request=request
         )
-        messages.success(request, created_message(post, detail_url))
-        return redirect(
-            reverse("jrc_production:board") + "?" + urlencode({"client": board_client, "channel": board_channel})
+        return JsonResponse(
+            {
+                "url": detail_url,
+                "title": post.title,
+                "stage": card["stage"],
+                "card": html,
+                "accounts": sorted({str(copy.social_account_id) for copy in post.platform_posts.all()}),
+            },
+            status=201,
         )
-    post = (
-        Post.objects.select_related("workspace", "jrc_production")
-        .annotate(
-            shotlist_total=Count("jrc_shotlist_items", distinct=True),
-            shotlist_done=Count("jrc_shotlist_items", filter=Q(jrc_shotlist_items__is_done=True), distinct=True),
-        )
-        .prefetch_related(
-            Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel"))
-        )
-        .get(pk=post.pk)
-    )
-    context = {
-        "card": _board_card(post, membership),
-        "selected_client": board_client,
-        "selected_channel": board_channel,
-    }
-    response = render(request, "jrc_production/_board_card.html", context, status=201)
-    # A new idea has no channel; it belongs on the open board only if the active filters include it.
-    matches = board_client in ("", str(membership.workspace_id)) and board_channel in ("", "none")
-    response["X-Board-Match"] = "1" if matches else "0"
-    response["X-Content-Url"] = reverse(
-        "jrc_production:content_detail", kwargs={"workspace_id": membership.workspace_id, "post_id": post.id}
-    )
-    return response
+    messages.success(request, created_message(post, detail_url))
+    return redirect(_safe_next(request) or reverse("jrc_production:board") + f"?client={workspace.id}")
 
 
 @login_required

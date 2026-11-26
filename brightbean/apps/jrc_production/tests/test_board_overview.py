@@ -1,4 +1,4 @@
-"""P1-B07: compact clickable cards, column order, remembered client and quick ideas (P2-B13: one client)."""
+"""P1-B07: compact clickable cards, column order, remembered client and new content in place (P2-B13: one client, P2-B23: the New content window)."""
 
 import re
 from datetime import timedelta
@@ -19,7 +19,7 @@ from apps.workspaces.models import Workspace
 pytestmark = pytest.mark.django_db
 
 BOARD = "jrc_production:board"
-IDEA = "jrc_production:quick_idea"
+CREATE = "jrc_production:create"
 XHR = {"HTTP_X_REQUESTED_WITH": "XMLHttpRequest"}
 
 
@@ -48,17 +48,25 @@ def detail_url(post):
     return reverse("jrc_production:content_detail", kwargs={"workspace_id": post.workspace_id, "post_id": post.pk})
 
 
-def test_whole_card_links_to_detail_and_move_stays_separate(http, workspace, user):
+def test_whole_card_links_to_detail_without_tools(http, workspace, user):
+    # P2-B23 (JRC-4, 5, 6): no checkbox, "⋯", drag handle or "Move…"; the whole card opens, drags and selects.
     post = create_content(workspace, "Studio tour", user)
     html = http.get(reverse(BOARD)).content.decode()
     card = card_html(html, post)
-    assert f'<a class="board-card-link" href="{detail_url(post)}"' in card
-    # The stretched link covers the card; the move menu sits above it as its own control.
-    assert (
-        ".board-card-link::after" in html and ".board-move { margin-left:auto; position:relative; z-index:1; }" in html
-    )
-    assert '<details class="board-move"><summary aria-label="Move “Studio tour”">Move…</summary>' in card
-    assert 'name="expected_stage" value="idea"' in card
+    assert f'<a class="board-card-link" href="{detail_url(post)}" title="Studio tour" draggable="false">' in card
+    assert ".board-card-link::after" in html
+    for gone in (
+        "board-select",
+        "data-card-menu",
+        "data-drag-handle",
+        "board-move",
+        "Move…",
+        "⋯",
+        "⠿",
+        'type="checkbox"',
+    ):
+        assert gone not in card
+    assert 'data-moves="script shooting editing"' in card and 'data-selectable="1"' in card
 
 
 def test_compact_card_shows_only_useful_details(http, workspace, organization, user):
@@ -82,8 +90,11 @@ def test_compact_card_shows_only_useful_details(http, workspace, organization, u
         '<div class="board-grid">' in html and "board-grid show-clients" not in html and "Other client idea" not in html
     )
     assert f"background:{workspace.accent_color}" in first
-    assert "Ella Instagram" in re.sub(r"<[^>]+>", "", first) and "No channel" not in first
-    assert "board-channel board-channel-none" in second and ">No channel</span>" in second
+    # P2-B23 (JRC-75): the logo and the format tags; the channel name only in the tooltip and for screen readers.
+    assert "Ella Instagram" not in re.sub(r"<[^>]+>", "", first) and "No channel" not in first
+    assert 'aria-label="Ella Instagram: Reel"' in first and 'title="Ella Instagram · Reel"' in first
+    assert re.search(r'<span class="board-format" style="background:[^"]+;color:[^"]+">Reel</span>', first)
+    assert 'class="board-channel-none"' in second and ">No channel</span>" in second
     assert '3<span class="board-sr"> comments</span>' in first
     assert "board-comments" not in second
     assert "Proposed " in second and "<time" not in first
@@ -194,20 +205,17 @@ def test_invalid_filter_is_not_remembered(http, workspace, organization, user):
     assert http.get(reverse(BOARD)).context["selected_client"] == str(workspace.pk)
 
 
-def test_three_quick_ideas_in_a_row_stay_on_the_board(http, workspace, user):
+def test_three_new_contents_in_a_row_come_back_as_board_cards(http, workspace, user):
+    # P2-B23 (JRC-51): the window stays on the page; the board adds the returned card in place.
     channel = create_manual_channel(workspace, "instagram", "Ella Instagram")
     for title in ("First idea", "Second idea", "Third idea"):
-        response = http.post(
-            reverse(IDEA),
-            {"workspace": workspace.pk, "title": f"  {title} ", "board_client": workspace.pk, "board_channel": ""},
-            **XHR,
-        )
+        response = http.post(reverse(CREATE), {"workspace": workspace.pk, "title": f"  {title} "}, **XHR)
         assert response.status_code == 201
-        assert b"Shotlist 0/1 done" in response.content
-        html = response.content.decode()
-        assert html.strip().startswith('<article class="board-card"') and title in html
-        assert 'data-dated="0"' in html and ">No channel</span>" in html and "Move…" in html
-        assert response["X-Board-Match"] == "1"
+        data = response.json()
+        assert data["title"] == title and data["stage"] == "idea" and data["accounts"] == []
+        assert data["card"].strip().startswith('<article class="board-card"') and title in data["card"]
+        assert "Shotlist 0/1 done" in data["card"] and 'data-dated="0"' in data["card"]
+        assert data["url"] == detail_url(Post.objects.get(title=title))
     posts = Post.objects.filter(workspace=workspace).order_by("created_at")
     assert [p.title for p in posts] == ["First idea", "Second idea", "Third idea"]
     for post in posts:
@@ -215,37 +223,44 @@ def test_three_quick_ideas_in_a_row_stay_on_the_board(http, workspace, user):
         assert not post.platform_posts.exists()
         assert post.scheduled_at is None and post.proposed_publish_at is None
     assert channel.platform_posts.count() == 0
+    # The window announces the content itself; nothing is left for the next page load.
+    assert "was added to" not in http.get(reverse(BOARD)).content.decode()
 
 
-def test_quick_idea_without_javascript_redirects_back_to_board(http, workspace):
-    response = http.post(reverse(IDEA), {"workspace": workspace.pk, "title": "No JS idea", "board_client": ""})
-    assert response.status_code == 302
-    assert response.url == reverse(BOARD) + "?client=&channel="
-    assert Post.objects.filter(title="No JS idea").exists()
+def test_quick_idea_and_its_endpoint_are_gone(http, workspace):
+    # P2-B23 (JRC-2): one way to create content on the board, "+ New" (the window) and "+" in a column.
+    from django.urls import NoReverseMatch
+
+    with pytest.raises(NoReverseMatch):
+        reverse("jrc_production:quick_idea")
+    assert http.post("/board/idea/", {"workspace": workspace.pk, "title": "Old"}).status_code == 404
+    html = http.get(reverse(BOARD)).content.decode()
+    assert 'id="quick-idea"' not in html and "Idea…" not in html and "+ New idea" not in html
+    # "+ New" in the menu and in the board header both open the window.
+    assert '<button type="button" class="board-primary" data-open-new-content>+ New</button>' in html
+    assert '<button type="button" data-open-new-content' in html and 'id="jrc-new-content"' in html
 
 
 @pytest.mark.parametrize("title", ["", "   ", "x" * 256])
-def test_quick_idea_rejects_invalid_title(http, workspace, title):
-    response = http.post(reverse(IDEA), {"workspace": workspace.pk, "title": title}, **XHR)
+def test_new_content_window_rejects_invalid_title(http, workspace, title):
+    response = http.post(reverse(CREATE), {"workspace": workspace.pk, "title": title}, **XHR)
     assert response.status_code == 400
     assert response["Content-Type"].startswith("text/plain")
     assert not Post.objects.exists()
-    response = http.post(reverse(IDEA), {"workspace": workspace.pk, "title": title}, follow=True)
-    assert response.status_code == 200 and not Post.objects.exists()
 
 
 @pytest.mark.parametrize("role,status", [("client", 201), ("viewer", 403), ("outsider", 404)])
-def test_quick_idea_permissions(http, workspace, user, role, status):
+def test_new_content_window_permissions(http, workspace, user, role, status):
     if role == "outsider":
         WorkspaceMembership.objects.filter(workspace=workspace, user=user).delete()
     else:
         WorkspaceMembership.objects.filter(workspace=workspace, user=user).update(workspace_role=role)
-    response = http.post(reverse(IDEA), {"workspace": workspace.pk, "title": "Client idea"}, **XHR)
+    response = http.post(reverse(CREATE), {"workspace": workspace.pk, "title": "Client idea"}, **XHR)
     assert response.status_code == status
     assert Post.objects.filter(title="Client idea").exists() is (status == 201)
 
 
-def test_client_sees_quick_idea_for_own_workspace_only(client, workspace, organization, user):
+def test_client_window_is_for_own_workspace_and_concept_only(client, workspace, organization, user):
     ella = User.objects.create_user(
         email="ella-idea@example.invalid", password="test", name="Ella", tos_accepted_at=timezone.now()
     )
@@ -254,88 +269,53 @@ def test_client_sees_quick_idea_for_own_workspace_only(client, workspace, organi
     foreign = Workspace.objects.create(organization=organization, name="Foreign")
     client.force_login(ella)
     html = client.get(reverse(BOARD)).content.decode()
-    form = html.split('id="quick-idea"', 1)[1].split("</form>", 1)[0]
-    assert f'<input type="hidden" name="workspace" value="{workspace.pk}">' in form
-    assert 'placeholder="Idea…"' in form
-    assert client.post(reverse(IDEA), {"workspace": foreign.pk, "title": "Leak"}, **XHR).status_code == 404
-    assert not Post.objects.filter(title="Leak").exists()
+    window = html.split('<dialog id="jrc-new-content"', 1)[1].split("</dialog>", 1)[0]
+    assert f'<input type="hidden" name="workspace" value="{workspace.pk}">' in window
+    assert 'name="description"' in window and 'name="script"' not in window and 'name="shotlist"' not in window
+    assert client.post(reverse(CREATE), {"workspace": foreign.pk, "title": "Leak"}, **XHR).status_code == 404
+    refused = client.post(reverse(CREATE), {"workspace": workspace.pk, "title": "Script", "script": "Hi"}, **XHR)
+    assert refused.status_code == 400 and "concept only" in refused.content.decode()
+    assert not Post.objects.filter(title__in=["Leak", "Script"]).exists()
 
 
-def test_viewer_has_no_quick_idea(http, workspace, user):
+def test_viewer_has_no_new_button_or_column_plus(http, workspace, user):
     only_workspace(user, workspace)
     WorkspaceMembership.objects.filter(workspace=workspace, user=user).update(workspace_role="viewer")
     html = http.get(reverse(BOARD)).content.decode()
-    assert 'id="quick-idea"' not in html and "+ Idea" not in html
+    assert "data-open-new-content" not in html and 'id="jrc-new-content"' not in html
+    assert 'class="board-column-add"' not in html
 
 
-def test_quick_idea_goes_to_the_current_client(http, workspace, organization, user):
-    # P2-B13 (4g): no client choice; the quick idea is for the client the board shows.
+def test_window_creates_in_the_current_client_only(http, workspace, organization, user):
+    # P2-B13 (4g): no client choice; content goes to the client the menu shows.
     other = Workspace.objects.create(organization=organization, name="Zeta client")
     WorkspaceMembership.objects.create(workspace=other, user=user, workspace_role="owner")
     url = reverse(BOARD)
-
-    def idea_form(**query):
-        html = http.get(url, query).content.decode()
-        return html.split('id="quick-idea"', 1)[1].split("</form>", 1)[0]
-
     for client in (other, workspace):
-        form = idea_form(client=client.pk)
-        assert f'<input type="hidden" name="workspace" value="{client.pk}">' in form and "<select" not in form
-    # The board shows Production test now: an idea for Zeta (a stale tab) is refused.
-    assert http.post(reverse(IDEA), {"workspace": other.pk, "title": "For Zeta"}, **XHR).status_code == 409
+        html = http.get(url, {"client": client.pk}).content.decode()
+        window = html.split('<dialog id="jrc-new-content"', 1)[1].split("</dialog>", 1)[0]
+        assert f'<input type="hidden" name="workspace" value="{client.pk}">' in window
+    # The board shows Production test now: content for Zeta (a stale tab) is refused.
+    assert http.post(reverse(CREATE), {"workspace": other.pk, "title": "For Zeta"}, **XHR).status_code == 409
     assert not Post.objects.filter(title="For Zeta").exists()
 
 
-def test_quick_idea_card_keeps_only_valid_board_filters(http, workspace, organization, user):
-    hidden = Workspace.objects.create(organization=organization, name="Hidden")
-    response = http.post(
-        reverse(IDEA),
-        {"workspace": workspace.pk, "title": "Filtered", "board_client": hidden.pk, "board_channel": 'x"><script>'},
-        **XHR,
-    )
-    html = response.content.decode()
-    assert '<input type="hidden" name="client" value="">' in html
-    assert '<input type="hidden" name="channel" value="">' in html
-    assert "<script>" not in html
-
-
-def test_quick_idea_requires_post_login_and_csrf(workspace, user):
+def test_window_requires_post_login_and_csrf(workspace, user):
     anonymous = Client()
-    assert anonymous.post(reverse(IDEA), {"workspace": workspace.pk, "title": "Anon"}).status_code == 302
+    assert anonymous.post(reverse(CREATE), {"workspace": workspace.pk, "title": "Anon"}).status_code == 302
     secure = Client(enforce_csrf_checks=True)
     secure.force_login(user)
-    assert secure.get(reverse(IDEA)).status_code == 405
-    assert secure.post(reverse(IDEA), {"workspace": workspace.pk, "title": "No CSRF"}, **XHR).status_code == 403
+    assert secure.get(reverse(CREATE)).status_code == 405
+    assert secure.post(reverse(CREATE), {"workspace": workspace.pk, "title": "No CSRF"}, **XHR).status_code == 403
     assert not Post.objects.exists()
 
 
-def test_moved_quick_idea_keeps_working(http, workspace, user):
-    http.post(reverse(IDEA), {"workspace": workspace.pk, "title": "Grows up"}, **XHR)
-    post = Post.objects.get(title="Grows up")
-    move_content(post, "script", user, expected_stage="idea")
-    response = http.get(reverse(BOARD), {"client": workspace.pk})
-    assert column_order(response, "script") == ["Grows up"]
-
-
-@pytest.mark.parametrize(
-    "board,match",
-    [
-        ({"board_client": "", "board_channel": ""}, "1"),
-        ({"board_client": "same", "board_channel": "none"}, "1"),
-        ({"board_client": "other", "board_channel": ""}, "0"),
-        ({"board_client": "same", "board_channel": "channel"}, "0"),
-    ],
-)
-def test_quick_idea_reports_whether_active_filters_show_it(http, workspace, organization, user, board, match):
-    other = Workspace.objects.create(organization=organization, name="Other client")
-    WorkspaceMembership.objects.create(workspace=other, user=user, workspace_role="owner")
-    user.last_workspace_id = workspace.pk
-    user.save(update_fields=["last_workspace_id"])
+def test_window_reports_the_channels_the_board_filters_by(http, workspace, user):
     channel = create_manual_channel(workspace, "instagram", "Ella Instagram")
-    values = {"same": str(workspace.pk), "other": str(other.pk), "channel": str(channel.pk)}
-    data = {key: values.get(value, value) for key, value in board.items()}
-    response = http.post(reverse(IDEA), {"workspace": workspace.pk, "title": "Filtered idea", **data}, **XHR)
-    assert response.status_code == 201
-    assert response["X-Board-Match"] == match
-    # Saved either way, always without channel.
-    assert not Post.objects.get(title="Filtered idea").platform_posts.exists()
+    response = http.post(
+        reverse(CREATE), {"workspace": workspace.pk, "title": "Filtered idea", "outputs": [f"{channel.pk}:post"]}, **XHR
+    )
+    assert response.status_code == 201 and response.json()["accounts"] == [str(channel.pk)]
+    post = Post.objects.get(title="Filtered idea")
+    move_content(post, "script", user, expected_stage="idea")
+    assert column_order(http.get(reverse(BOARD), {"client": workspace.pk}), "script") == ["Filtered idea"]

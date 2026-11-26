@@ -498,7 +498,9 @@ def test_board_only_offers_available_bulk_actions(content, workspace, user, clie
         ("trash", card["can_trash"]),
     ]:
         assert (f"data-bulk-{name}" in html) is allowed
-    assert ('class="board-select"' in html) is bool(card["moves"] or card["can_approve"] or card["can_trash"])
+    # P2-B23: no checkbox; the card is selectable (Shift / Cmd / Ctrl, a held finger) when an action applies.
+    assert 'class="board-select"' not in html
+    assert ('data-selectable="1"' in html) is bool(card["moves"] or card["can_approve"] or card["can_trash"])
 
 
 def test_client_selects_only_content_they_can_act_on(content, workspace, user, client):
@@ -514,9 +516,9 @@ def test_client_selects_only_content_they_can_act_on(content, workspace, user, c
     response = client.get(reverse("jrc_production:board"), {"client": workspace.pk})
     html = response.content.decode()
     inactive_card = html.split(f'data-post="{content.pk}"', 1)[1].split("</article>", 1)[0]
-    assert 'class="board-select"' not in inactive_card
+    assert 'data-selectable="0"' in inactive_card
     active_card = html.split(f'data-post="{other.pk}"', 1)[1].split("</article>", 1)[0]
-    assert 'class="board-select"' in active_card
+    assert 'data-selectable="1"' in active_card
     assert "data-bulk-approve" in html
     assert "data-bulk-move" not in html
     assert "data-bulk-trash" not in html

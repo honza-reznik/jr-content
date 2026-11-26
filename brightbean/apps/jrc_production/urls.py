@@ -23,7 +23,6 @@ urlpatterns = [
     path("board/", views.board, name="board"),
     path("board/new/", views.new_content, name="new_content"),
     path("board/create/", views.create, name="create"),
-    path("board/idea/", views.quick_idea, name="quick_idea"),
     # P2-B13: admin overview (organization owner and admins), read only.
     path("overview/", overview.overview_board, name="overview_board"),
     path("overview/content/<uuid:post_id>/", overview.overview_content, name="overview_content"),

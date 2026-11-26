@@ -48,7 +48,7 @@ def approval_refusal(post, membership):
 
 
 def _approve_only_refusal(membership, post):
-    """"Approve" (not "request approval") from the board for a member who cannot decide this step."""
+    """ "Approve" (not "request approval") from the board for a member who cannot decide this step."""
     reason = move_refusal(post, membership, PipelineStage.APPROVED)
     if reason:
         return reason

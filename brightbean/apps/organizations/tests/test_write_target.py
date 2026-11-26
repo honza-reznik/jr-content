@@ -260,7 +260,6 @@ READ_ONLY_ROUTES = {
     # Target is the OAuth flow named in the URL/form; its workspace access is
     # checked again before every write (test_account_picker_* below).
     "social_accounts:select_account",
-    "jrc_production:quick_idea",  # posts its workspace, checked; session only remembers the choice
     # Connection links: the link token is in the URL / signed OAuth state;
     # the session holds the nonce and a flash message.
     "onboarding:connection_page",
