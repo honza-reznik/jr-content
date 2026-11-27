@@ -22,7 +22,7 @@ from apps.jrc_thumbnails.models import ChannelThumbnail
 from apps.members.access import effective_workspace_membership
 from apps.members.decorators import require_permission
 from apps.members.models import WorkspaceMembership
-from apps.members.permissions import can_schedule, can_unschedule, is_planned
+from apps.members.permissions import can_move_to_trash, can_schedule, can_unschedule, is_planned
 from apps.social_accounts.models import SocialAccount
 from apps.workspaces.models import Workspace
 
@@ -665,6 +665,7 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
         "has_connected_accounts": has_connected_accounts,
         # P1-B32: offer Publish only with the planning right the server checks.
         "can_schedule": can_schedule(getattr(request, "workspace_membership", None)),
+        "can_move_to_trash": can_move_to_trash(None, getattr(request, "workspace_membership", None)),
     }
 
     platform_posts: QuerySet[PlatformPost]
@@ -915,6 +916,7 @@ def calendar_view(request, workspace_id):
         "waiting_items": _waiting_for_me(workspace, request.user),
         "is_today_in_view": is_today_in_view,
         "can_schedule": can_schedule(getattr(request, "workspace_membership", None)),
+        "can_move_to_trash": can_move_to_trash(None, getattr(request, "workspace_membership", None)),
         **publish_ctx,
     }
 
@@ -1507,6 +1509,11 @@ def bulk_platform_action(request, workspace_id):
 
     membership = getattr(request, "workspace_membership", None)
     perms = membership.effective_permissions if membership else {}
+    if action == "delete":
+        if not can_move_to_trash(None, membership):
+            raise PermissionDenied("You cannot move outputs to Trash.")
+    elif not perms.get("create_posts", False):
+        raise PermissionDenied("You cannot change outputs.")
     # Publishing now hands rows straight to the publisher's poll loop, skipping
     # the approval workflow — the privilege the composer's chip transition,
     # save_post's publish-now branch and REST /schedule all gate on. Delete and
@@ -1532,8 +1539,11 @@ def bulk_platform_action(request, workspace_id):
         .annotate(effective_at=Coalesce("scheduled_at", "post__scheduled_at"))
         .order_by(F("effective_at").asc(nulls_last=True), "post__created_at", "id")
     )
-    can_edit_others = perms.get("edit_others_posts", False)
-    pps = [pp for pp in pps if pp.post.author_id == request.user.id or can_edit_others]
+    if action == "delete":
+        pps = [pp for pp in pps if can_move_to_trash(pp.post, membership)]
+    else:
+        can_edit_others = perms.get("edit_others_posts", False)
+        pps = [pp for pp in pps if pp.post.author_id == request.user.id or can_edit_others]
 
     if action == "draft":
         # P1-B36: refuse the whole batch (as Publish does) rather than silently skip

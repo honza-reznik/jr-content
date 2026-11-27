@@ -2,39 +2,43 @@
 
 New kinds (e.g. text Version) add a loader and a manager to TRASH_TYPES. All kinds
 share workspace scope, permission checks, filtering and the same HTMX fragment.
+Session clients can request JSON with Accept: application/json, under the same
+membership and CSRF checks as the forms.
 """
 
+import json
 from uuid import UUID
 
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
-from django.http import Http404, HttpResponseBadRequest
+from django.db.models import Prefetch
+from django.http import Http404, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, render
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
 from apps.composer.models import PlatformPost, Post
 from apps.jrc_thumbnails.services import manage_trash as manage_thumbnail_trash
 from apps.jrc_thumbnails.services import trash_items as thumbnail_items
 from apps.jrc_video.carousel import manage_item_trash, trash_items
-from apps.members.permissions import can_delete_content
+from apps.members.permissions import can_manage_trash, can_view_trash
 
-from .trash import can_view_trash, manage_output_trash, manage_trash
+from .trash import manage_output_trash, manage_trash
 
 
 def content_items(membership, post_id=None):
     posts = Post.all_objects.filter(workspace=membership.workspace, trashed_at__isnull=False).select_related(
-        "workspace"
+        "workspace", "trashed_by"
     )
     if post_id:
         posts = posts.filter(pk=post_id)
     for post in posts:
-        copies = list(PlatformPost.all_objects.filter(post=post))
         yield {
             "id": post.pk,
             "post": post,
             "title": post.title,
             "date": post.trashed_at,
-            "can_manage": can_delete_content(membership, post, copies),
+            "actor": post.trashed_by,
         }
 
 
@@ -43,7 +47,7 @@ def output_items(membership, post_id=None):
         post__workspace=membership.workspace,
         post__trashed_at__isnull=True,
         trashed_at__isnull=False,
-    ).select_related("post__workspace", "social_account__jrc_channel")
+    ).select_related("post__workspace", "social_account__jrc_channel", "trashed_by")
     if post_id:
         outputs = outputs.filter(post_id=post_id)
     for output in outputs:
@@ -52,19 +56,30 @@ def output_items(membership, post_id=None):
             "post": output.post,
             "title": f"{output.post.title} · {output.output_label}",
             "date": output.trashed_at,
-            "can_manage": can_delete_content(membership, output.post, [output]),
+            "actor": output.trashed_by,
         }
 
 
 def version_items(membership, post_id=None):
-    from apps.jrc_texts.models import TextVersion
-    from apps.jrc_texts.services import can_edit_text
+    from apps.jrc_texts.models import TextVersion, TextVersionEvent
 
-    versions = TextVersion.all_objects.filter(
-        document__post__workspace=membership.workspace,
-        document__post__trashed_at__isnull=True,
-        trashed_at__isnull=False,
-    ).select_related("document__post__workspace", "document__platform_post", "label")
+    versions = (
+        TextVersion.all_objects.filter(
+            document__post__workspace=membership.workspace,
+            document__post__trashed_at__isnull=True,
+            trashed_at__isnull=False,
+        )
+        .select_related("document__post__workspace", "document__platform_post", "label")
+        .prefetch_related(
+            Prefetch(
+                "textversionevent_set",
+                queryset=TextVersionEvent.objects.filter(action="trash")
+                .select_related("user")
+                .order_by("-created_at", "-pk")[:1],
+                to_attr="trash_events",
+            )
+        )
+    )
     if post_id:
         versions = versions.filter(document__post_id=post_id)
     for version in versions:
@@ -78,7 +93,7 @@ def version_items(membership, post_id=None):
             "date": version.trashed_at,
             "title": f"{document.post.title} · {document.get_kind_display()}{output} · V{version.number}"
             + (f" – {version.name}" if version.name else ""),
-            "can_manage": can_edit_text(document.post, membership),
+            "actor": version.trash_events[0].user if version.trash_events else None,
         }
 
 
@@ -107,7 +122,7 @@ def content_trash_count(post, membership):
     return sum(1 for _label, loader, _manager in TRASH_TYPES.values() for _row in loader(membership, post.pk))
 
 
-def context(request):
+def context(request, *, write=False, post_required=True):
     from .views import current_membership, open_workspace
 
     membership = (
@@ -118,12 +133,16 @@ def context(request):
     # An unscoped GET can show an empty page for an account with no workspaces.
     if not can_view_trash(membership) and (membership or post_id or dialog or request.method == "POST"):
         raise Http404
+    can_manage = can_manage_trash(membership)
+    if write and not can_manage:
+        raise PermissionDenied("You can view Trash but cannot change it.")
     if post_id:
         try:
             post_id = str(UUID(post_id))
         except ValueError as exc:
             raise Http404 from exc
-        get_object_or_404(Post.all_objects, pk=post_id, workspace=membership.workspace)
+        if post_required:
+            get_object_or_404(Post.all_objects, pk=post_id, workspace=membership.workspace)
     kind = request.GET.get("type", "")
     cards = []
     if membership:
@@ -137,7 +156,7 @@ def context(request):
     cards.sort(key=lambda row: (row["date"], str(row["id"])), reverse=True)
     return {
         "cards": cards,
-        "can_empty": any(row["can_manage"] for row in cards),
+        "can_manage": can_manage,
         "workspace": membership.workspace if membership else None,
         "trash_post": post_id,
         "trash_type": kind,
@@ -146,36 +165,66 @@ def context(request):
     }
 
 
-def panel(request, *, message="", error=""):
-    ctx = context(request)
+def panel(request, *, message="", error="", post_required=True):
+    ctx = context(request, post_required=post_required)
+    if request.headers.get("Accept") == "application/json":
+        items = [
+            {
+                "id": row["id"],
+                "post_id": row["post"].pk,
+                "type": row["type"],
+                "title": row["title"],
+                "trashed_at": row["date"],
+                "trashed_by": row["actor"].display_name if row["actor"] else None,
+            }
+            for row in ctx["cards"]
+        ]
+        return JsonResponse({"items": items, "can_manage": ctx["can_manage"], "message": message, "error": error})
     ctx.update(trash_message=message, trash_error=error)
     fragment = request.headers.get("HX-Request") == "true" or ctx["trash_dialog"]
     return render(request, "jrc_production/_trash_panel.html" if fragment else "jrc_production/trash.html", ctx)
 
 
 @login_required
+@never_cache
 @require_GET
 def trash(request):
     return panel(request)
 
 
 @login_required
+@never_cache
 @require_POST
 def action(request):
-    ctx = context(request)
-    kind, item_id = request.POST.get("type"), request.POST.get("id")
-    operation = request.POST.get("action")
-    if operation == "empty":
+    ctx = context(request, write=True)
+    data = request.POST
+    if request.content_type == "application/json":
+        try:
+            data = json.loads(request.body)
+        except (ValueError, RecursionError):
+            return HttpResponseBadRequest("Send a valid JSON object.")
+        if not isinstance(data, dict) or not all(
+            isinstance(data.get(key, ""), str) for key in ("type", "id", "action")
+        ):
+            return HttpResponseBadRequest("Send an object with text values for action, type and id.")
+    kind, item_id = data.get("type"), data.get("id")
+    operation = data.get("action")
+    if operation in {"restore_all", "empty"}:
+        permanently = operation == "empty"
         failures = 0
         for row in ctx["cards"]:
-            if row["can_manage"]:
-                try:
-                    TRASH_TYPES[row["type"]][2](row["id"], request.user, permanently=True)
-                except (ObjectDoesNotExist, PermissionDenied, ValidationError):
-                    failures += 1
+            try:
+                TRASH_TYPES[row["type"]][2](row["id"], request.user, permanently=permanently)
+            except (ObjectDoesNotExist, PermissionDenied, ValidationError):
+                failures += 1
         response = panel(
             request,
-            message="Items you may delete were permanently deleted.",
+            post_required=not permanently,
+            message=(
+                "Items were permanently deleted." if permanently else "Items restored without starting publication."
+            )
+            if failures < len(ctx["cards"])
+            else "",
             error="Some items changed; check the remaining items before trying again." if failures else "",
         )
         response["HX-Trigger"] = "jrc:trash-changed"
@@ -190,10 +239,11 @@ def action(request):
         TRASH_TYPES[kind][2](item_id, request.user, permanently=operation == "purge")
     except ObjectDoesNotExist as exc:
         raise Http404 from exc
-    except (PermissionDenied, ValidationError) as exc:
-        return panel(request, error=" ".join(exc.messages) if isinstance(exc, ValidationError) else str(exc))
+    except ValidationError as exc:
+        return panel(request, error=" ".join(exc.messages))
     response = panel(
         request,
+        post_required=operation != "purge",
         message="Restored. Publication will not start automatically."
         if operation == "restore"
         else "Permanently deleted.",

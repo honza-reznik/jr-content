@@ -2,6 +2,8 @@
 from django import template
 from django.urls import reverse
 
+from apps.members.permissions import can_move_to_trash
+
 from .. import services
 from ..models import ChannelThumbnail
 
@@ -106,6 +108,7 @@ def thumbnail_tab(context):
         "targets": [output for output in outputs if output != selected],
         "versions": history,
         "can_upload": services.can_upload(post, membership),
+        "can_trash": can_move_to_trash(post, membership),
         "upload_url": reverse("jrc_thumbnails:upload", kwargs=base) if selected else "",
         "upload_error": _upload_error(request, selected) if selected else "",
         "max_bytes": services.MAX_BYTES,

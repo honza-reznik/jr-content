@@ -531,6 +531,8 @@ def test_removing_a_channel_with_work_is_refused_and_keeps_everything(client, wo
 
 
 def test_channel_tags_follow_the_editing_rule_and_roles(client, workspace, post, variant, user):
+    from apps.jrc_production.trash import manage_output_trash
+
     PlatformPost.objects.filter(pk=variant.pk).update(status="pending_review")
     client.force_login(user)
     url = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.pk, "post_id": post.pk})
@@ -541,11 +543,16 @@ def test_channel_tags_follow_the_editing_rule_and_roles(client, workspace, post,
     assert (
         refused.status_code == 200 and PlatformPost.all_objects.filter(pk=variant.pk, trashed_at__isnull=False).exists()
     )
-    for role in ("client", "viewer"):
-        client.force_login(member(workspace, role))
-        response = client.post(channels_url(workspace, post), {"action": "remove_channel", "platform_post": variant.pk})
-        assert response.status_code == 403
-        assert "channel-tag-remove" not in client.get(url).content.decode()
+    manage_output_trash(variant.pk, user)
+    PlatformPost.objects.filter(pk=variant.pk).update(status="draft")
+    client.force_login(member(workspace, "viewer"))
+    assert "channel-tag-remove" not in client.get(url).content.decode()
+    action = {"action": "remove_channel", "platform_post": variant.pk}
+    assert client.post(channels_url(workspace, post), action).status_code == 403
+
+    client.force_login(member(workspace, "client"))
+    assert "channel-tag-remove" in client.get(url).content.decode()
+    assert client.post(channels_url(workspace, post), action).status_code == 200
     assert json.loads(refused.content)["html"]
     assert Post.objects.filter(pk=post.pk).exists()
 

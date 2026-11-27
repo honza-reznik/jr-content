@@ -15,6 +15,7 @@ from apps.jrc_channels.models import ChannelProfile
 from apps.jrc_production.models import CarouselOrderChange
 from apps.jrc_production.services import content_membership
 from apps.jrc_thumbnails.services import generate_small_image, validate_image
+from apps.members.permissions import can_manage_trash, can_move_to_trash
 
 from .models import ContentItem, ImageVersion, VideoAsset, VideoVersion
 from .uploads import can_upload
@@ -114,7 +115,11 @@ def upload_image(post, output, user, upload, *, item_id=None):
 @transaction.atomic
 def change_items(post, output, user, *, order=None, trash_id=None, final_image_id=None):
     post = Post.objects.select_for_update().select_related("workspace").get(pk=post.pk)
-    require_editor(post, user)
+    if order is None and trash_id:
+        if not can_move_to_trash(post, content_membership(post.workspace, user)):
+            raise PermissionDenied("You cannot move content items to Trash.")
+    else:
+        require_editor(post, user)
     output = PlatformPost.objects.select_for_update().get(pk=output.pk, post=post)
     current = list(items(output))
     before = reviewed_content(post)
@@ -131,7 +136,8 @@ def change_items(post, output, user, *, order=None, trash_id=None, final_image_i
         if item is None:
             raise ValidationError("Item not found.")
         item.trashed_at = timezone.now()
-        item.save(update_fields=["trashed_at"])
+        item.trashed_by = user
+        item.save(update_fields=["trashed_at", "trashed_by"])
     elif final_image_id:
         from .player import can_mark_final
 
@@ -157,7 +163,8 @@ def change_items(post, output, user, *, order=None, trash_id=None, final_image_i
 def manage_item_trash(item_id, user, *, permanently=False):
     item = ContentItem.objects.select_related("platform_post__post").get(pk=item_id, trashed_at__isnull=False)
     post = Post.objects.select_for_update().select_related("workspace").get(pk=item.platform_post.post_id)
-    require_editor(post, user)
+    if not can_manage_trash(content_membership(post.workspace, user)):
+        raise PermissionDenied("You cannot change items in Trash.")
     output = PlatformPost.objects.select_for_update().get(pk=item.platform_post_id, post=post)
     item = ContentItem.objects.select_for_update().get(pk=item_id, trashed_at__isnull=False)
     before = reviewed_content(post)
@@ -179,7 +186,8 @@ def manage_item_trash(item_id, user, *, permanently=False):
             )
         last = ContentItem.objects.filter(platform_post=output).aggregate(n=Max("position"))["n"] or 0
         item.position, item.trashed_at = last + 1, None
-        item.save(update_fields=["position", "trashed_at"])
+        item.trashed_by = None
+        item.save(update_fields=["position", "trashed_at", "trashed_by"])
     return_edited_to_review(post, before)
     return post
 
@@ -190,7 +198,7 @@ def trash_items(membership, post_id=None):
         platform_post__post__trashed_at__isnull=True,
         platform_post__trashed_at__isnull=True,
         trashed_at__isnull=False,
-    ).select_related("platform_post__post__workspace", "platform_post__social_account")
+    ).select_related("platform_post__post__workspace", "platform_post__social_account", "trashed_by")
     if post_id:
         qs = qs.filter(platform_post__post_id=post_id)
     for item in qs:
@@ -199,5 +207,5 @@ def trash_items(membership, post_id=None):
             "post": item.platform_post.post,
             "title": f"{item.platform_post.output_title} · {item.get_kind_display()}",
             "date": item.trashed_at,
-            "can_manage": can_upload(item.platform_post.post, membership),
+            "actor": item.trashed_by,
         }

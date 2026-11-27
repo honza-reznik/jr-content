@@ -2821,8 +2821,7 @@ def post_delete(request, workspace_id, post_id):
 
     When an ``account`` query parameter is provided, only the PlatformPost for
     that social account is removed, preserving the parent even without channels.
-    Without the parameter the entire Post (and all
-    its PlatformPosts) is deleted.
+    Without the parameter the entire Post is moved to Trash.
     """
     workspace = _get_workspace(request, workspace_id)
     post = get_object_or_404(Post, id=post_id, workspace=workspace)
@@ -2837,11 +2836,12 @@ def post_delete(request, workspace_id, post_id):
         raise Http404
     if not account_id:
         copies = list(post.platform_posts.all())
-    # P1-B37: one deletion rule; planned content only by someone who may take it out of the plan.
-    blocker = content_delete_blocker(getattr(request, "workspace_membership", None), post, copies)
-    if blocker:
-        return JsonResponse({"error": blocker}, status=403)
     if account_id:
+        # This legacy path removes an unused channel without putting it in Trash.
+        membership = request.workspace_membership
+        blocker = content_delete_blocker(membership, post, copies)
+        if blocker or membership.workspace_role in {"client", "viewer"}:
+            return JsonResponse({"error": blocker or "You cannot delete this content."}, status=403)
         try:
             with transaction.atomic():
                 remove_platform_posts(PlatformPost.objects.filter(pk__in=[pp.pk for pp in copies], post=post))

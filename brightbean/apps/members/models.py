@@ -224,6 +224,7 @@ class Invitation(models.Model):
 PERMISSION_KEYS = [
     "create_posts",
     "edit_others_posts",
+    "move_to_trash",
     "approve_posts",
     "publish_directly",
     "manage_social_accounts",
@@ -242,6 +243,7 @@ BUILTIN_ROLE_PERMISSIONS = {
     "manager": {
         "create_posts": True,
         "edit_others_posts": True,
+        "move_to_trash": True,
         "approve_posts": True,
         "publish_directly": True,
         "manage_social_accounts": True,
@@ -257,6 +259,7 @@ BUILTIN_ROLE_PERMISSIONS = {
     "editor": {
         "create_posts": True,
         "edit_others_posts": True,
+        "move_to_trash": True,
         "approve_posts": False,
         "publish_directly": False,
         "manage_social_accounts": False,
@@ -272,6 +275,7 @@ BUILTIN_ROLE_PERMISSIONS = {
     "contributor": {
         "create_posts": True,
         "edit_others_posts": False,
+        "move_to_trash": True,
         "approve_posts": False,
         "publish_directly": False,
         "manage_social_accounts": False,
@@ -287,6 +291,7 @@ BUILTIN_ROLE_PERMISSIONS = {
     "client": {
         "create_posts": False,
         "edit_others_posts": False,
+        "move_to_trash": True,
         "approve_posts": True,
         "publish_directly": False,
         "manage_social_accounts": False,

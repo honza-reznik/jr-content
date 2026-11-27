@@ -31,8 +31,8 @@
                 {% if item.download_url %}<a href="{{ item.download_url }}" class="detail-button" data-thumbnail-download>Download</a>{% endif %}
                 {% if can_upload %}
                 {% if targets %}<form method="post" action="{{ item.copy_url }}">{% csrf_token %}<label>Use for another output<select name="target" required>{% for target in targets %}<option value="{{ target.pk }}">{{ target.output_title }}</option>{% endfor %}</select></label><button type="submit" class="detail-button">Use for another output</button></form>{% endif %}
-                <form method="post" action="{{ item.trash_url }}" data-thumbnail-trash>{% csrf_token %}<button type="submit" class="detail-button">Move to Trash</button></form>
                 {% endif %}
+                {% if can_trash %}<form method="post" action="{{ item.trash_url }}" data-thumbnail-trash>{% csrf_token %}<button type="submit" class="detail-button">Move to Trash</button></form>{% endif %}
             </div></details>
             {% version_comments 'thumbnails' output=selected.pk thumbnail_version=version.pk %}
         </div>

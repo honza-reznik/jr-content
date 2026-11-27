@@ -685,19 +685,24 @@ def test_copy_trash_restore_permissions(client, post, variant, workspace, user, 
     copied = client.post(url("copy", post, variant, thumbnail), {"target": str(other.pk)})
     assert copied.status_code == (302 if allowed else 403)
     result = client.post(url("trash", post, variant, thumbnail))
-    assert result.status_code == (302 if allowed else 403)
+    can_trash = allowed or role == "client"
+    assert result.status_code == (302 if can_trash else 403)
     thumbnail.refresh_from_db()
-    assert (thumbnail.trashed_at is not None) == allowed
-    if allowed:
+    assert (thumbnail.trashed_at is not None) == can_trash
+    if can_trash:
         services.manage_trash(thumbnail.pk, user)
         thumbnail.refresh_from_db()
         assert thumbnail.trashed_at is None
     else:
         ChannelThumbnail.all_objects.filter(pk=thumbnail.pk).update(trashed_at=timezone.now())
-        with pytest.raises(PermissionDenied):
+        if role == "contributor":
             services.manage_trash(thumbnail.pk, user)
-        with pytest.raises(PermissionDenied):
-            services.manage_trash(thumbnail.pk, user, permanently=True)
+            assert ChannelThumbnail.objects.filter(pk=thumbnail.pk).exists()
+        else:
+            with pytest.raises(PermissionDenied):
+                services.manage_trash(thumbnail.pk, user)
+            with pytest.raises(PermissionDenied):
+                services.manage_trash(thumbnail.pk, user, permanently=True)
 
 
 def test_copy_creates_independent_bytes_history_and_no_comments(post, variant, workspace, user):

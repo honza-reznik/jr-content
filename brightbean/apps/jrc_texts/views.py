@@ -17,6 +17,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 
 from apps.composer.models import Post
 from apps.jrc_production.services import content_membership
+from apps.members.permissions import can_manage_trash, can_move_to_trash
 
 from . import services
 from .content import MAX_CONTENT_BYTES
@@ -46,7 +47,13 @@ def _snapshot(
     if bool(compare_old) != bool(compare_new):
         raise ValidationError("Choose both versions to compare.")
     can_edit = services.can_edit_text(post, membership)
-    result = {"can_edit": can_edit, "versions": [], "latest": None, "shown": None}
+    result = {
+        "can_edit": can_edit,
+        "can_trash": can_move_to_trash(post, membership),
+        "versions": [],
+        "latest": None,
+        "shown": None,
+    }
     document = TextDocument.objects.filter(post=post, kind=kind, platform_post=platform_post).first()
     if document is None:
         if selected or compare_old or compare_new:
@@ -251,26 +258,31 @@ def version_action(request, workspace_id, post_id, version_id):
 
     post = get_object_or_404(Post.objects.select_related("workspace"), pk=post_id, workspace_id=workspace_id)
     membership = content_membership(post.workspace, request.user)
-    if not services.can_edit_text(post, membership):
-        raise PermissionDenied("You cannot edit texts for this post.")
     try:
         data = json.loads(request.body) if len(request.body) <= 4096 else None
         if not isinstance(data, dict):
             raise ValidationError("Send a valid JSON object.")
-        query = TextVersion.all_objects if data.get("action") == "restore" else TextVersion.objects
+        action = data.get("action")
+        if action == "restore":
+            allowed = can_manage_trash(membership)
+        elif action == "trash":
+            allowed = can_move_to_trash(post, membership)
+        else:
+            allowed = services.can_edit_text(post, membership)
+        if not allowed:
+            raise PermissionDenied("You cannot perform this action on text versions for this post.")
+        query = TextVersion.all_objects if action == "restore" else TextVersion.objects
         version = get_object_or_404(
             query.select_related("document__platform_post"), pk=version_id, document__post=post, state="final"
         )
-        if data.get("action") == "rename":
+        if action == "rename":
             services.name_version(version.pk, request.user, data.get("name", ""))
             returned = []
-        elif data.get("action") == "restore":
+        elif action == "restore":
             services.manage_version_trash(version.pk, request.user)
             returned = []
         else:
-            version, returned = services.version_action(
-                version.pk, request.user, data.get("action"), device=data.get("device")
-            )
+            version, returned = services.version_action(version.pk, request.user, action, device=data.get("device"))
         document = version.document
         result = _snapshot(post, request.user, membership, kind=document.kind, platform_post=document.platform_post)
         result["notice"] = review_return_notice(returned, "caption")

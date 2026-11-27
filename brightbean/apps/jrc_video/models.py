@@ -160,6 +160,9 @@ class ContentItem(models.Model):
     )
     final_image = models.ForeignKey("ImageVersion", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     trashed_at = models.DateTimeField(null=True, blank=True)
+    trashed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     def clean(self):

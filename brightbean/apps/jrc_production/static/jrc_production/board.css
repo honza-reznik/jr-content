@@ -52,3 +52,6 @@ body.board-is-dragging, body.board-is-dragging * { cursor:grabbing !important; -
   .board-bulk #selection-count { flex:1 1 100%; margin:0 0 2px 4px; }
   .content-board-page .board-bulk button { flex:1 1 0; min-height:44px; }
 }
+
+.board-trash-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+.board-trash-meta { display:flex; flex-wrap:wrap; gap:4px 12px; color:#57534e; font-size:0.875rem; }
