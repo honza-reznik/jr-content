@@ -103,6 +103,7 @@ def test_select_uses_pure_accent_for_frame_and_selected_item():
     assert "var(--accent)" in focus and "accent-link" not in focus and "primary-text" not in focus
     selected = _rule(css, ".jrc-select-option[aria-selected=true]")
     assert "background: var(--accent)" in selected and "color: var(--accent-text)" in selected
+    assert "box-shadow: inset 0 0 0 2px var(--accent-text)" not in css
     assert "accent-soft" in _rule(css, ".jrc-select-option:hover, .jrc-select-option.is-active")
     assert "color: inherit" in _rule(css, ".jrc-select-check")
     arrow = _rule(css, ".jrc-select-arrow")
@@ -117,7 +118,9 @@ def test_no_frame_or_outline_uses_the_darkened_link_colour():
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[2]
-    pattern = re.compile(r"(?:border[a-z-]*|outline[a-z-]*|box-shadow|--tw-ring-color)\s*:[^;}\"]*var\(--(?:primary-text|accent-link)\)")
+    pattern = re.compile(
+        r"(?:border[a-z-]*|outline[a-z-]*|box-shadow|--tw-ring-color)\s*:[^;}\"]*var\(--(?:primary-text|accent-link)\)"
+    )
     found = []
     for path in [*root.glob("**/static/**/*.css"), *root.glob("**/*.html")]:
         text = str(path)

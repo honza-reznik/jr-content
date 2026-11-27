@@ -24,7 +24,7 @@
 .jrc-select-option > :first-child { flex: 1; min-width: 0; }
 .jrc-select-option:hover, .jrc-select-option.is-active { background: var(--accent-soft); }
 .jrc-select-option[aria-selected=true] { background: var(--accent); color: var(--accent-text); font-weight: 600; }
-.jrc-select-option[aria-selected=true].is-active, .jrc-select-option[aria-selected=true]:hover { background: var(--accent); box-shadow: inset 0 0 0 2px var(--accent-text); }
+.jrc-select-option[aria-selected=true]:hover { background: var(--accent); }
 .jrc-select-option[aria-disabled=true] { opacity: .5; cursor: not-allowed; }
 .jrc-select-check { flex: none; width: 1rem; color: inherit; font-weight: 700; }
 .jrc-select-group { padding: .5rem .65rem .25rem; color: #57534e; font-size: .75rem; font-weight: 700; }
