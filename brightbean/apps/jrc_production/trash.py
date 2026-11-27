@@ -6,10 +6,17 @@ from django.utils import timezone
 
 from apps.calendar.models import QueueEntry
 from apps.composer.models import PlatformPost, Post
+from apps.members.access import effective_workspace_membership
 from apps.members.permissions import content_delete_blocker
 
 from .models import VideoDeletionRequest
 from .services import content_membership
+
+
+def can_view_trash(membership):
+    return bool(
+        membership and not membership.workspace.is_archived and membership.workspace_role not in {"client", "viewer"}
+    )
 
 
 def delete_remote_video(asset_id, *, api=None):
@@ -85,7 +92,9 @@ def manage_output_trash(output_id, user, *, permanently=False):
     parent_id = PlatformPost.all_objects.values_list("post_id", flat=True).get(pk=output_id, trashed_at__isnull=False)
     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=parent_id)
     output = PlatformPost.all_objects.select_for_update().get(pk=output_id, post=post, trashed_at__isnull=False)
-    membership = content_membership(post.workspace, user)
+    membership = effective_workspace_membership(user, post.workspace)
+    if not can_view_trash(membership):
+        raise PlatformPost.DoesNotExist
     blocker = content_delete_blocker(membership, post, [output])
     if blocker:
         raise PermissionDenied(blocker)
@@ -126,7 +135,9 @@ def manage_trash(post_id, user, *, permanently=False):
         .select_related("workspace")
         .get(pk=post_id, trashed_at__isnull=False)
     )
-    membership = content_membership(post.workspace, user)
+    membership = effective_workspace_membership(user, post.workspace)
+    if not can_view_trash(membership):
+        raise Post.DoesNotExist
     copies = list(PlatformPost.all_objects.select_for_update().filter(post=post).order_by("pk"))
     blocker = content_delete_blocker(membership, post, copies)
     if blocker:

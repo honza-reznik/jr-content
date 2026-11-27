@@ -58,7 +58,7 @@ def gateway(monkeypatch):
     client.head_object.return_value = {"ContentLength": 10}
     client.get_object.side_effect = lambda **kwargs: {"Body": BytesIO(b"0123456789")}
     monkeypatch.setattr(files, "_storage", lambda: (client, "jrc-app"))
-    monkeypatch.setattr(files, "acquire", lambda user: lambda: None)
+    monkeypatch.setattr(files, "acquire", lambda user, *, preview=False: lambda: None)
     return client
 
 

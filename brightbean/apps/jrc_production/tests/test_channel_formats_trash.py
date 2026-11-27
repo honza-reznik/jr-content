@@ -21,7 +21,7 @@ from apps.jrc_production.trash import manage_output_trash, manage_trash, trash_c
 from apps.jrc_texts import services as texts
 from apps.jrc_texts.models import TextDocument
 from apps.jrc_thumbnails.models import ChannelThumbnail
-from apps.jrc_video.models import VideoAsset, VideoVersion
+from apps.jrc_video.models import ContentItem, VideoAsset, VideoVersion
 from apps.members.models import WorkspaceMembership
 from apps.publisher.engine import PublishEngine
 
@@ -101,6 +101,37 @@ def test_settings_and_creation_ui_use_channel(client, channel, workspace, user, 
     change_channel_format(channel, "default", "post")
     response = client.get(reverse("jrc_production:new_content"), {"account": channel.pk})
     assert f'value="{channel.pk}:post" checked'.encode() in response.content
+
+
+@pytest.mark.parametrize("action", ["images", "remove"])
+def test_format_change_requires_current_count_of_outputs_with_images(client, channel, workspace, user, action):
+    def new_output(title):
+        return create_content(workspace, title, user, social_account_ids=[f"{channel.pk}:post"]).platform_posts.get()
+
+    first = new_output("Two images")
+    ContentItem.objects.create(platform_post=first, kind=ContentItem.Kind.IMAGE, position=1)
+    ContentItem.objects.create(platform_post=first, kind=ContentItem.Kind.IMAGE, position=2)
+    new_output("No images")
+    client.force_login(user)
+    url = reverse("jrc_channels:formats", args=[workspace.pk, channel.pk])
+    data = {"action": action, "format": "post"}
+    response = client.post(url, data)
+    assert b"1 saved output has images" in response.content
+    assert b"Existing images will stay" in response.content
+    assert channel_allows_images(channel, "post")
+
+    second = new_output("Added during confirmation")
+    ContentItem.objects.create(platform_post=second, kind=ContentItem.Kind.IMAGE)
+    response = client.post(url, {**data, "confirmed_outputs": "1"})
+    assert b"2 saved outputs have images" in response.content
+    assert channel_allows_images(channel, "post")
+
+    response = client.post(url, {**data, "confirmed_outputs": "2"})
+    assert response.status_code == 302
+    channel.refresh_from_db()
+    assert ("post" in channel_formats(channel)) == (action == "images")
+    assert not channel_allows_images(channel, "post")
+    assert ContentItem.objects.filter(platform_post__in=[first, second]).count() == 3
 
 
 def test_trash_and_restore_keep_all_saved_work(content, channel, user):
@@ -215,6 +246,31 @@ def test_common_trash_filter_dialog_restore_and_nonmember(client, content, user,
         == 404
     )
     assert PlatformPost.all_objects.filter(pk=output.pk).exists()
+
+
+@pytest.mark.parametrize("role, permitted", [("client", False), ("viewer", False), ("editor", True)])
+def test_trash_visibility_on_board_detail_page_dialog_and_action(
+    client, content, user, workspace, django_user_model, role, permitted
+):
+    output = content.platform_posts.get()
+    trash_output(output, user)
+    member = django_user_model.objects.create_user(
+        email=f"{role}@example.invalid", password="x", tos_accepted_at=timezone.now()
+    )
+    WorkspaceMembership.objects.create(workspace=workspace, user=member, workspace_role=role)
+    client.force_login(member)
+    trash_url = reverse("jrc_production:trash")
+    board = client.get(reverse("jrc_production:board"), {"client": workspace.pk})
+    assert (f'href="{trash_url}"'.encode() in board.content) == permitted
+    detail = client.get(reverse("jrc_production:content_detail", args=[workspace.pk, content.pk]))
+    assert (b"Trash (1)" in detail.content) == permitted
+    for query in ({}, {"client": workspace.pk}, {"client": workspace.pk, "post": content.pk, "dialog": "1"}):
+        assert client.get(trash_url, query).status_code == (200 if permitted else 404)
+    response = client.post(
+        reverse("jrc_production:trash_action") + f"?client={workspace.pk}",
+        {"type": "output", "id": output.pk, "action": "restore"},
+    )
+    assert response.status_code == (200 if permitted else 404)
 
 
 def test_output_purge_keeps_sibling_and_requests_remote_cleanup(

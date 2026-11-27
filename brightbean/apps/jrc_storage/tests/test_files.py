@@ -54,7 +54,7 @@ def address(key):
 @pytest.fixture
 def storage(monkeypatch):
     release = Mock()
-    monkeypatch.setattr(views, "acquire", lambda user: release)
+    monkeypatch.setattr(views, "acquire", lambda user, *, preview=False: release)
     client = Mock()
     client.head_object.return_value = {"ContentLength": 10}
     bodies = []
@@ -168,7 +168,7 @@ def test_close_before_iteration_releases_storage_and_budget(client, user, files,
 def test_file_admission_fails_closed(client, user, files, monkeypatch, status):
     client.force_login(user)
 
-    def deny(user):
+    def deny(user, *, preview=False):
         raise TransferUnavailableError(status)
 
     monkeypatch.setattr(views, "acquire", deny)
@@ -248,6 +248,52 @@ def test_redis_identity_matches_freeframe_and_leases_release_independently(user,
     assert args[6:10] == (32, 4, 6000, 240)
     release()
     assert redis.eval.call_args.args == (limits.RELEASE, 2, *args[2:4], args[-1])
+
+
+def test_calendar_previews_do_not_consume_video_slots(client, user, files, storage, monkeypatch):
+    from apps.jrc_storage import limits
+
+    workspace = files[0].workspace
+    previews = [f"media_library/thumbs/calendar-{index}.jpg" for index in range(36)]
+    MediaAsset.objects.bulk_create(
+        MediaAsset(
+            workspace=workspace, organization=workspace.organization, uploaded_by=user, thumbnail=key, filename=key
+        )
+        for key in previews
+    )
+    active = {}
+
+    def eval_lease(script, _key_count, total, actor, *args):
+        if script == limits.ACQUIRE:
+            _, _, _, actor_limit, _, _, _, token = args
+            leases = active.setdefault(actor, set())
+            if len(leases) >= actor_limit:
+                return 0
+            leases.add(token)
+        else:
+            active[actor].discard(args[0])
+        return 1
+
+    redis = Mock()
+    redis.eval.side_effect = eval_lease
+    monkeypatch.setattr(limits, "connection", lambda: redis)
+    monkeypatch.setattr(views, "acquire", limits.acquire)
+    client.force_login(user)
+    downloads = [client.get(address("media_library/a.mp4")) for _ in range(4)]
+    try:
+        assert all(response.status_code == 200 for response in downloads)
+        assert client.get(address("media_library/a.mp4")).status_code == 429
+        for start in range(0, len(previews), 12):
+            responses = [client.get(address(key)) for key in previews[start : start + 12]]
+            try:
+                assert all(response.status_code == 200 for response in responses)
+            finally:
+                for response in responses:
+                    if response.streaming:
+                        b"".join(response.streaming_content)
+    finally:
+        for response in downloads:
+            response.close()
 
 
 def test_video_without_remote_account_is_hidden(client, user):

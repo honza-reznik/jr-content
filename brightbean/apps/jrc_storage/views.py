@@ -36,6 +36,7 @@ MIN_BYTES_PER_SECOND = 64 * 1024
 
 
 def _authorized(user, key, workspace=None):
+    """Check current visibility and report whether the file is a known preview or icon."""
     # P2-B30: every active workspace the person may open (membership or organization owner/admin).
     workspace_ids = accessible_workspaces(user).values("pk")
     organizations = OrgMembership.objects.filter(user=user, organization__deleted_at__isnull=True)
@@ -45,26 +46,32 @@ def _authorized(user, key, workspace=None):
         comment = PostComment.objects.select_related("post").filter(attachment=key, deleted_at__isnull=True).first()
         if not comment or comment.post.workspace.organization.deleted_at or not can_view_comment(comment, user):
             raise Http404
-        return
+        return False
     if key.startswith("jrc_channel_icons/"):
         from apps.jrc_channels.models import ChannelProfile
 
         if ChannelProfile.objects.filter(
             Q(icon=key) | Q(favicon=key), social_account__workspace_id__in=workspace_ids
         ).exists():
-            return
+            return True
         raise Http404
     if key.startswith("jrc_thumbnails/"):
         # P1-B10: a channel thumbnail is visible to every member of its workspace (viewer included).
         from apps.jrc_thumbnails.models import ChannelThumbnail
 
-        if ChannelThumbnail.objects.filter(
-            Q(image=key) | Q(small_image=key),
-            post__workspace_id__in=workspace_ids,
-            post__trashed_at__isnull=True,
-            platform_post__trashed_at__isnull=True,
-        ).exists():
-            return
+        filename = (
+            ChannelThumbnail.objects.filter(
+                Q(image=key) | Q(small_image=key),
+                post__workspace_id__in=workspace_ids,
+                post__trashed_at__isnull=True,
+                platform_post__trashed_at__isnull=True,
+            )
+            .values_list("small_image", flat=True)
+            .first()
+        )
+        if filename is not None:
+            # Older thumbnails had no smaller derivative and use the original in the calendar.
+            return not filename or filename == key
         raise Http404
     if key.startswith("jrc_content_images/"):
         # Only bounded previews use the generic gateway. Originals go through the download rule.
@@ -77,19 +84,21 @@ def _authorized(user, key, workspace=None):
             item__platform_post__trashed_at__isnull=True,
             item__platform_post__post__trashed_at__isnull=True,
         ).exists():
-            return
+            return True
         raise Http404
     access = Q(workspace_id__in=workspace_ids) | Q(
         workspace__isnull=True, organization_id__in=organizations.values("organization_id")
     )
-    files = Q(file=key) | Q(thumbnail=key) | Q(versions__file=key) | Q(versions__thumbnail=key)
-    if MediaAsset.objects.filter(access).filter(files).exists():
-        return
+    media = MediaAsset.objects.filter(access)
+    if media.filter(Q(thumbnail=key) | Q(versions__thumbnail=key)).exists():
+        return True
+    if media.filter(Q(file=key) | Q(versions__file=key)).exists():
+        return False
     if Workspace.objects.filter(pk__in=workspace_ids, icon=key).exists():
-        return
+        return True
     owner = get_user_model().objects.filter(avatar=key, is_active=True).first()
     if owner and (owner.pk == user.pk or accessible_workspaces(owner).filter(pk__in=workspace_ids).exists()):
-        return
+        return True
     raise Http404
 
 
@@ -179,9 +188,9 @@ def stored_file(request, key, *, workspace=None):
     """Every entry point checks current access before reserving or reading bytes."""
     if not request.user.is_authenticated or not request.user.is_active:
         return _headers(HttpResponse(status=403))
-    _authorized(request.user, key, workspace)
+    preview = _authorized(request.user, key, workspace)
     try:
-        release = acquire(request.user)
+        release = acquire(request.user, preview=preview)
     except TransferUnavailableError as exc:
         return _headers(HttpResponse(status=exc.status, headers={"Retry-After": "60"}))
     try:

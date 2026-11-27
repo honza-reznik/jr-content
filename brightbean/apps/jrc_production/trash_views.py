@@ -18,7 +18,7 @@ from apps.jrc_thumbnails.services import trash_items as thumbnail_items
 from apps.jrc_video.carousel import manage_item_trash, trash_items
 from apps.members.permissions import can_delete_content
 
-from .trash import manage_output_trash, manage_trash
+from .trash import can_view_trash, manage_output_trash, manage_trash
 
 
 def content_items(membership, post_id=None):
@@ -102,6 +102,8 @@ TRASH_TYPES = {
 
 
 def content_trash_count(post, membership):
+    if not can_view_trash(membership):
+        return 0
     return sum(1 for _label, loader, _manager in TRASH_TYPES.values() for _row in loader(membership, post.pk))
 
 
@@ -112,13 +114,15 @@ def context(request):
         open_workspace(request, request.GET["client"]) if request.GET.get("client") else current_membership(request)
     )
     post_id = request.GET.get("post", "")
+    dialog = request.GET.get("dialog") == "1"
+    # An unscoped GET can show an empty page for an account with no workspaces.
+    if not can_view_trash(membership) and (membership or post_id or dialog or request.method == "POST"):
+        raise Http404
     if post_id:
         try:
             post_id = str(UUID(post_id))
         except ValueError as exc:
             raise Http404 from exc
-        if membership is None:
-            raise Http404
         get_object_or_404(Post.all_objects, pk=post_id, workspace=membership.workspace)
     kind = request.GET.get("type", "")
     cards = []
@@ -138,7 +142,7 @@ def context(request):
         "trash_post": post_id,
         "trash_type": kind,
         "trash_types": [(key, row[0]) for key, row in TRASH_TYPES.items()],
-        "trash_dialog": request.GET.get("dialog") == "1",
+        "trash_dialog": dialog,
     }
 
 
@@ -158,10 +162,10 @@ def trash(request):
 @login_required
 @require_POST
 def action(request):
+    ctx = context(request)
     kind, item_id = request.POST.get("type"), request.POST.get("id")
     operation = request.POST.get("action")
     if operation == "empty":
-        ctx = context(request)
         failures = 0
         for row in ctx["cards"]:
             if row["can_manage"]:
@@ -179,7 +183,6 @@ def action(request):
     if kind not in TRASH_TYPES or operation not in {"restore", "purge"}:
         return HttpResponseBadRequest("Choose an item type and action.")
     # Scope the submitted identity against exactly the visible workspace, before mutation.
-    ctx = context(request)
     row = next((row for row in ctx["cards"] if row["type"] == kind and str(row["id"]) == item_id), None)
     if row is None:
         raise Http404

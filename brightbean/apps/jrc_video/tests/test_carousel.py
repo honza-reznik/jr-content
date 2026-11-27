@@ -192,16 +192,30 @@ def test_image_thread_visibility_version_badges_and_idor(output, setup, user):
         comments.create_comment(setup, viewer, "No", image_version_id=a.pk)
 
 
-def test_reorder_trash_restore_and_approval_return(output, setup, user):
+def test_reorder_trash_restore_and_approval_return(client, output, setup, user):
     setup.workspace.approval_workflow_mode = "required_internal"
     setup.workspace.save(update_fields=["approval_workflow_mode"])
     a = carousel.upload_image(setup, output, user, image())
     b = carousel.upload_image(setup, output, user, image())
     PlatformPost.objects.filter(pk=output.pk).update(status="approved")
-    carousel.change_items(setup, output, user, order=[str(b.item_id), str(a.item_id)])
+    order = [str(b.item_id), str(a.item_id)]
+    client.force_login(user)
+    response = client.post(
+        action_url(setup, output), {"action": "reorder", "order": order}, HTTP_ACCEPT="application/json"
+    )
+    assert response.status_code == 204
+    detail = reverse("jrc_production:content_detail", args=[setup.workspace_id, setup.pk])
+    notice = b"goes back to review for approval because the carousel order changed."
+    assert notice in client.get(detail + "?tab=content").content
     assert list(carousel.items(output).values_list("pk", flat=True)) == [b.item_id, a.item_id]
     output.refresh_from_db()
     assert output.status == "pending_review"
+    response = client.get(detail + "?tab=history")
+    assert b"Reordered carousel items for" in response.content
+    assert b"New order by previous position: 2, 1" in response.content and notice in response.content
+    assert setup.jrc_carousel_order_changes.get().user == user
+    carousel.change_items(setup, output, user, order=order)
+    assert setup.jrc_carousel_order_changes.count() == 1
     with pytest.raises(ValidationError):
         carousel.change_items(setup, output, user, order=[str(a.item_id)] * 2)
     carousel.change_items(setup, output, user, trash_id=a.item_id)
