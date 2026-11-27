@@ -18,6 +18,7 @@ from django.utils import timezone
 from apps.accounts import twofactor
 from apps.accounts.models import TwoFactorEvent, User
 from apps.accounts.qr import QrCode, _num_data_codewords, qr_svg
+from apps.common.models import OutgoingEmail
 from apps.members.models import OrgMembership, WorkspaceMembership
 from apps.organizations.models import Organization
 from apps.workspaces.models import Workspace
@@ -901,6 +902,11 @@ class TestOwnerReset:
         assert not member.user.totp_enabled and member.user.totp_secret is None
         event = TwoFactorEvent.objects.get(user=member.user, action="reset_by_admin")
         assert event.actor == owner.user and event.actor_email == "owner@example.com" and event.organization == org
+        notice = OutgoingEmail.objects.get(subject="Two-factor authentication was disabled")
+        assert notice.to == [member.user.email]
+        assert "An owner of your organization made this change." in notice.body_text
+        assert self._post(client, org, member).status_code == 200
+        assert OutgoingEmail.objects.filter(subject=notice.subject).count() == 1
 
     def test_admin_cannot_reset(self, client, org, clock):
         admin = _member("admin@example.com", org, "admin")

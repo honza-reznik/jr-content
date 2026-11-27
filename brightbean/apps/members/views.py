@@ -2,6 +2,7 @@
 
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
+from django.db import transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -397,7 +398,7 @@ def reset_member_two_factor(request, membership_id):
     """Owner turns off a member's two-factor authentication (lost phone and codes); audited."""
     from django.contrib import messages
 
-    from apps.accounts import twofactor
+    from apps.accounts import security_notices, twofactor
 
     membership = get_object_or_404(OrgMembership, id=membership_id, organization=request.org)
     if membership.user_id == request.user.id:
@@ -405,12 +406,12 @@ def reset_member_two_factor(request, membership_id):
             '<div class="text-red-600 text-sm">Change your own two-factor authentication in Settings → Security.</div>',
             status=422,
         )
-    was_on = twofactor.reset_by_admin(membership.user, actor=request.user, organization=request.org, request=request)
-    if was_on:
-        # P2-B41: the person is told by e-mail that their second factor was turned off (here by the owner).
-        from apps.accounts import security_notices
-
-        security_notices.send_two_factor_notice(membership.user, enabled=False, request=request)
+    with transaction.atomic():
+        was_on = twofactor.reset_by_admin(
+            membership.user, actor=request.user, organization=request.org, request=request
+        )
+        if was_on:
+            security_notices.send_two_factor_notice(membership.user, enabled=False, request=request, by_owner=True)
 
     if request.headers.get("HX-Request"):
         org_workspace_ids = Workspace.objects.filter(organization=request.org, is_archived=False).values_list(

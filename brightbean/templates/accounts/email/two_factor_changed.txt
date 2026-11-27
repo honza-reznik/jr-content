@@ -1,19 +1,13 @@
 {% autoescape off %}Hi {{ name }},
 
 Two-factor authentication on your JR Content account was {{ state }}.
+{% if by_owner %}An owner of your organization made this change.{% endif %}
 
 When: {{ when }}
-Device: {{ device }}{% if ip_address %}
-IP address: {{ ip_address }}{% endif %}
+Device: {{ device }}
 {% if enabled %}
-Every other device that was signed in to your account was signed out. This device stays signed in. From now on, signing in needs a code from your authenticator app.
+Other devices were signed out. You stayed signed in on the device where you made this change. The next sign-in will require your second factor.
 {% else %}
-Signing in now needs only your password. You can turn two-factor authentication on again at any time in Settings > Security.
+Your second factor is no longer required at sign-in. You can turn it on again in Settings > Security.
 {% endif %}
-If this was you, there is nothing more to do.
-
-If this was not you, someone else may have access to your account. Reset your password right away and then check Settings > Security{% if security_url %}:
-
-{{ security_url }}{% else %}.{% endif %}
-
-Then tell your team admin.{% endautoescape %}
+If this was not you{% if by_owner %} and you did not request the change{% endif %}, reset your password right away{% if reset_url %} at {{ reset_url }}{% endif %}. Check Settings > Security{% if security_url %} at {{ security_url }}{% endif %} and tell your team admin.{% endautoescape %}

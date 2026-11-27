@@ -6,7 +6,7 @@
     <table width="100%" cellpadding="0" cellspacing="0" style="padding: 40px 20px;">
         <tr>
             <td align="center">
-                <table width="520" cellpadding="0" cellspacing="0" style="background: #FFFFFF; border-radius: 12px; border: 1px solid #E7E5E4; overflow: hidden;">
+                <table width="100%" cellpadding="0" cellspacing="0" style="max-width: 520px; background: #FFFFFF; border-radius: 12px; border: 1px solid #E7E5E4; overflow: hidden;">
                     <tr>
                         <td style="padding: 32px 32px 0 32px;">
                             <p style="font-size: 15px; font-weight: 700; color: #1C1917; margin: 0;">
@@ -19,18 +19,19 @@
                             <p style="font-size: 15px; color: #44403C; line-height: 1.6; margin: 0 0 16px 0;">Hi {{ name }},</p>
                             <p style="font-size: 15px; color: #44403C; line-height: 1.6; margin: 0 0 16px 0;">
                                 Two-factor authentication on your JR Content account was <strong>{{ state }}</strong>.
+                                {% if by_owner %}An owner of your organization made this change.{% endif %}
                             </p>
                             <table cellpadding="0" cellspacing="0" style="font-size: 14px; color: #44403C; margin: 0 0 16px 0;">
                                 <tr><td style="padding: 2px 16px 2px 0; color: #A8A29E;">When</td><td>{{ when }}</td></tr>
                                 <tr><td style="padding: 2px 16px 2px 0; color: #A8A29E;">Device</td><td>{{ device }}</td></tr>
-                                {% if ip_address %}<tr><td style="padding: 2px 16px 2px 0; color: #A8A29E;">IP address</td><td>{{ ip_address }}</td></tr>{% endif %}
                             </table>
                             <p style="font-size: 15px; color: #44403C; line-height: 1.6; margin: 0 0 16px 0;">
-                                {% if enabled %}Every other device that was signed in to your account was signed out. This device stays signed in. From now on, signing in needs a code from your authenticator app.{% else %}Signing in now needs only your password. You can turn two-factor authentication on again at any time in Settings &gt; Security.{% endif %}
+                                {% if enabled %}Other devices were signed out. You stayed signed in on the device where you made this change. The next sign-in will require your second factor.{% else %}Your second factor is no longer required at sign-in. You can turn it on again in Settings &gt; Security.{% endif %}
                             </p>
-                            <p style="font-size: 15px; color: #44403C; line-height: 1.6; margin: 0 0 16px 0;">If this was you, there is nothing more to do.</p>
                             <p style="font-size: 15px; color: #44403C; line-height: 1.6; margin: 0;">
-                                <strong>If this was not you</strong>, someone else may have access to your account. Reset your password right away, then check
+                                <strong>If this was not you{% if by_owner %} and you did not request the change{% endif %}</strong>,
+                                {% if reset_url %}<a href="{{ reset_url }}" style="color: #44403C;">reset your password</a>{% else %}reset your password{% endif %}
+                                right away. Check
                                 {% if security_url %}<a href="{{ security_url }}" style="color: #44403C;">Settings &gt; Security</a>{% else %}Settings &gt; Security{% endif %}
                                 and tell your team admin.
                             </p>
