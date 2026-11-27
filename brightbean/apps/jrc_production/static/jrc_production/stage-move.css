@@ -12,4 +12,4 @@
 #board-action-dialog .board-dialog-buttons button { min-height:40px; display:inline-flex; align-items:center; justify-content:center; padding:8px 14px; border-radius:7px; font-weight:600; font-size:13px; cursor:pointer; }
 #board-action-dialog .board-primary { background:var(--primary); color:var(--accent-text); border:1px solid var(--primary); }
 #board-action-dialog .board-secondary { background:white; border:1px solid #d6d3d1; color:#292524; }
-#board-action-dialog button:focus-visible { outline:2px solid var(--accent-link); outline-offset:2px; }
+#board-action-dialog button:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }

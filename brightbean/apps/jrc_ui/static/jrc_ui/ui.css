@@ -11,20 +11,22 @@
 [hidden] { display: none !important; }
 .jrc-select { position: relative; display: inline-flex; vertical-align: middle; min-width: 0; max-width: 100%; padding: 0 !important; border: 0 !important; background: transparent !important; border-radius: .5rem; }
 .jrc-native-select { position: absolute !important; width: 1px !important; height: 1px !important; padding: 0 !important; margin: 0 !important; opacity: 0; pointer-events: none; overflow: hidden; clip-path: inset(50%); }
-.jrc-select > .jrc-select-trigger { display: flex; align-items: center; justify-content: flex-start; gap: .4rem; min-width: 0; max-width: 100%; width: 100%; min-height: 38px; padding: .45rem .65rem; border: 1px solid #d6d3d1; border-radius: .5rem; color: #292524; background: white; font: inherit; text-align: left; cursor: pointer; }
+.jrc-select > .jrc-select-trigger { display: flex; align-items: center; justify-content: flex-start; gap: .4rem; min-width: 0; max-width: 100%; width: 100%; min-height: 38px; padding: .45rem .8rem .45rem .65rem; border: 1px solid #d6d3d1; border-radius: .5rem; color: #292524; background: white; font: inherit; text-align: left; cursor: pointer; }
 .jrc-select-trigger:hover { border-color: var(--accent); }
-.jrc-select-trigger:focus-visible, .jrc-select-trigger[aria-expanded=true] { border-color: var(--accent-link); outline: 2px solid var(--accent-link); outline-offset: 2px; }
+.jrc-select-trigger:hover, .jrc-select-trigger:focus-visible, .jrc-select-trigger[aria-expanded=true] { box-shadow: 0 0 0 1px var(--accent); }
+.jrc-select-trigger:focus-visible, .jrc-select-trigger[aria-expanded=true] { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 1px; }
 .jrc-select-trigger:disabled { opacity: .55; cursor: not-allowed; }
-.jrc-select-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.jrc-select-arrow { flex: none; font-size: 1rem; line-height: 1; color: #78716c; }
+.jrc-select-value { flex: 1 1 auto; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jrc-select-arrow { flex: none; margin-left: auto; padding-left: .5rem; font-size: 1rem; line-height: 1; color: #78716c; }
 .jrc-select-list { box-sizing: border-box; position: fixed; margin: 0; padding: .3rem; border: 1px solid #e7e5e4; border-radius: .75rem; background: white; color: #292524; box-shadow: 0 10px 30px #17141226; overflow: auto; overscroll-behavior: contain; z-index: 1000; font: 14px/1.4 var(--font-body, system-ui); }
-.jrc-select-list:focus-within { outline: 2px solid var(--accent-link); }
+.jrc-select-list:focus-within { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: -1px; }
 .jrc-select-option { display: flex; align-items: center; gap: .7rem; padding: .55rem .65rem; border-radius: .4rem; cursor: pointer; overflow-wrap: anywhere; }
 .jrc-select-option > :first-child { flex: 1; min-width: 0; }
-.jrc-select-option:hover, .jrc-select-option.is-active { background: var(--accent-soft); color: var(--accent-link); }
-.jrc-select-option.is-active { box-shadow: inset 0 0 0 1px var(--accent-link); }
+.jrc-select-option:hover, .jrc-select-option.is-active { background: var(--accent-soft); }
+.jrc-select-option[aria-selected=true] { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+.jrc-select-option[aria-selected=true].is-active, .jrc-select-option[aria-selected=true]:hover { background: var(--accent); box-shadow: inset 0 0 0 2px var(--accent-text); }
 .jrc-select-option[aria-disabled=true] { opacity: .5; cursor: not-allowed; }
-.jrc-select-check { flex: none; width: 1rem; color: var(--accent-link); font-weight: 700; }
+.jrc-select-check { flex: none; width: 1rem; color: inherit; font-weight: 700; }
 .jrc-select-group { padding: .5rem .65rem .25rem; color: #57534e; font-size: .75rem; font-weight: 700; }
 .jrc-dialog { box-sizing: border-box; margin: auto; width: min(440px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; padding: 1.5rem; border: 1px solid #e7e5e4; border-radius: 1rem; box-shadow: 0 20px 60px #17141240; background: white; color: #292524; }
 .jrc-dialog::backdrop { background: #17141266; }
@@ -35,7 +37,7 @@
 .jrc-dialog-cancel { border: 1px solid #d6d3d1; background: white; color: #44403c; }
 .jrc-primary { background: var(--accent); color: var(--accent-text); }
 .jrc-danger { background: #b91c1c; color: white; }
-.jrc-dialog button:focus-visible { outline: 2px solid var(--accent-link); outline-offset: 3px; }
+.jrc-dialog button:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
 [data-jrc-notice] { position: relative; padding-right: 2.6rem !important; overflow-wrap: anywhere; }
 .jrc-notice-close { position: absolute; right: .2rem; top: .1rem; display: grid; place-items: center; min-width: 32px; min-height: 32px; border: 0; border-radius: .35rem; background: transparent; color: inherit; font: 22px/1 system-ui; cursor: pointer; }
 .jrc-notice-close:hover { background: #0000000a; }
@@ -71,17 +73,17 @@
 .border-accent-100 { border-color: var(--primary-ring); }
 .border-accent-200 { border-color: var(--primary-ring); }
 .border-accent-300 { border-color: var(--primary-ring); }
-.border-accent-400 { border-color: var(--primary-text); }
-.border-accent-400\/70 { border-color: color-mix(in srgb, var(--primary-text) 70%, transparent); }
-.border-accent-500 { border-color: var(--primary-text); }
-.focus-within\:border-accent-500:focus-within { border-color: var(--primary-text); }
-.focus\:border-accent-400:focus { border-color: var(--primary-text); }
-.focus\:border-accent-500:focus { border-color: var(--primary-text); }
-.focus\:ring-accent-100:focus { --tw-ring-color: var(--primary-text); }
-.focus\:ring-accent-200:focus { --tw-ring-color: var(--primary-text); }
-.focus\:ring-accent-300:focus { --tw-ring-color: var(--primary-text); }
-.focus\:ring-accent-400:focus { --tw-ring-color: var(--primary-text); }
-.focus\:ring-accent-500:focus { --tw-ring-color: var(--primary-text); }
+.border-accent-400 { border-color: var(--primary); }
+.border-accent-400\/70 { border-color: color-mix(in srgb, var(--primary) 70%, transparent); }
+.border-accent-500 { border-color: var(--primary); }
+.focus-within\:border-accent-500:focus-within { border-color: var(--primary); }
+.focus\:border-accent-400:focus { border-color: var(--primary); }
+.focus\:border-accent-500:focus { border-color: var(--primary); }
+.focus\:ring-accent-100:focus { --tw-ring-color: var(--primary); }
+.focus\:ring-accent-200:focus { --tw-ring-color: var(--primary); }
+.focus\:ring-accent-300:focus { --tw-ring-color: var(--primary); }
+.focus\:ring-accent-400:focus { --tw-ring-color: var(--primary); }
+.focus\:ring-accent-500:focus { --tw-ring-color: var(--primary); }
 .hover\:bg-accent-100:hover { background-color: var(--primary-soft); }
 .hover\:bg-accent-200:hover { background-color: var(--primary-muted); }
 .hover\:bg-accent-50:hover { background-color: var(--primary-soft); }
@@ -90,17 +92,17 @@
 .hover\:bg-accent-700:hover { background-color: var(--primary-hover); }
 .hover\:border-accent-200:hover { border-color: var(--primary-ring); }
 .hover\:border-accent-300:hover { border-color: var(--primary-ring); }
-.hover\:border-accent-400:hover { border-color: var(--primary-text); }
-.hover\:border-accent-600:hover { border-color: var(--primary-text); }
+.hover\:border-accent-400:hover { border-color: var(--primary); }
+.hover\:border-accent-600:hover { border-color: var(--primary); }
 .hover\:text-accent-500:hover { color: var(--primary-text); }
 .hover\:text-accent-600:hover { color: var(--primary-text); }
 .hover\:text-accent-700:hover { color: var(--primary-text); }
 .hover\:text-accent-800:hover { color: var(--primary-text); }
 .peer:checked ~ .peer-checked\:bg-accent-500 { background-color: var(--primary); }
-.peer:focus-visible ~ .peer-focus-visible\:ring-accent-200 { --tw-ring-color: var(--primary-text); }
+.peer:focus-visible ~ .peer-focus-visible\:ring-accent-200 { --tw-ring-color: var(--primary); }
 .ring-accent-100 { --tw-ring-color: var(--primary-ring); }
-.ring-accent-500 { --tw-ring-color: var(--primary-text); }
-.ring-accent-500\/20 { --tw-ring-color: color-mix(in srgb, var(--primary-text) 20%, transparent); }
+.ring-accent-500 { --tw-ring-color: var(--primary); }
+.ring-accent-500\/20 { --tw-ring-color: color-mix(in srgb, var(--primary) 20%, transparent); }
 .text-accent-400 { color: var(--primary-text); }
 .text-accent-500 { color: var(--primary-text); }
 .text-accent-600 { color: var(--primary-text); }
@@ -126,10 +128,10 @@ html.sidebar-is-collapsed .sidebar-initial .jrc-about-label,
 html.sidebar-is-collapsed .sidebar-initial .jrc-source { display: none; }
 html.sidebar-is-collapsed .sidebar-initial .jrc-about { justify-content: center; padding: .5rem; }
 
-.jrc-select.is-selected > .jrc-select-trigger { border-color: var(--primary-text); color: var(--primary-text); background: var(--primary-soft); }
+.jrc-select.is-selected > .jrc-select-trigger { border-color: var(--primary); color: var(--primary-text); background: var(--primary-soft); }
 .jrc-select-clear { display: block; width: 100%; text-align: left; padding: .55rem .65rem; color: var(--primary-text); border-bottom: 1px solid #e7e5e4; cursor: pointer; }
 .jrc-select-clear:disabled { opacity: .5; cursor: default; }
-.jrc-select-clear:focus-visible { outline: 2px solid var(--primary-text); outline-offset: -2px; }
+.jrc-select-clear:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
 .jrc-select-icon { display: inline-flex; align-items: center; justify-content: center; border-radius: .2rem; color: white; background: #57534e; width: 1rem; height: 1rem; margin-right: .5rem; vertical-align: middle; }
 
 .jrc-select-trigger > .cal-filter-icon { position: static; transform: none; flex: none; width: 14px; height: 14px; }
