@@ -151,6 +151,17 @@ class ContentRename(models.Model):
         indexes = [models.Index(fields=["post", "created_at"], name="jrc_rename_post_idx")]
 
 
+class CarouselOrderChange(models.Model):
+    """Keep the output label and order even if the output is later removed."""
+
+    post = models.ForeignKey("composer.Post", on_delete=models.CASCADE, related_name="jrc_carousel_order_changes")
+    output_label = models.TextField()
+    previous_positions = models.JSONField()
+    review_notice = models.TextField(blank=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
 class ContentCategoryChange(models.Model):
     post = models.ForeignKey("composer.Post", on_delete=models.CASCADE, related_name="jrc_category_changes")
     old_name = models.CharField(max_length=100, blank=True)

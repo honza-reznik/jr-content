@@ -251,7 +251,10 @@ def test_restore_and_purge_rights(content, workspace, user, client, action, acto
     trash_content(content, user)
     role(workspace, user, actor_role)
     response = batch(client, user, [content], action)
-    assert response.json()["results"][0]["ok"] is (actor_role in {"owner", "manager", "editor", "contributor"})
+    result = response.json()["results"][0]
+    assert result["ok"] is (actor_role in {"owner", "manager", "editor", "contributor"})
+    if actor_role in {"client", "viewer"}:
+        assert result["message"] == "Content not found or no longer available."
 
 
 def test_publishing_refuses_trash_and_cannot_be_restored_to_plan(content, user):

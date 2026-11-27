@@ -1,4 +1,4 @@
-"""The same Redis DB, namespace, actor IDs and leases as FreeFrame HLS."""
+"""Bound file transfers with Redis leases, shared with FreeFrame for large files."""
 
 import hashlib
 import time
@@ -80,13 +80,17 @@ class Lease:
             self.renewed = time.monotonic()
 
 
-def acquire(user):
+def acquire(user, *, preview=False):
     identity = uuid.uuid5(uuid.UUID("29c4ee9e-ab19-48c4-bb44-2fc77109b234"), f"account:{user.pk}")
     digest = hashlib.sha256(f"user:{identity}".encode()).hexdigest()
-    keys = ["hls:active:total", f"hls:active:{digest}", "hls:rate:total", f"hls:rate:{digest}"]
+    # Browsers load several small images in parallel for the calendar and detail.
+    # Keep a separate budget so those requests and long video transfers cannot starve each other.
+    scope = "file-preview" if preview else "hls"
+    budget = (96, 24, 12000, 600) if preview else (32, 4, 6000, 240)
+    keys = [f"{scope}:active:total", f"{scope}:active:{digest}", f"{scope}:rate:total", f"{scope}:rate:{digest}"]
     lease = uuid.uuid4().hex
     try:
-        admitted = connection().eval(ACQUIRE, 4, *keys, 32, 4, 6000, 240, LEASE_SECONDS, lease)
+        admitted = connection().eval(ACQUIRE, 4, *keys, *budget, LEASE_SECONDS, lease)
     except redis.RedisError:
         raise TransferUnavailableError(503) from None
     if not admitted:

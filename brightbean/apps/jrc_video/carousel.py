@@ -8,9 +8,11 @@ from django.db import transaction
 from django.db.models import Max, Prefetch
 from django.utils import timezone
 
-from apps.approvals.edits import return_edited_to_review, reviewed_content
+from apps.approvals.edits import return_edited_to_review, review_return_notice, reviewed_content
 from apps.composer.models import PlatformPost, Post
 from apps.composer.output_formats import channel_allows_images
+from apps.jrc_channels.models import ChannelProfile
+from apps.jrc_production.models import CarouselOrderChange
 from apps.jrc_production.services import content_membership
 from apps.jrc_thumbnails.services import generate_small_image, validate_image
 
@@ -29,8 +31,14 @@ def items(output, *, with_image_versions=False):
     return content
 
 
-def allows_carousel(output):
-    return channel_allows_images(output.social_account, output.output_format)
+def allows_carousel(output, *, lock=False):
+    account = output.social_account
+    if lock:
+        # Serialize image additions/restores with changes to the format's settings.
+        profile = ChannelProfile.objects.select_for_update().filter(social_account=account).first()
+        if profile is not None:
+            account.jrc_channel = profile
+    return channel_allows_images(account, output.output_format)
 
 
 def ready(item):
@@ -60,7 +68,7 @@ def upload_image(post, output, user, upload, *, item_id=None):
 
     if not _channel_enabled(post, output):
         raise ValidationError("This output is not enabled for this content.")
-    if not allows_carousel(output):
+    if not allows_carousel(output, lock=True):
         raise ValidationError("This format does not allow images or multiple items.")
     found = validate_image(upload)
     before = reviewed_content(post)
@@ -111,8 +119,11 @@ def change_items(post, output, user, *, order=None, trash_id=None, final_image_i
     current = list(items(output))
     before = reviewed_content(post)
     if order is not None:
-        if len(order) != len(current) or set(order) != {str(i.pk) for i in current}:
+        positions = {str(item.pk): position for position, item in enumerate(current, 1)}
+        if len(order) != len(current) or set(order) != positions.keys():
             raise ValidationError("The items changed. Reload before changing their order.")
+        if list(order) == list(positions):
+            return []
         for position, item_id in enumerate(order, 1):
             ContentItem.objects.filter(pk=item_id, platform_post=output).update(position=position)
     elif trash_id:
@@ -130,7 +141,16 @@ def change_items(post, output, user, *, order=None, trash_id=None, final_image_i
         version = ImageVersion.objects.get(pk=final_image_id, item__in=current)
         version.item.final_image = version
         version.item.save(update_fields=["final_image"])
-    return return_edited_to_review(post, before)
+    returned = return_edited_to_review(post, before)
+    if order is not None:
+        CarouselOrderChange.objects.create(
+            post=post,
+            output_label=output.output_title,
+            previous_positions=[positions[item_id] for item_id in order],
+            review_notice=review_return_notice(returned, "carousel order"),
+            user=user,
+        )
+    return returned
 
 
 @transaction.atomic
@@ -153,7 +173,7 @@ def manage_item_trash(item_id, user, *, permanently=False):
         else:
             item.delete()
     else:
-        if not allows_carousel(output) and (item.kind == "image" or items(output).exists()):
+        if not allows_carousel(output, lock=True) and (item.kind == "image" or items(output).exists()):
             raise ValidationError(
                 "This format currently allows only one video. Enable images before restoring this item."
             )

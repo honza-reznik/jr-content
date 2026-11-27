@@ -12,8 +12,30 @@ MANUAL_PLATFORMS = frozenset(
 )
 
 
+class FormatChangeConfirmationError(Exception):
+    def __init__(self, output_count):
+        self.output_count = output_count
+
+
+def _confirm_image_restriction(account, output_format, confirmed_outputs):
+    from apps.composer.models import PlatformPost
+
+    affected = (
+        PlatformPost.all_objects.filter(
+            social_account=account,
+            output_format=output_format,
+            content_items__kind="image",
+            content_items__trashed_at__isnull=True,
+        )
+        .distinct()
+        .count()
+    )
+    if affected and str(affected) != confirmed_outputs:
+        raise FormatChangeConfirmationError(affected)
+
+
 @transaction.atomic
-def change_channel_format(account, action, value, *, allows_images=None):
+def change_channel_format(account, action, value, *, allows_images=None, confirmed_outputs=None):
     """Serialize changes on the profile also locked by output creation; never leave it empty."""
     from apps.composer.output_formats import channel_settings, default_allows_images, formats_for
 
@@ -31,6 +53,7 @@ def change_channel_format(account, action, value, *, allows_images=None):
     elif action == "remove":
         if len(rows) == 1:
             raise ValidationError("A channel must have at least one format.")
+        _confirm_image_restriction(account, value, confirmed_outputs)
         rows.pop(index)
     elif action == "default":
         rows.insert(0, rows.pop(index))
@@ -39,6 +62,8 @@ def change_channel_format(account, action, value, *, allows_images=None):
         if 0 <= target < len(rows):
             rows[index], rows[target] = rows[target], rows[index]
     elif action == "images":
+        if rows[index]["allows_images"] and not allows_images:
+            _confirm_image_restriction(account, value, confirmed_outputs)
         rows[index] = {**rows[index], "allows_images": bool(allows_images)}
     elif action != "add":
         raise ValidationError("Choose a valid format action.")

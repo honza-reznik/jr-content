@@ -13,20 +13,13 @@
       Object.entries(body).forEach(([key, values]) => (Array.isArray(values) ? values : [values]).forEach(value => data.append(key, value)));
       try {
         if (window.jrcAutosave && !(await window.jrcAutosave.canLeave())) return false;
-        const response = await fetch(root.dataset.action, {method: "POST", body: data, credentials: "same-origin", headers: {"X-CSRFToken": root.dataset.csrf}});
-        if (!response.ok) throw new Error("The items could not be updated. Reload and try again.");
-        if (body.action === "trash") { location.reload(); return true; }
-        // The server validates the exact item set; verify its rendered order before keeping the optimistic move.
-        const html = new DOMParser().parseFromString(await response.text(), "text/html");
-        const remote = [...html.querySelectorAll("[data-carousel]")].find(el => el.dataset.action === root.dataset.action);
-        const actual = remote ? [...remote.querySelectorAll("ol > [data-item]")].map(el => el.dataset.item) : [];
-        if (actual.join() !== body.order.join()) throw new Error("The items changed. Reload before reordering them.");
-        root.querySelector("[data-carousel-status]").textContent = "Item order saved.";
-        [...list.children].forEach((el, i, all) => {
-          el.querySelector("[data-item-position]").textContent = i + 1;
-          el.querySelector("[data-item-up]").disabled = i === 0;
-          el.querySelector("[data-item-down]").disabled = i === all.length - 1;
-        });
+        const headers = {"X-CSRFToken": root.dataset.csrf};
+        if (body.action === "reorder") headers.Accept = "application/json";
+        const response = await fetch(root.dataset.action, {method: "POST", body: data, credentials: "same-origin", headers});
+        if (!response.ok || (body.action === "reorder" && response.status !== 204)) {
+          const details = response.headers.get("Content-Type")?.includes("application/json") ? await response.json() : null;
+          throw new Error(details?.error || "The items could not be updated. Reload and try again.");
+        }
         // Rebuild item labels, players, upload targets and the detail's stage together.
         location.reload();
         return true;

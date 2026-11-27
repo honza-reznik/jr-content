@@ -13,7 +13,7 @@ from apps.workspaces.colors import PALETTE
 from .forms import AddChannelForm, ChannelColorForm, ChannelDetailsForm, WorkspaceColorForm
 from .icons import validated_icon
 from .models import ChannelProfile
-from .services import create_manual_channel, set_channel_enabled
+from .services import FormatChangeConfirmationError, change_channel_format, create_manual_channel, set_channel_enabled
 from .tasks import schedule_website_icon
 
 
@@ -124,16 +124,33 @@ def _profile(
 @login_required
 @require_POST
 def channel_formats(request, workspace_id, account_id):
-    from .services import change_channel_format
+    from apps.composer.output_formats import format_name
 
-    _membership(request, workspace_id, editing=True)
+    membership = _membership(request, workspace_id, editing=True)
     account = _account(workspace_id, account_id)
+    action = request.POST.get("action")
+    output_format = request.POST.get("format")
     try:
         change_channel_format(
             account,
-            request.POST.get("action"),
-            request.POST.get("format"),
+            action,
+            output_format,
             allows_images=request.POST.get("allows_images") == "1",
+            confirmed_outputs=request.POST.get("confirmed_outputs"),
+        )
+    except FormatChangeConfirmationError as exc:
+        return render(
+            request,
+            "jrc_channels/confirm_format_change.html",
+            {
+                "workspace": membership.workspace,
+                "settings_active": "profile",
+                "account": account,
+                "action": action,
+                "output_format": output_format,
+                "format_name": format_name(account.platform, output_format),
+                "output_count": exc.output_count,
+            },
         )
     except ValidationError as exc:
         messages.error(request, " ".join(exc.messages))

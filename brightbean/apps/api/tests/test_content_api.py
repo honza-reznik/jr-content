@@ -20,6 +20,7 @@ from apps.approvals.models import PostComment
 from apps.composer.models import PlatformPost, Post
 from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production.services import create_content
+from apps.jrc_production.trash import trash_content, trash_output
 from apps.jrc_texts import services as texts
 from apps.jrc_texts.models import TextDocument, TextVersion
 from apps.members.models import OrgMembership, WorkspaceMembership
@@ -659,6 +660,23 @@ def test_explicit_api_channel_add_remove_and_allowlist(workspace, user, channel,
     output = PlatformPost.all_objects.get(pk=copy_id)
     assert output.trashed_at is not None
     assert output.jrc_texts.get().versions.filter(text="Keep history").exists()
+
+
+@pytest.mark.parametrize("role", ["client", "viewer"])
+def test_api_hides_content_and_outputs_in_trash(workspace, user, content, channel, org_owner, role):
+    member = User.objects.create_user(email=f"trash-{role}@example.invalid")
+    WorkspaceMembership.objects.create(workspace=workspace, user=member, workspace_role=role)
+    OrgMembership.objects.create(user=member, organization=workspace.organization)
+    key = make_key(workspace, member, accounts=[channel])
+    output = content.platform_posts.get()
+    caption_url = f"{content.pk}/captions/{output.pk}"
+    assert api(key, "get", caption_url).status_code == 200
+    trash_output(output, user)
+    assert api(key, "get", caption_url).status_code == 404
+    assert api(key, "get", str(content.pk)).json()["platform_posts"] == []
+    trash_content(content, user)
+    assert api(key, "get", str(content.pk)).status_code == 404
+    assert api(key, "get", f"{content.pk}/script").status_code == 404
 
 
 def test_channel_api_respects_key_and_issuer_permissions(key, workspace, user, channel):

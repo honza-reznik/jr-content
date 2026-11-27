@@ -79,6 +79,8 @@ from .services import (
     request_content_changes,
     set_publication_date,
 )
+from .trash import can_view_trash
+from .trash_views import content_trash_count
 
 BOARD_QUERY_KEY = "jrc_board_query"
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -326,6 +328,7 @@ def _board_context(request):
         "waiting_for_you": waiting,
         "workspace": membership.workspace if membership else None,
         "can_create": bool(membership and can_create_content(membership)),
+        "can_view_trash": can_view_trash(membership),
         # The board's own workspace; the move form sends it back so the board reopens on it.
         "selected_client": selected,
         "selected_channel": channel,
@@ -945,6 +948,19 @@ def content_detail(request, workspace_id, post_id):
     )
     history.extend(
         {
+            "kind": "carousel",
+            "created_at": change.created_at,
+            "label": f"Reordered carousel items for {change.output_label}",
+            "actor": change.user,
+            "note": "New order by previous position: "
+            + ", ".join(map(str, change.previous_positions))
+            + (f". {change.review_notice}" if change.review_notice else "."),
+            "can_view_note": True,
+        }
+        for change in post.jrc_carousel_order_changes.select_related("user")
+    )
+    history.extend(
+        {
             "kind": "shotlist",
             "created_at": change.created_at,
             "label": _SHOTLIST_HISTORY_LABELS[change.action].format(text=change.item_text),
@@ -1265,8 +1281,6 @@ def content_detail(request, workspace_id, post_id):
 
 def _channel_tags_context(post, membership):
     """The channel tags in the detail header (P2-B08); the same rules as the services that change them."""
-    from .trash_views import content_trash_count
-
     return {
         "trash_count": content_trash_count(post, membership),
         "can_manage_channels": can_manage_channels(post, membership),

@@ -204,7 +204,7 @@ def test_private_icon_checks_membership_on_each_read(owner, workspace, user, org
     storage.head_object.return_value = {"ContentLength": 3}
     storage.get_object.return_value = {"Body": BytesIO(b"png")}
     monkeypatch.setattr(files, "_storage", lambda: (storage, "test"))
-    monkeypatch.setattr(files, "acquire", lambda _user: lambda: None)
+    monkeypatch.setattr(files, "acquire", lambda _user, *, preview=False: lambda: None)
     file_url = reverse("jrc_private_file", kwargs={"path": key})
     response = owner.get(file_url)
     assert response.status_code == 200

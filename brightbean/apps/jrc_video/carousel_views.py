@@ -8,13 +8,14 @@ from tempfile import TemporaryFile
 from botocore.exceptions import BotoCoreError, ClientError
 from django.contrib import messages
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
-from django.http import FileResponse, HttpResponse
+from django.http import FileResponse, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_GET, require_POST
 from requests.exceptions import RequestException
 
 from apps.approvals import comments
+from apps.approvals.edits import review_return_notice
 from apps.members.permissions import can_publish_directly
 
 from . import carousel
@@ -34,16 +35,19 @@ def detail(post):
 @_secure
 @require_POST
 def action(request, workspace_id, post_id, platform_post_id):
-    _, membership, post = _context(request, workspace_id, post_id)
+    _, _, post = _context(request, workspace_id, post_id)
     output = get_object_or_404(post.platform_posts, pk=platform_post_id)
+    notice = ""
+    operation = request.POST.get("action")
+    async_reorder = operation == "reorder" and request.headers.get("Accept") == "application/json"
     try:
-        operation = request.POST.get("action")
         if operation == "image":
             carousel.upload_image(
                 post, output, request.user, request.FILES.get("image"), item_id=request.POST.get("item") or None
             )
         elif operation == "reorder":
-            carousel.change_items(post, output, request.user, order=request.POST.getlist("order"))
+            returned = carousel.change_items(post, output, request.user, order=request.POST.getlist("order"))
+            notice = review_return_notice(returned, "carousel order")
         elif operation == "trash":
             carousel.change_items(post, output, request.user, trash_id=request.POST.get("item"))
         elif operation == "final":
@@ -51,14 +55,22 @@ def action(request, workspace_id, post_id, platform_post_id):
         else:
             raise ValidationError("Choose an item action.")
     except (ValidationError, ObjectDoesNotExist, ValueError) as exc:
-        messages.error(
-            request,
-            " ".join(exc.messages) if isinstance(exc, ValidationError) else "Item not found. Reload and try again.",
-        )
+        error = " ".join(exc.messages) if isinstance(exc, ValidationError) else "Item not found. Reload and try again."
+        if async_reorder:
+            return JsonResponse({"error": error}, status=400)
+        messages.error(request, error)
     else:
         messages.success(
-            request, "Content items updated. Changed content returns to review where approval is required."
+            request,
+            "Carousel order saved."
+            if operation == "reorder"
+            else "Content items updated. Changed content returns to review where approval is required.",
         )
+        if notice:
+            messages.warning(request, notice)
+        if async_reorder:
+            # The reload displays these messages. Following a redirect in fetch would consume them.
+            return HttpResponse(status=204)
     return redirect(detail(post))
 
 
