@@ -12,6 +12,7 @@ from django.views.decorators.debug import sensitive_post_parameters, sensitive_v
 from django.views.decorators.http import require_http_methods
 
 from apps.accounts import twofactor
+from apps.accounts import security_notices
 from apps.accounts.qr import qr_svg
 from apps.accounts.stages import TwoFactorStage
 
@@ -110,6 +111,10 @@ def security_settings(request):
                 check_password=True,
             )
             if result.ok:
+                # P2-B41 (JRC-64): everyone else who is signed in is signed out, the person is told by e-mail.
+                security_notices.sign_out_other_devices(user, request.session.session_key)
+                security_notices.send_two_factor_notice(user, enabled=True, request=request)
+                messages.success(request, security_notices.MESSAGE_OTHER_DEVICES_SIGNED_OUT)
                 return _codes_page(request, codes, heading="Two-factor authentication is on")
             errors["confirm"] = twofactor.ERROR_MESSAGES[result]
         elif action == "regenerate" and twofactor.is_enabled(user):
@@ -123,6 +128,7 @@ def security_settings(request):
                 user, request.POST.get("password", ""), request.POST.get("code", ""), request=request
             )
             if result.ok:
+                security_notices.send_two_factor_notice(user, enabled=False, request=request)
                 messages.success(request, "Two-factor authentication is off.")
                 return redirect(request.path)
             errors["disable"] = twofactor.ERROR_MESSAGES[result]
