@@ -9,6 +9,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.http import HttpResponse
+from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
 from PIL import Image
@@ -781,6 +782,19 @@ def test_trash_falls_back_in_publish_board_calendar_and_restores_comments(
         assert b"data-calendar-thumbnail" in calendar.content
         assert first.small_image.url.encode() in calendar.content
         assert latest.small_image.url.encode() not in calendar.content
+        if view == "day":
+            continue  # The single-day timeline is also the mobile view; it has no separate agenda.
+        agenda = render_to_string(
+            "calendar/partials/mobile_agenda.html",
+            {
+                "workspace": post.workspace,
+                "mobile_calendar_days": calendar.context["mobile_calendar_days"],
+                "display_timezone": "UTC",
+            },
+        )
+        assert "data-calendar-thumbnail" in agenda and first.small_image.url in agenda
+        assert latest.small_image.url not in agenda
+        assert "1 item" in agenda
     services.manage_trash(latest.pk, user)
     assert comments.get_comments_for_post(post, user)[0].pk == thread.pk
     assert upload(post, variant, user).number == 3

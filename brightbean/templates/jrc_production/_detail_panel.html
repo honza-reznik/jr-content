@@ -1,6 +1,6 @@
 {% load static jrc_thumbnails tz version_comments %}{% comment %}P2-B08: the active tab's panel. The detail page includes it; switching tabs fetches only
 this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its scripts.{% endcomment %}
-<section class="mt-5 rounded-2xl border border-stone-200 bg-white p-4 sm:p-6" role="tabpanel" id="content-tabpanel" aria-labelledby="content-tab-{{ active_tab }}" data-tab="{{ active_tab }}" tabindex="-1">
+<section class="mt-5 rounded-2xl border border-stone-200 bg-white p-4 sm:p-6{% if active_tab == 'content' %} jrc-video-drop-root{% endif %}" role="tabpanel" id="content-tabpanel" aria-labelledby="content-tab-{{ active_tab }}" data-tab="{{ active_tab }}" tabindex="-1"{% if active_tab == 'content' %} data-content-drop-root{% endif %}>
         {% if needs_channel %}
             <p class="text-sm text-stone-500">Add a channel first</p>
             {% if can_manage_channels %}<a href="#content-channels" data-open-channels class="mt-3 inline-flex rounded-lg bg-accent-600 px-4 py-2 text-sm font-semibold text-on-accent">Add channel</a>{% else %}<p class="mt-3 text-sm text-stone-500">Ask an editor to add a channel.</p>{% endif %}
@@ -182,7 +182,7 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
         {% if can_view_internal_notes and post.internal_notes %}<aside class="mt-6 rounded-xl border border-amber-200 bg-amber-50 p-4"><h3 class="text-sm font-semibold text-amber-900">Team notes</h3><p class="mt-2 whitespace-pre-wrap text-sm text-amber-900">{{ post.internal_notes }}</p></aside>{% endif %}
     </section>
 {% if active_tab == "script" or active_tab == "concept" or active_tab == "caption" %}<script type="module" src="{% static 'jrc_texts/dist/script.js' %}" nonce="{{ request.csp_nonce }}"></script>{% endif %}
-{% if active_tab == "caption" %}<script src="{% static 'jrc_production/caption-counter.js' %}" nonce="{{ request.csp_nonce }}"></script><script src="{% static 'jrc_production/caption-autosave.js' %}" nonce="{{ request.csp_nonce }}"></script>{% endif %}
+{% if active_tab == "caption" %}<script src="{% static 'jrc_production/caption-counter.js' %}" nonce="{{ request.csp_nonce }}"></script>{% endif %}
 {% if active_tab == "content" %}<script src="{% static 'jrc_video/upload.js' %}" nonce="{{ request.csp_nonce }}"></script><script src="{% static 'jrc_video/video-tab.js' %}" nonce="{{ request.csp_nonce }}"></script>{% endif %}
 {% if active_tab == "shotlist" %}<script src="{% static 'jrc_production/shotlist.js' %}" nonce="{{ request.csp_nonce }}"></script>{% endif %}
 {% if active_tab == "publish" %}<script src="{% static 'jrc_production/publish.js' %}" nonce="{{ request.csp_nonce }}"></script>{% endif %}

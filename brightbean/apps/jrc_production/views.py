@@ -24,6 +24,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from apps.approvals import comments as comment_services
 from apps.approvals.edits import review_return_hint, review_return_notice
 from apps.approvals.models import ApprovalAction, PostComment
+from apps.composer.managers import with_content_item_counts
 from apps.composer.models import PlatformPost, Post
 from apps.composer.output_formats import OutputFormat
 from apps.jrc_texts import services as text_services
@@ -289,7 +290,10 @@ def _board_context(request):
             shotlist_done=Count("jrc_shotlist_items", filter=Q(jrc_shotlist_items__is_done=True), distinct=True),
         )
         .prefetch_related(
-            Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel")),
+            Prefetch(
+                "platform_posts",
+                queryset=with_content_item_counts(PlatformPost.objects.select_related("social_account__jrc_channel")),
+            ),
             Prefetch("jrc_thumbnails", queryset=_thumbnail_previews(), to_attr="thumbnail_previews"),
         )
         .order_by("-updated_at", "id")
@@ -481,7 +485,10 @@ def _card_for(post, membership):
             shotlist_done=Count("jrc_shotlist_items", filter=Q(jrc_shotlist_items__is_done=True), distinct=True),
         )
         .prefetch_related(
-            Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel"))
+            Prefetch(
+                "platform_posts",
+                queryset=with_content_item_counts(PlatformPost.objects.select_related("social_account__jrc_channel")),
+            )
         )
         .get(pk=post.pk)
     )

@@ -338,6 +338,8 @@ class Post(models.Model):
 class PlatformPost(models.Model):
     @property
     def content_item_count(self):
+        if hasattr(self, "_content_item_count"):
+            return self._content_item_count
         return self.content_items.filter(trashed_at__isnull=True).count()
 
     @property

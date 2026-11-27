@@ -12,6 +12,7 @@
       const data = new FormData();
       Object.entries(body).forEach(([key, values]) => (Array.isArray(values) ? values : [values]).forEach(value => data.append(key, value)));
       try {
+        if (window.jrcAutosave && !(await window.jrcAutosave.canLeave())) return false;
         const response = await fetch(root.dataset.action, {method: "POST", body: data, credentials: "same-origin", headers: {"X-CSRFToken": root.dataset.csrf}});
         if (!response.ok) throw new Error("The items could not be updated. Reload and try again.");
         if (body.action === "trash") { location.reload(); return true; }
@@ -26,8 +27,8 @@
           el.querySelector("[data-item-up]").disabled = i === 0;
           el.querySelector("[data-item-down]").disabled = i === all.length - 1;
         });
-        // A reordered approved output has returned to review; refresh stage and publishing state too.
-        document.dispatchEvent(new CustomEvent("jrc:content-items-changed"));
+        // Rebuild item labels, players, upload targets and the detail's stage together.
+        location.reload();
         return true;
       } catch (failure) { error.textContent = failure.message; return false; }
       finally { busy = false; }

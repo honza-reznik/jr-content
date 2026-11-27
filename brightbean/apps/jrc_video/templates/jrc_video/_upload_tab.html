@@ -1,5 +1,5 @@
 {% comment %}Záložka Video: přepínač kanálu, vložený přehrávač FreeFrame, verze a Final for publishing (F5-B08); nahrání verze (F5-B05).{% endcomment %}
-<div id="jrc-video" data-jrc-video class="jrc-video-drop-root"
+<div id="jrc-video" data-jrc-video
      data-status-url="{% url 'jrc_video:upload_status' workspace_id=workspace.id post_id=post.id %}"
      data-start-url="{% url 'jrc_video:upload_start' workspace_id=workspace.id post_id=post.id %}"
      data-csrf="{{ csrf_token }}" data-max-bytes="{{ video_max_bytes }}"

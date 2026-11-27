@@ -673,7 +673,7 @@ def channel_cards(user, post, membership):
                 (
                     variant,
                     item.video,
-                    (str(variant.pk) if index == 1 else "item:" + str(item.pk)),
+                    "item:" + str(item.pk),
                     variant.output_title + (f" · Video {index}" if len(active) > 1 else ""),
                 )
             )

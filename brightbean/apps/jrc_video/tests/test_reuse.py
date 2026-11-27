@@ -303,10 +303,11 @@ def test_video_tab_feed_offers_the_action_and_names_the_source(client, ff, works
     feed = client.get(
         reverse("jrc_video:upload_status", kwargs={"workspace_id": workspace.id, "post_id": world["post"].id})
     ).json()["channels"]
-    by_key = {card["key"]: card for card in feed}
-    source_rows = by_key[str(world["video_output"].pk)]["versions"]
+    by_output = {card["output_key"]: card for card in feed if card["versions"]}
+    assert all(card["key"] == card["upload_key"] and card["key"].startswith("item:") for card in by_output.values())
+    source_rows = by_output[str(world["video_output"].pk)]["versions"]
     assert all(row["can_reuse"] for row in source_rows)
-    copy_row = by_key[str(world["shorts"].pk)]["versions"][0]
+    copy_row = by_output[str(world["shorts"].pk)]["versions"][0]
     assert copy_row["copied_from"] == "v2 · YouTube · Video · Ella YouTube" and copy_row["comments_copied"] == 4
     page = client.get(
         reverse("jrc_production:content_detail", args=[workspace.id, world["post"].pk]), {"tab": "video"}

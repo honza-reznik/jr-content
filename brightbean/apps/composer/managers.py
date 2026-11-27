@@ -1,6 +1,15 @@
 from apps.common.managers import WorkspaceScopedManager
 
 
+def with_content_item_counts(queryset):
+    """Load active carousel sizes with the outputs instead of querying once per card."""
+    from django.db.models import Count, Q
+
+    return queryset.annotate(
+        _content_item_count=Count("content_items", filter=Q(content_items__trashed_at__isnull=True), distinct=True)
+    )
+
+
 class ActivePostManager(WorkspaceScopedManager):
     def get_queryset(self):
         return super().get_queryset().filter(trashed_at__isnull=True)

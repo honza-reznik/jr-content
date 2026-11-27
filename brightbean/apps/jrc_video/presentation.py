@@ -84,11 +84,7 @@ def content_outputs(post, user, membership):
                         filename=item.final_image.original_name,
                     )
             else:
-                row["video_key"] = (
-                    str(output.pk)
-                    if item == next((i for i in content if i.kind == "video"), None)
-                    else "item:" + str(item.pk)
-                )
+                row["video_key"] = "item:" + str(item.pk)
                 final = item.video.final_version
                 if final:
                     kwargs = {"workspace_id": post.workspace_id, "post_id": post.pk, "version_id": final.pk}

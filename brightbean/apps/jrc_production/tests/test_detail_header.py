@@ -221,7 +221,8 @@ def test_video_tab_opens_on_the_first_output_with_a_video(client, user, workspac
     # An upload that has not arrived yet is not a video.
     video(later, user, VideoVersion.Status.UPLOADING)
     assert video_uploads.opening_output(video_uploads.channel_cards(user, post, member_of)) == first
-    video(later, user, VideoVersion.Status.PROCESSING)
+    later_version = video(later, user, VideoVersion.Status.PROCESSING)
+    second = "item:" + str(later_version.video.content_item.pk)
     assert video_uploads.opening_output(video_uploads.channel_cards(user, post, member_of)) == second
     client.force_login(user)
     page = client.get(detail(post, "video")).content.decode()
@@ -230,7 +231,8 @@ def test_video_tab_opens_on_the_first_output_with_a_video(client, user, workspac
     assert re.search(rf'aria-selected="false" data-video-tab="{first}"', page)
     assert re.search(rf'class="[^"]*\bhidden\b[^"]*" role="tabpanel" id="[^"]+" data-video-channel="{first}"', page)
     # Once the first output has a video too, it opens on the first one again.
-    video(PlatformPost.objects.get(pk=first), user)
+    first_version = video(PlatformPost.objects.get(pk=first), user)
+    first = "item:" + str(first_version.video.content_item.pk)
     assert video_uploads.opening_output(video_uploads.channel_cards(user, post, member_of)) == first
     assert f'data-open-output="{first}"' in client.get(detail(post, "video")).content.decode()
 

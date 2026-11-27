@@ -96,6 +96,61 @@ def test_two_videos_have_distinct_freeframe_assets_and_item_targeted_versions(cl
     assert len({c["player_path"] for c in cards if c["versions"]}) == 2
 
 
+def test_reorder_preserves_player_and_upload_identity(client, output, setup, user, ff):
+    from apps.jrc_video.presentation import content_outputs
+
+    client.force_login(user)
+    first = start(client, setup.workspace, setup).json()
+    VideoVersion.objects.filter(pk=first["version"]).update(status="ready")
+    second = start(client, setup.workspace, setup, channel="append:" + str(output.pk)).json()
+    VideoVersion.objects.filter(pk=second["version"]).update(status="ready")
+    a, b = list(carousel.items(output))
+    membership = effective_workspace_membership(user, setup.workspace)
+    before = {c["key"]: (c["player_path"], c["upload_key"]) for c in uploads.channel_cards(user, setup, membership)}
+    carousel.change_items(setup, output, user, order=[str(b.pk), str(a.pk)])
+    after = uploads.channel_cards(user, setup, membership)
+    assert {c["key"]: (c["player_path"], c["upload_key"]) for c in after} == before
+    assert [c["key"] for c in after[:2]] == ["item:" + str(b.pk), "item:" + str(a.pk)]
+    assert [r["video_key"] for r in content_outputs(setup, user, membership)[0]["items"]] == [
+        c["key"] for c in after[:2]
+    ]
+    uploaded = start(client, setup.workspace, setup, channel=after[1]["upload_key"]).json()
+    assert VideoVersion.objects.get(pk=uploaded["version"]).video_id == a.video_id
+    assert b.video.versions.count() == 1
+
+
+def test_board_and_calendar_load_item_counts_in_bulk(client, output, setup, user):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    from django.utils import timezone
+
+    from apps.composer.models import Post
+
+    for index in range(12):
+        post = Post.objects.create(
+            workspace=setup.workspace, author=user, title=f"Bulk {index}", proposed_publish_at=timezone.now()
+        )
+        variant = PlatformPost.objects.create(post=post, social_account=output.social_account)
+        ContentItem.objects.create(platform_post=variant, kind="image", position=1)
+        ContentItem.objects.create(platform_post=variant, kind="image", position=2)
+        ContentItem.objects.create(platform_post=variant, kind="image", position=3, trashed_at=timezone.now())
+    client.force_login(user)
+    for address in [
+        reverse("jrc_production:board") + f"?client={setup.workspace_id}",
+        reverse("calendar:calendar", args=[setup.workspace_id]),
+    ]:
+        with CaptureQueriesContext(connection) as queries:
+            response = client.get(address)
+        assert response.status_code == 200
+        assert b"2 items" in response.content
+        individual_counts = [
+            query["sql"]
+            for query in queries
+            if "COUNT(" in query["sql"] and "jrc_video_contentitem" in query["sql"] and "GROUP BY" not in query["sql"]
+        ]
+        assert individual_counts == []
+
+
 @pytest.mark.parametrize(
     "role,allowed",
     [

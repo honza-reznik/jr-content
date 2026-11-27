@@ -16,6 +16,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
 from apps.common.validators import is_valid_hex_color
+from apps.composer.managers import with_content_item_counts
 from apps.composer.models import ContentCategory, PlatformPost, Post
 from apps.jrc_thumbnails.models import ChannelThumbnail
 from apps.members.access import effective_workspace_membership
@@ -293,9 +294,9 @@ def _channel_less_calendar_rows(workspace, request, first_date, last_date):
 
 def _enabled_platform_posts():
     """Visible variants from explicitly enabled workspace channels."""
-    return PlatformPost.objects.filter(social_account__jrc_channel__is_enabled=True).select_related(
-        "post", "post__jrc_production", "social_account", "social_account__jrc_channel"
-    )
+    return with_content_item_counts(
+        PlatformPost.objects.filter(social_account__jrc_channel__is_enabled=True)
+    ).select_related("post", "post__jrc_production", "social_account", "social_account__jrc_channel")
 
 
 def _stage_for_calendar(post):
@@ -597,6 +598,7 @@ def _get_publish_context(workspace, request):
 
 def _apply_pp_publish_filters(qs, request):
     """Apply channel and tag filters to a PlatformPost queryset."""
+    qs = with_content_item_counts(qs)
     channels = _get_channel_filters(request)
     if "none" in request.GET.getlist("channel") and not channels:
         return qs.none()
