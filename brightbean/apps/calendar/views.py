@@ -26,7 +26,13 @@ from apps.members.permissions import can_schedule, can_unschedule, is_planned
 from apps.social_accounts.models import SocialAccount
 from apps.workspaces.models import Workspace
 
-from .drag import IMPLICIT_SCHEDULE_STATUSES, drop_refusal
+from .drag import (
+    IMPLICIT_SCHEDULE_STATUSES,
+    change_output_dates,
+    drop_refusal,
+    output_date_expression,
+    output_trash_refusal,
+)
 from .holidays import get_holidays_for_range
 from .models import CustomCalendarEvent, PostingSlot, Queue, QueueEntry
 
@@ -199,9 +205,6 @@ def _get_filtered_platform_posts(workspace, request):
     Each row falls back to the aggregate schedule, then to the proposed date
     for draft copies only. A proposal never schedules publication.
     """
-    from django.db.models import Case, F, When
-    from django.db.models.functions import Coalesce
-
     qs = (
         _enabled_platform_posts()
         .filter(post__workspace_id=workspace.id)
@@ -218,13 +221,7 @@ def _get_filtered_platform_posts(workspace, request):
             )
         )
         .prefetch_related("post__platform_posts")
-        .annotate(
-            effective_at=Coalesce(
-                "scheduled_at",
-                "post__scheduled_at",
-                Case(When(status="draft", then=F("post__proposed_publish_at"))),
-            )
-        )
+        .annotate(effective_at=output_date_expression())
     )
 
     # Status filter — editorial status now lives on the PlatformPost itself,
@@ -910,6 +907,7 @@ def calendar_view(request, workspace_id):
         "authors": authors,
         "categories": categories,
         "active_filters": active_filters,
+        "calendar_query": request.GET.urlencode(),
         "status_choices": Post.Status.choices,
         "show_holidays": show_holidays,
         "waiting_items": _waiting_for_me(workspace, request.user),
@@ -1142,6 +1140,7 @@ def _week_view_data(request, workspace, target_date, context):
                     "slots": slots_by_hour.get(key, []),
                     "compose_date": compose_date,
                     "compose_time": compose_time,
+                    "drop_datetime": datetime.combine(day, time(hour)).isoformat(timespec="minutes"),
                 }
             )
         week_slots.append((hour, day_cells))
@@ -1230,6 +1229,7 @@ def _day_view_data(request, workspace, target_date, context):
                 "slots": slots_by_hour.get((target_date, hour), []),
                 "compose_date": compose_date,
                 "compose_time": compose_time,
+                "drop_datetime": datetime.combine(target_date, time(hour)).isoformat(timespec="minutes"),
             }
         )
 
@@ -1239,6 +1239,17 @@ def _day_view_data(request, workspace, target_date, context):
     context.update(
         {
             "day_slots": day_slots,
+            "mobile_calendar_days": [
+                {
+                    "date": target_date,
+                    "is_today": target_date == now.date(),
+                    "is_past": target_date < now.date(),
+                    "compose_date": _cell_compose_params(target_date, 9, display_tz, workspace_tz)[0],
+                    "compose_time": _cell_compose_params(target_date, 9, display_tz, workspace_tz)[1],
+                    "all_posts": [pp for cell in day_slots for pp in cell["posts"]],
+                    "slots": [slot for cell in day_slots for slot in cell["slots"]],
+                }
+            ],
             "hours": hours,
             "target_date": target_date,
             "is_today": target_date == now.date(),
@@ -1334,10 +1345,13 @@ def publish_tab_sent(request, workspace_id):
 @login_required
 @require_POST
 def reschedule_post(request, workspace_id):
-    """HTMX endpoint for drag-and-drop rescheduling of a single PlatformPost."""
+    """Save calendar dates or handle the legacy schedule/retry request for one output."""
     from apps.composer.services import require_publishable, sync_post_scheduled_at
 
     workspace = _get_workspace(request, workspace_id)
+    if request.POST.get("date_only") == "1":
+        return _calendar_output_action(request, workspace, "date")
+
     platform_post_id = request.POST.get("platform_post_id") or request.POST.get("post_id")
     new_datetime_str = request.POST.get("new_datetime")
 
@@ -1414,6 +1428,73 @@ def reschedule_post(request, workspace_id):
     )
 
 
+def _calendar_output_action(request, workspace, action):
+    """Change dates, trash or restore a whole calendar selection atomically."""
+    from zoneinfo import ZoneInfo
+
+    from django.forms.utils import from_current_timezone
+    from django.utils import timezone
+
+    from apps.composer.services import lock_copies
+    from apps.jrc_production.trash import manage_output_trash, trash_output
+
+    raw_ids = request.POST.getlist("platform_post_ids") or [request.POST.get("platform_post_id", "")]
+    try:
+        ids = {uuid.UUID(raw_id) for raw_id in raw_ids}
+    except ValueError:
+        return JsonResponse({"error": "Choose valid outputs."}, status=400)
+
+    membership = effective_workspace_membership(request.user, workspace)
+    manager = PlatformPost.all_objects if action == "restore" else PlatformPost.objects
+    queryset = manager.filter(
+        pk__in=ids, post__workspace=workspace, post__trashed_at__isnull=True, trashed_at__isnull=action != "restore"
+    )
+    try:
+        with transaction.atomic():
+            lock_copies(set(queryset.values_list("post_id", flat=True)), ids)
+            outputs = list(queryset.select_related("post", "social_account__jrc_channel").order_by("post_id", "pk"))
+            if len(outputs) != len(ids):
+                return JsonResponse(
+                    {"error": "Some outputs are no longer available. Refresh and try again."}, status=404
+                )
+            if action == "date":
+                try:
+                    new_dt = datetime.fromisoformat(request.POST.get("new_datetime", ""))
+                    if timezone.is_naive(new_dt):
+                        tz_name = _coerce_timezone(request.POST.get("timezone"), workspace.effective_timezone)
+                        with timezone.override(ZoneInfo(tz_name)):
+                            new_dt = from_current_timezone(new_dt)
+                except ValueError:
+                    return JsonResponse({"error": "Choose a valid date and time."}, status=400)
+                except ValidationError:
+                    return JsonResponse(
+                        {"error": "Choose a time that occurs once in the selected time zone."}, status=400
+                    )
+                if new_dt <= timezone.now():
+                    return JsonResponse({"error": "Choose a future publication date and time."}, status=400)
+                for output in outputs:
+                    if refusal := drop_refusal(output, membership, date_only=True):
+                        status, message = refusal
+                        return JsonResponse({"error": message}, status=status)
+                change_output_dates(outputs, new_dt)
+                return HttpResponse(status=204)
+            if action == "trash":
+                for output in outputs:
+                    if reason := output_trash_refusal(output, membership):
+                        raise PermissionDenied(reason)
+                    trash_output(output, request.user)
+            else:
+                for output in outputs:
+                    manage_output_trash(output.pk, request.user)
+    except (Post.DoesNotExist, PlatformPost.DoesNotExist):
+        return JsonResponse({"error": "Some outputs are no longer available. Refresh and try again."}, status=404)
+    except (PermissionDenied, ValidationError) as exc:
+        message = " ".join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
+        return JsonResponse({"error": message}, status=403)
+
+    return JsonResponse({"ids": [str(output.pk) for output in outputs]})
+
+
 def _promotes_to_scheduled(pp) -> bool:
     """Whether bulk publish moves ``pp`` into ``scheduled``, not just in time.
 
@@ -1476,9 +1557,9 @@ def _sync_queue_entries(touched):
 @require_POST
 @transaction.atomic
 def bulk_platform_action(request, workspace_id):
-    """Bulk draft / delete / publish on the checkbox-selected PlatformPosts.
+    """Bulk actions on the selected PlatformPosts.
 
-    Powers the Publish page's floating selection bar (list + calendar). Only
+    The calendar selection uses reversible trash/restore; the Publish list supports draft, delete and publish. Only
     rows the user may edit are touched, and ``published``/``publishing`` rows
     are never deleted or moved. Returns the number of rows acted on.
 
@@ -1501,6 +1582,8 @@ def bulk_platform_action(request, workspace_id):
 
     workspace = _get_workspace(request, workspace_id)
     action = request.POST.get("action")
+    if action in {"trash", "restore"}:
+        return _calendar_output_action(request, workspace, action)
     pp_ids = request.POST.getlist("platform_post_ids")
     if action not in ("draft", "delete", "publish") or not pp_ids:
         return JsonResponse({"error": "action and platform_post_ids required"}, status=400)

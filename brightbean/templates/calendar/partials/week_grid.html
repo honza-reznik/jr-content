@@ -2,7 +2,6 @@
 Week view - 7 columns, hourly rows.
 Context: week_days, week_slots, workspace.
 {% endcomment %}
-{% load calendar_drag jrc_thumbnails %}
 
 {% include "calendar/partials/mobile_agenda.html" %}
 <div class="calendar-desktop-grid calendar-time-grid bg-white" style="animation: slideUp 200ms cubic-bezier(0.16,1,0.3,1) both;">
@@ -25,7 +24,7 @@ Context: week_days, week_slots, workspace.
         </div>
         {% for cell in day_cells %}
         <div class="border-r border-stone-100 last:border-r-0 p-1 cal-add-cell cal-drop {% if cell.posts or cell.slots %}has-posts{% endif %} {% if cell.day == today %}bg-accent-50/30{% endif %}"
-             data-date="{{ cell.compose_date }}" data-time="{{ cell.compose_time }}">
+             data-date="{{ cell.compose_date }}" data-time="{{ cell.compose_time }}" data-drop-datetime="{{ cell.drop_datetime }}">
             {% if cell.day > today or cell.day == today and hour >= current_hour %}
             <a href="{% url 'jrc_production:new_content' %}?client={{ workspace.id }}&date={{ cell.compose_date }}&time={{ cell.compose_time }}" class="cal-add-btn" title="Create post" aria-label="Create post">
                 <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
@@ -54,35 +53,7 @@ Context: week_days, week_slots, workspace.
             </div>
             {% endif %}
             {% for pp in cell.posts %}
-            {% with movable=pp|can_drop:request.workspace_membership %}
-            <a href="{% url 'jrc_production:content_detail' workspace_id=workspace.id post_id=pp.post_id %}"
-               style="{% if pp.social_account %}background:{{ pp.social_account.jrc_accent_color }};color:{{ pp.social_account.jrc_accent_text_color }}{% endif %}" class="post-chip pipeline-stage-{{ pp.pipeline_stage }}{% if movable %} is-draggable{% endif %}"
-               title="{% if movable %}Move or open{% else %}Open{% endif %}"
-               {% if movable %}draggable="true" data-platform-post-id="{{ pp.id }}"{% else %}draggable="false"{% endif %}>
-                {% if pp.is_bulk_selectable %}{% include "calendar/partials/_select_checkbox.html" with pp_id=pp.id %}{% endif %}
-                {% if pp.social_account %}<span class="w-4 h-4 rounded flex items-center justify-center pi-{{ pp.social_account.platform }} flex-shrink-0 text-white">
-                    {% include "jrc_channels/icon.html" with account=pp.social_account calendar_icon=True %}
-                </span>{% else %}<span class="text-xs text-stone-500">No channel</span>{% endif %}
-                {% with first_media=pp.post.media_attachments.all.0 %}
-                {% thumbnail_preview pp.post pp as thumbnail_url %}
-                {% if thumbnail_url %}<img src="{{ thumbnail_url }}" alt="" class="w-5 h-5 rounded object-cover flex-shrink-0" data-calendar-thumbnail>
-                {% elif first_media and first_media.media_asset.thumbnail %}
-                <img src="{{ first_media.media_asset.thumbnail.url }}" alt="" class="w-5 h-5 rounded object-cover flex-shrink-0">
-                {% elif first_media and not first_media.media_asset.is_video %}
-                <img src="{{ first_media.media_asset.file.url }}" alt="" class="w-5 h-5 rounded object-cover flex-shrink-0">
-                {% elif first_media and first_media.media_asset.is_video %}
-                <video src="{{ first_media.media_asset.file.url }}#t=0.5" class="w-5 h-5 rounded object-cover flex-shrink-0" muted preload="metadata"></video>
-                {% endif %}
-                {% endwith %}
-                {# P2-B14: each output is its own chip; the format is part of its name ("Shorts · …"). #}<span class="calendar-format-label">{{ pp.format_name }}</span>{% if pp.content_item_count %}<span class="text-xs">{{ pp.content_item_count }} item{{ pp.content_item_count|pluralize }}</span>{% endif %}<span class="truncate">{{ pp.post.title|default:pp.post.caption_snippet|truncatechars:28 }}</span>
-                <span class="calendar-stage-label">{{ pp.pipeline_stage_label }}</span>
-                {% if pp.takes_calendar_slot %}
-                <span class="calendar-post-slot-check" title="Scheduled in a channel slot">
-                    <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
-                </span>
-                {% endif %}
-            </a>
-            {% endwith %}
+            {% include "calendar/partials/_output_chip.html" with chip_layout="week" %}
             {% endfor %}
         </div>
         {% endfor %}

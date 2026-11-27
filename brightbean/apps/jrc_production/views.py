@@ -24,6 +24,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from apps.approvals import comments as comment_services
 from apps.approvals.edits import review_return_hint, review_return_notice
 from apps.approvals.models import ApprovalAction, PostComment
+from apps.calendar.drag import change_output_proposal, drop_refusal
 from apps.composer.managers import with_content_item_counts
 from apps.composer.models import PlatformPost, Post
 from apps.composer.output_formats import OutputFormat
@@ -800,7 +801,7 @@ def content_detail(request, workspace_id, post_id):
     date_form = None
     date_target = ""
     date_error = ""
-    if request.method == "POST" and request.POST.get("action") == "set_date":
+    if request.method == "POST" and request.POST.get("action") in {"set_date", "change_proposed_output_date"}:
         if not can_schedule(membership):
             raise PermissionDenied("You cannot schedule content.")
         active_tab = "publish"
@@ -814,11 +815,20 @@ def content_detail(request, workspace_id, post_id):
             valid = date_form.is_valid()
         if valid:
             try:
-                set_publication_date(post, variant.pk, request.user, date_form.cleaned_data["scheduled_at"])
+                value = date_form.cleaned_data["scheduled_at"]
+                if request.POST["action"] == "change_proposed_output_date":
+                    change_output_proposal(variant, membership, value)
+                else:
+                    set_publication_date(post, variant.pk, request.user, value)
             except ValidationError as exc:
                 date_error = " ".join(exc.messages)
             else:
-                messages.success(request, "Publication date saved. Publish this channel manually at the planned time.")
+                messages.success(
+                    request,
+                    "Proposed date saved."
+                    if request.POST["action"] == "change_proposed_output_date"
+                    else "Publication date saved. Publish this channel manually at the planned time.",
+                )
                 return redirect(f"{request.path}?tab=publish")
     elif request.method == "POST" and request.POST.get("action") in {"add_channel", "remove_channel"}:
         try:
@@ -1152,7 +1162,8 @@ def content_detail(request, workspace_id, post_id):
             document = TextDocument.objects.filter(platform_post=variant, kind=TextDocument.Kind.CAPTION).first()
             latest_caption = document.versions.filter(state="final").order_by("-number").first() if document else None
             caption = latest_caption.text if latest_caption else (variant.effective_caption or "")
-            scheduled_at = variant.scheduled_at
+            proposed_date = not variant.scheduled_at and bool(variant.proposed_publish_at)
+            scheduled_at = variant.scheduled_at or variant.proposed_publish_at
             if scheduled_at:
                 scheduled_at = timezone.localtime(scheduled_at, ZoneInfo(workspace.effective_timezone or "UTC"))
             video_final = bool(
@@ -1176,7 +1187,13 @@ def content_detail(request, workspace_id, post_id):
                     "caption": caption,
                     "scheduled_at": scheduled_at,
                     "scheduled_label": (scheduled_at.strftime("%b %-d, %Y · %-I:%M %p %Z") if scheduled_at else ""),
-                    "can_schedule": may_schedule and not schedule_blocker,
+                    "can_schedule": (
+                        drop_refusal(variant, membership, date_only=True) is None
+                        if proposed_date
+                        else may_schedule and not schedule_blocker
+                    ),
+                    "proposed_date": proposed_date,
+                    "can_commit_proposed_date": proposed_date and may_schedule and not schedule_blocker,
                     "schedule_blocker": schedule_blocker if may_schedule and publication is None else "",
                     "date_open": date_target == str(variant.pk),
                     "date_error": date_error if date_target == str(variant.pk) else "",

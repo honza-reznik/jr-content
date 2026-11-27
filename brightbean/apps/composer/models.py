@@ -395,6 +395,7 @@ class PlatformPost(models.Model):
         "retry_count",
         "next_retry_at",
         "publish_error",
+        "proposed_publish_at",
     )
 
     # Statuses that must never be removed by *accidental* deletion paths
@@ -529,6 +530,9 @@ class PlatformPost(models.Model):
     publish_error = models.TextField(blank=True, default="")
     published_at = models.DateTimeField(blank=True, null=True)
 
+    # A calendar date for this output before its publication is scheduled.
+    proposed_publish_at = models.DateTimeField(blank=True, null=True)
+
     # First-comment outcome. Kept in dedicated columns rather than in
     # ``platform_extra``: that field is an *input* channel — the publish engine
     # merges it into ``PublishContent.extra``, which providers forward into
@@ -634,6 +638,7 @@ class PlatformPost(models.Model):
         if new_status == "published":
             self.published_at = timezone.now()
         if new_status == "scheduled":
+            self.proposed_publish_at = None
             # A deliberate re-schedule is a fresh start, so the old attempt's
             # backoff must not carry over: a spent retry_count would otherwise
             # fail the post on its first attempt instead of giving it the full
