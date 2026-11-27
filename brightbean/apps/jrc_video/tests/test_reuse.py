@@ -303,10 +303,11 @@ def test_video_tab_feed_offers_the_action_and_names_the_source(client, ff, works
     feed = client.get(
         reverse("jrc_video:upload_status", kwargs={"workspace_id": workspace.id, "post_id": world["post"].id})
     ).json()["channels"]
-    by_key = {card["key"]: card for card in feed}
-    source_rows = by_key[str(world["video_output"].pk)]["versions"]
+    by_output = {card["output_key"]: card for card in feed if card["versions"]}
+    assert all(card["key"] == card["upload_key"] and card["key"].startswith("item:") for card in by_output.values())
+    source_rows = by_output[str(world["video_output"].pk)]["versions"]
     assert all(row["can_reuse"] for row in source_rows)
-    copy_row = by_key[str(world["shorts"].pk)]["versions"][0]
+    copy_row = by_output[str(world["shorts"].pk)]["versions"][0]
     assert copy_row["copied_from"] == "v2 · YouTube · Video · Ella YouTube" and copy_row["comments_copied"] == 4
     page = client.get(
         reverse("jrc_production:content_detail", args=[workspace.id, world["post"].pk]), {"tab": "video"}
@@ -374,15 +375,16 @@ def test_notification_says_the_file_was_reused(client, ff, workspace, user, worl
 
 
 def test_approved_output_follows_the_edit_rules(client, ff, workspace, user, world):
-    """Adding a version does not change what goes out (the final), like uploading one; marking it final does."""
+    """Adding a first carousel item changes the approved composition; replacing its final does too."""
     workspace.approval_workflow_mode = "required_internal"
     workspace.save(update_fields=["approval_workflow_mode"])
     PlatformPost.objects.filter(pk=world["shorts"].pk).update(status=PlatformPost.Status.APPROVED)
     client.force_login(user)
     response = use(client, workspace, world)
-    assert response.status_code == 200 and "review_notice" not in response.json()
+    assert response.status_code == 200 and "review_notice" in response.json()
     world["shorts"].refresh_from_db()
-    assert world["shorts"].status == PlatformPost.Status.APPROVED
+    assert world["shorts"].status == PlatformPost.Status.PENDING_REVIEW
+    PlatformPost.objects.filter(pk=world["shorts"].pk).update(status=PlatformPost.Status.APPROVED)
     manager = WorkspaceMembership.objects.get(user=user, workspace=workspace)
     result = player.set_final(user, world["post"], manager, response.json()["version"])
     world["shorts"].refresh_from_db()

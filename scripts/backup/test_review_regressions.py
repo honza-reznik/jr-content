@@ -79,6 +79,24 @@ class IntegrityRegressions(Base):
         self.assertEqual(refs['buckets'], {'jrc-app': ['media/žluťoučký\tfile.png']})
         self.assertFalse(source.exists())
 
+    def test_image_and_thumbnail_versions_include_originals_and_previews(self):
+        partial = self.partial()
+        source = partial / 'postgres/brightbean.data.sql'
+        source.write_text(
+            'COPY public.jrc_video_imageversion (id, image, small_image) FROM stdin;\n'
+            '1\tjrc_content_images/original.png\tjrc_content_images/preview.webp\n\\.\n'
+            'COPY public.jrc_thumbnails_channelthumbnail (id, image, small_image) FROM stdin;\n'
+            '2\tjrc_thumbnails/original.jpg\tjrc_thumbnails/preview.webp\n'
+            '3\tjrc_thumbnails/legacy.jpg\t\\N\n\\.\n'
+        )
+        jb.cmd_references(SimpleNamespace(workspace=str(self.work), project=self.root.name,
+                                         stamp='20261024-100001', database='brightbean'))
+        refs = json.loads((partial / 'postgres/brightbean.references.json').read_text())
+        self.assertEqual(refs['buckets'], {'jrc-app': [
+            'jrc_content_images/original.png', 'jrc_content_images/preview.webp',
+            'jrc_thumbnails/legacy.jpg', 'jrc_thumbnails/original.jpg', 'jrc_thumbnails/preview.webp',
+        ]})
+
     def test_5_branding_references_and_truncated_copy(self):
         partial = self.partial()
         source = partial / 'postgres/freeframe.data.sql'

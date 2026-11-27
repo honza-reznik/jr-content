@@ -129,8 +129,8 @@ def test_only_the_thumbnail_line_is_no_shotlist(post):
         ((False,), False, "shotlist"),
         ((True, False), False, "shotlist"),
         ((True, True), False, "shotlist"),  # the thumbnail photo is part of the shoot too
-        ((True, True), True, "video"),  # all checked off: shot, the Content tab is next
-        ((True,), True, "video"),
+        ((True, True), True, "content"),  # all checked off: shot, the Content tab is next
+        ((True,), True, "content"),
     ],
 )
 def test_shotlist_phase(post, done, thumbnail_done, expected):
@@ -154,9 +154,9 @@ def test_shotlist_phase(post, done, thumbnail_done, expected):
         ("scheduled", "scheduled", "publish"),
         ("published", "published", "publish"),
         ("published", "scheduled", "publish"),
-        ("changes_requested", "changes_requested", "video"),  # back with the team: where the work is
-        ("rejected", "draft", "video"),
-        ("draft", "draft", "video"),
+        ("changes_requested", "changes_requested", "content"),  # back with the team: where the work is
+        ("rejected", "draft", "content"),
+        ("draft", "draft", "content"),
     ],
 )
 def test_review_and_publication_phases(post, workspace, first, second, expected):
@@ -175,7 +175,7 @@ def test_the_board_card_and_the_calendar_open_the_last_phase_and_a_tab_link_its_
     # The board card links to the detail without a tab.
     board = client.get(reverse("jrc_production:board")).content.decode()
     assert f'href="{detail(post)}"' in board
-    assert opened_tab(client.get(detail(post)).content.decode()) == "video"
+    assert opened_tab(client.get(detail(post)).content.decode()) == "content"
     statuses(post, "pending_review")
     assert opened_tab(client.get(detail(post)).content.decode()) == "approval"
     # Copy link (a chosen tab) is unchanged.
@@ -221,7 +221,8 @@ def test_video_tab_opens_on_the_first_output_with_a_video(client, user, workspac
     # An upload that has not arrived yet is not a video.
     video(later, user, VideoVersion.Status.UPLOADING)
     assert video_uploads.opening_output(video_uploads.channel_cards(user, post, member_of)) == first
-    video(later, user, VideoVersion.Status.PROCESSING)
+    later_version = video(later, user, VideoVersion.Status.PROCESSING)
+    second = "item:" + str(later_version.video.content_item.pk)
     assert video_uploads.opening_output(video_uploads.channel_cards(user, post, member_of)) == second
     client.force_login(user)
     page = client.get(detail(post, "video")).content.decode()
@@ -230,7 +231,8 @@ def test_video_tab_opens_on_the_first_output_with_a_video(client, user, workspac
     assert re.search(rf'aria-selected="false" data-video-tab="{first}"', page)
     assert re.search(rf'class="[^"]*\bhidden\b[^"]*" role="tabpanel" id="[^"]+" data-video-channel="{first}"', page)
     # Once the first output has a video too, it opens on the first one again.
-    video(PlatformPost.objects.get(pk=first), user)
+    first_version = video(PlatformPost.objects.get(pk=first), user)
+    first = "item:" + str(first_version.video.content_item.pk)
     assert video_uploads.opening_output(video_uploads.channel_cards(user, post, member_of)) == first
     assert f'data-open-output="{first}"' in client.get(detail(post, "video")).content.decode()
 

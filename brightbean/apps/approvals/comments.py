@@ -62,9 +62,11 @@ def create_comment(
     *,
     text_version_id=None,
     shotlist_version_id=None,
+    thumbnail_version_id=None,
     version_revision=None,
     shotlist_state=None,
     shotlist_format="",
+    image_version_id=None,
 ):
     """Create a comment on a post and notify @mentioned users.
 
@@ -83,6 +85,8 @@ def create_comment(
     from apps.composer.models import Post
     from apps.jrc_production.models import ShotlistVersion
     from apps.jrc_texts.models import TextVersion
+    from apps.jrc_thumbnails.models import ChannelThumbnail
+    from apps.jrc_video.models import ImageVersion
 
     # Same lock as autosave: a commented version is closed before the next edit can amend it.
     post = Post.all_objects.select_for_update().select_related("workspace").get(pk=post.pk)
@@ -124,7 +128,7 @@ def create_comment(
     if visibility not in PostComment.Visibility.values:
         raise ValueError("Choose a valid comment visibility.")
 
-    text_version = shotlist_version = None
+    text_version = shotlist_version = image_version = thumbnail_version = None
     if version_revision is not None:
         try:
             version_revision = int(version_revision)
@@ -138,6 +142,13 @@ def create_comment(
             raise ValueError("This shotlist changed. Reload the list before commenting.")
         shotlist_version_id = shotlist.snapshot(post, output_format).pk
     try:
+        if image_version_id:
+            image_version = ImageVersion.objects.select_related("item__platform_post").get(
+                pk=image_version_id,
+                item__platform_post__post=post,
+                item__trashed_at__isnull=True,
+                item__platform_post__trashed_at__isnull=True,
+            )
         if text_version_id:
             text_version = TextVersion.objects.select_related("document").get(
                 pk=text_version_id, document__post=post, state="final"
@@ -146,15 +157,35 @@ def create_comment(
                 raise ValueError("This version changed. Reload the text before commenting.")
         if shotlist_version_id:
             shotlist_version = ShotlistVersion.objects.get(pk=shotlist_version_id, post=post)
-    except (TextVersion.DoesNotExist, ShotlistVersion.DoesNotExist, TypeError, ValidationError) as exc:
+        if thumbnail_version_id:
+            thumbnail_version = ChannelThumbnail.objects.get(
+                pk=thumbnail_version_id, post=post, platform_post__trashed_at__isnull=True
+            )
+    except (
+        TextVersion.DoesNotExist,
+        ShotlistVersion.DoesNotExist,
+        ImageVersion.DoesNotExist,
+        ChannelThumbnail.DoesNotExist,
+        TypeError,
+        ValidationError,
+    ) as exc:
         raise ValueError("Text version not found.") from exc
-    if text_version and shotlist_version:
+    if sum(v is not None for v in (text_version, shotlist_version, image_version, thumbnail_version)) > 1:
         raise ValueError("Choose one version.")
     if parent_comment:
         # Replies cannot escape the document/format of their root. Legacy callers inherit its version.
-        if not text_version and not shotlist_version:
-            text_version, shotlist_version = parent_comment.text_version, parent_comment.shotlist_version
-        if section_key(parent_comment) != version_section(text_version, shotlist_version):
+        if not text_version and not shotlist_version and not image_version and not thumbnail_version:
+            text_version, shotlist_version, image_version, thumbnail_version = (
+                parent_comment.text_version,
+                parent_comment.shotlist_version,
+                parent_comment.image_version,
+                parent_comment.thumbnail_version,
+            )
+        if not can_view_comment(parent_comment, author):
+            raise ValueError("Comment thread not found.")
+        if section_key(parent_comment) != version_section(
+            text_version, shotlist_version, image_version, thumbnail_version
+        ):
             raise ValueError("Choose a version from this thread's section.")
 
     comment = PostComment.objects.create(
@@ -166,12 +197,19 @@ def create_comment(
         attachment=attachment,
         text_version=text_version,
         shotlist_version=shotlist_version,
+        image_version=image_version,
+        thumbnail_version=thumbnail_version,
     )
 
     if membership.workspace_role == WorkspaceMembership.WorkspaceRole.CLIENT:
         from apps.jrc_production.notifications import notify_client_comment
 
-        notify_client_comment(post, author, tab=section_key(comment)[0])
+        notify_client_comment(
+            post,
+            author,
+            tab=section_key(comment)[0],
+            **({"action_url": comment_url(comment)} if thumbnail_version else {}),
+        )
 
     # Parse @mentions and notify
     workspace = post.workspace
@@ -258,7 +296,14 @@ def get_visible_comments(posts, user, workspace):
             deleted_at__isnull=True,
         )
         .filter(text_version__trashed_at__isnull=True)
-        .select_related("author", "post", "text_version__document", "shotlist_version")
+        .select_related(
+            "author",
+            "post",
+            "text_version__document",
+            "shotlist_version",
+            "image_version__item__platform_post",
+            "thumbnail_version__platform_post",
+        )
         .order_by("created_at")
     )
 
@@ -362,16 +407,22 @@ def _notify_mentions(mentions, post, author, workspace, body, visibility, commen
             notified.add(target_user.id)
 
 
-def version_section(text_version, shotlist_version):
+def version_section(text_version, shotlist_version, image_version=None, thumbnail_version=None):
+    if image_version:
+        return ("content", str(image_version.item_id))
     if text_version:
         return (text_version.document.kind, str(text_version.document_id))
     if shotlist_version:
         return ("shotlist", shotlist_version.output_format)
+    if thumbnail_version:
+        return ("thumbnails", str(thumbnail_version.pk))
     return ("discussion", "")
 
 
 def section_key(comment):
-    return version_section(comment.text_version, comment.shotlist_version)
+    return version_section(
+        comment.text_version, comment.shotlist_version, comment.image_version, comment.thumbnail_version
+    )
 
 
 def comment_url(comment):
@@ -383,6 +434,11 @@ def comment_url(comment):
         query["version"] = str(comment.text_version_id)
     if comment.shotlist_version_id:
         query["format"] = comment.shotlist_version.output_format
+    if comment.image_version_id:
+        query["item"] = str(comment.image_version.item_id)
+    if comment.thumbnail_version_id:
+        query["output"] = str(comment.thumbnail_version.platform_post_id)
+        query["thumbnail_version"] = str(comment.thumbnail_version_id)
     return content_path(comment.post).split("?", 1)[0] + "?" + urlencode(query) + "#comment-" + str(comment.pk)
 
 
@@ -392,6 +448,9 @@ def read_comment_version(comment, user):
 
     if not can_view_comment(comment, user):
         raise PermissionError("Comment not found.")
+    if comment.thumbnail_version_id:
+        version = comment.thumbnail_version
+        return {"number": version.number, "image": version.image.url, "text": f"Thumbnail V{version.number}"}
     if comment.text_version_id:
         version = comment.text_version
         text = (
@@ -412,7 +471,32 @@ def read_comment_version(comment, user):
 
 def version_belongs_to_post(comment):
     return (
-        (not comment.text_version_id or comment.text_version.document.post_id == comment.post_id)
+        (
+            not comment.image_version_id
+            or (
+                comment.image_version.item.platform_post.post_id == comment.post_id
+                and comment.image_version.item.trashed_at is None
+                and comment.image_version.item.platform_post.trashed_at is None
+            )
+        )
+        and (not comment.text_version_id or comment.text_version.document.post_id == comment.post_id)
         and (not comment.shotlist_version_id or comment.shotlist_version.post_id == comment.post_id)
-        and not (comment.text_version_id and comment.shotlist_version_id)
+        and (
+            not comment.thumbnail_version_id
+            or (
+                comment.thumbnail_version.post_id == comment.post_id
+                and comment.thumbnail_version.trashed_at is None
+                and comment.thumbnail_version.platform_post.trashed_at is None
+            )
+        )
+        and sum(
+            bool(v)
+            for v in (
+                comment.text_version_id,
+                comment.shotlist_version_id,
+                comment.image_version_id,
+                comment.thumbnail_version_id,
+            )
+        )
+        <= 1
     )

@@ -20,6 +20,20 @@
   var chosen = {};
   var loaded = {};
   var newest = {};
+  // A copy into an empty output needs a new panel. Keep its destination across that reload.
+  var pendingKey = "jrc-video-open:" + location.pathname;
+  try {
+    var pending = JSON.parse(sessionStorage.getItem(pendingKey) || "null");
+    sessionStorage.removeItem(pendingKey);
+    var destination = pending && channels.find(function (c) {
+      return c.key === pending.key && c.versions.some(function (v) { return v.id === pending.version; });
+    });
+    if (destination && panels.some(function (p) { return p.dataset.videoChannel === destination.key; })) {
+      activeKey = destination.key;
+      chosen[activeKey] = pending.version;
+      newest[activeKey] = destination.versions[0] && destination.versions[0].id;
+    }
+  } catch (ignored) { /* Navigation still works when browser storage is unavailable. */ }
 
   function show(el, on, display) {
     el.classList.toggle("hidden", !on);
@@ -379,6 +393,21 @@
   // P2-B15: after “Use for another output…” the page shows the output that got the video.
   root.addEventListener("jrc-video:show", function (event) {
     var key = event.detail && event.detail.key;
+    // Reuse actions still address an output; resolve the returned version to its stable item.
+    if (key) {
+      var target = channels.find(function (c) {
+        return c.output_key === key && c.versions.some(function (v) { return v.id === event.detail.version; });
+      });
+      if (target) {
+        key = target.key;
+        // An empty output gained its first item; its player panel does not exist yet.
+        if (!panelOf(key)) {
+          try { sessionStorage.setItem(pendingKey, JSON.stringify({key: key, version: event.detail.version})); }
+          catch (ignored) { /* Keep the new item reachable even without browser storage. */ }
+          location.reload(); return;
+        }
+      }
+    }
     if (key && panelOf(key)) {
       var c = card(key);
       chosen[key] = event.detail.version || (c && c.versions[0] && c.versions[0].id);

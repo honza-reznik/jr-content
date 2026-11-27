@@ -1,5 +1,6 @@
 from django.urls import path
 
+from . import carousel_views
 from . import upload_views as views
 from .comment_events import comment_event
 from .transcripts import transcript
@@ -7,6 +8,10 @@ from .transcripts import transcript
 app_name = "jrc_video"
 _base = "workspace/<uuid:workspace_id>/content/<uuid:post_id>/video/"
 urlpatterns = [
+    path(_base + "outputs/<uuid:platform_post_id>/items/", carousel_views.action, name="items_action"),
+    path(_base + "outputs/<uuid:platform_post_id>/zip/", carousel_views.download_zip, name="items_zip"),
+    path(_base + "images/<uuid:version_id>/file/", carousel_views.image_file, name="image_file"),
+    path(_base + "images/<uuid:version_id>/comments/", carousel_views.image_comment, name="image_comment"),
     path(_base + "versions/<uuid:version_id>/poster/", views.version_poster, name="version_poster"),
     path(_base + "versions/<uuid:version_id>/transcript/", transcript, name="transcript"),
     path("video/comment-events/", comment_event, name="comment_event"),

@@ -59,7 +59,23 @@ def _authorized(user, key, workspace=None):
         from apps.jrc_thumbnails.models import ChannelThumbnail
 
         if ChannelThumbnail.objects.filter(
-            Q(image=key) | Q(small_image=key), post__workspace_id__in=workspace_ids
+            Q(image=key) | Q(small_image=key),
+            post__workspace_id__in=workspace_ids,
+            post__trashed_at__isnull=True,
+            platform_post__trashed_at__isnull=True,
+        ).exists():
+            return
+        raise Http404
+    if key.startswith("jrc_content_images/"):
+        # Only bounded previews use the generic gateway. Originals go through the download rule.
+        from apps.jrc_video.models import ImageVersion
+
+        if ImageVersion.objects.filter(
+            small_image=key,
+            item__platform_post__post__workspace_id__in=workspace_ids,
+            item__trashed_at__isnull=True,
+            item__platform_post__trashed_at__isnull=True,
+            item__platform_post__post__trashed_at__isnull=True,
         ).exists():
             return
         raise Http404

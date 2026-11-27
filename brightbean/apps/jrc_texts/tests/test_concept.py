@@ -157,7 +157,7 @@ def test_tab_order_and_default_tab_until_a_script_exists(http, post):
             "concept",
             "script",
             "shotlist",
-            "video",
+            "content",
             "caption",
             "approval",
             "discussion",

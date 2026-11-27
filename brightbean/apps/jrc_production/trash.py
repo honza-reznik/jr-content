@@ -92,7 +92,7 @@ def manage_output_trash(output_id, user, *, permanently=False):
     if permanently:
         from apps.jrc_video.models import VideoAsset
 
-        for asset_id in VideoAsset.objects.filter(platform_post=output).values_list("ff_asset_id", flat=True):
+        for asset_id in VideoAsset.all_objects.filter(platform_post=output).values_list("ff_asset_id", flat=True):
             VideoDeletionRequest.objects.get_or_create(ff_asset_id=asset_id)
             transaction.on_commit(lambda asset_id=asset_id: delete_remote_video(asset_id))
         # Texts and thumbnails restrict deleting a lone output (they only go with the whole content).
@@ -134,7 +134,7 @@ def manage_trash(post_id, user, *, permanently=False):
     if permanently:
         from apps.jrc_video.models import VideoAsset
 
-        asset_ids = list(VideoAsset.objects.filter(platform_post__post=post).values_list("ff_asset_id", flat=True))
+        asset_ids = list(VideoAsset.all_objects.filter(platform_post__post=post).values_list("ff_asset_id", flat=True))
         for asset_id in asset_ids:
             VideoDeletionRequest.objects.get_or_create(ff_asset_id=asset_id)
             transaction.on_commit(lambda asset_id=asset_id: delete_remote_video(asset_id))

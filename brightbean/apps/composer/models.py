@@ -336,6 +336,30 @@ class Post(models.Model):
 
 
 class PlatformPost(models.Model):
+    @property
+    def content_item_count(self):
+        if hasattr(self, "_content_item_count"):
+            return self._content_item_count
+        return self.content_items.filter(trashed_at__isnull=True).count()
+
+    @property
+    def jrc_video(self):
+        """Compatibility for callers reading the original single-video output."""
+        from apps.jrc_video.models import VideoAsset
+
+        video = (
+            self.jrc_videos.filter(content_item__trashed_at__isnull=True)
+            .order_by("content_item__position", "created_at")
+            .first()
+        )
+        if video is None:
+
+            class MissingVideoError(VideoAsset.DoesNotExist, AttributeError):
+                pass
+
+            raise MissingVideoError
+        return video
+
     trashed_at = models.DateTimeField(blank=True, null=True, db_index=True)
     youtube_video_checked_at = models.DateTimeField(null=True, blank=True, db_index=True)
 

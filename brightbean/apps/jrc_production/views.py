@@ -24,6 +24,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from apps.approvals import comments as comment_services
 from apps.approvals.edits import review_return_hint, review_return_notice
 from apps.approvals.models import ApprovalAction, PostComment
+from apps.composer.managers import with_content_item_counts
 from apps.composer.models import PlatformPost, Post
 from apps.composer.output_formats import OutputFormat
 from apps.jrc_texts import services as text_services
@@ -215,6 +216,7 @@ def _board_card(post, membership, comment_count=0):
         "date": planned or post.proposed_publish_at,
         "date_label": "Planned" if planned else "Proposed",
         "comment_count": comment_count,
+        "content_item_count": sum(v.content_item_count for v in variants),
         "channels": _card_channels(variants),
     }
 
@@ -288,7 +290,11 @@ def _board_context(request):
             shotlist_done=Count("jrc_shotlist_items", filter=Q(jrc_shotlist_items__is_done=True), distinct=True),
         )
         .prefetch_related(
-            Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel"))
+            Prefetch(
+                "platform_posts",
+                queryset=with_content_item_counts(PlatformPost.objects.select_related("social_account__jrc_channel")),
+            ),
+            Prefetch("jrc_thumbnails", queryset=_thumbnail_previews(), to_attr="thumbnail_previews"),
         )
         .order_by("-updated_at", "id")
     )
@@ -479,7 +485,10 @@ def _card_for(post, membership):
             shotlist_done=Count("jrc_shotlist_items", filter=Q(jrc_shotlist_items__is_done=True), distinct=True),
         )
         .prefetch_related(
-            Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel"))
+            Prefetch(
+                "platform_posts",
+                queryset=with_content_item_counts(PlatformPost.objects.select_related("social_account__jrc_channel")),
+            )
         )
         .get(pk=post.pk)
     )
@@ -641,7 +650,18 @@ def proposed_date(request, workspace_id, post_id):
 
 
 # P1-B08: Concept (the idea worked out in versions) comes before the Script.
-TABS = ("concept", "script", "shotlist", "video", "caption", "approval", "discussion", "publish", "history")
+TABS = (
+    "concept",
+    "script",
+    "shotlist",
+    "content",
+    "thumbnails",
+    "caption",
+    "approval",
+    "discussion",
+    "publish",
+    "history",
+)
 
 
 def _enabled_caption_accounts(post):
@@ -657,6 +677,12 @@ def _enabled_caption_accounts(post):
         for account in accounts.order_by("account_name")
         if getattr(getattr(account, "jrc_channel", None), "is_enabled", True)
     ]
+
+
+def _thumbnail_previews():
+    from apps.jrc_thumbnails.models import ChannelThumbnail
+
+    return ChannelThumbnail.objects.select_related("platform_post__social_account__jrc_channel")
 
 
 def enabled_outputs(post):
@@ -753,6 +779,8 @@ def content_detail(request, workspace_id, post_id):
         pk=post_id,
     )
     active_tab = request.GET.get("tab", "")
+    if active_tab == "video":
+        active_tab = "content"
     if active_tab == "comments":  # Existing links and notifications remain valid.
         active_tab = "discussion"
     if active_tab not in TABS:
@@ -1041,14 +1069,17 @@ def content_detail(request, workspace_id, post_id):
     history.sort(key=lambda item: item["created_at"], reverse=True)
 
     video_context = {}
-    if active_tab == "video" and post.platform_posts.exists():
+    if active_tab == "content" and post.platform_posts.exists():
         # F5-B05 / F5-B08: video versions and the embedded player per channel.
         from apps.jrc_video import uploads as video_uploads
         from apps.jrc_video.models import VideoAccount, VideoProject
 
         video_uploads.refresh_on_open(request.user, post)
+        from apps.jrc_video.presentation import content_outputs
+
         video_cards = video_uploads.channel_cards(request.user, post, membership)
         video_context = {
+            "carousel_groups": content_outputs(post, request.user, membership),
             "video_cards": video_cards,
             "video_open": video_uploads.opening_output(video_cards),
             "video_accept": video_uploads.allowed_extensions_attr(),
@@ -1083,6 +1114,9 @@ def content_detail(request, workspace_id, post_id):
     publish_channels = []
     can_publish = can_publish_directly(membership)
     if active_tab == "publish":
+        from apps.jrc_video.presentation import content_outputs
+
+        carousel_outputs = {row["output"].pk: row for row in content_outputs(post, request.user, membership)}
         from apps.jrc_video.models import VideoAccount, VideoAsset, VideoProject, VideoVersion
 
         video_project = VideoProject.objects.filter(workspace=workspace).first()
@@ -1121,6 +1155,7 @@ def content_detail(request, workspace_id, post_id):
             publish_channels.append(
                 {
                     "variant": variant,
+                    "content": carousel_outputs.get(variant.pk),
                     "label": variant.output_title,
                     "caption": caption,
                     "scheduled_at": scheduled_at,
@@ -1209,7 +1244,7 @@ def content_detail(request, workspace_id, post_id):
             "can_edit_captions": can_edit_captions,
             "can_rename": can_rename_content(post, membership),
             "channel_error": channel_error,
-            "needs_channel": not post.platform_posts.exists() and active_tab in {"video", "caption", "publish"},
+            "needs_channel": not post.platform_posts.exists() and active_tab in {"content", "caption", "publish"},
             "caption_channels": caption_channels,
             "caption_error": caption_error,
             "publish_channels": publish_channels,

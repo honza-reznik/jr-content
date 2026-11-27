@@ -1,0 +1,43 @@
+{% load version_comments %}
+<section data-thumbnail-tab>
+    <h2 class="text-lg font-semibold text-stone-900">Thumbnails</h2>
+    <p class="mt-1 text-sm text-stone-500">One thumbnail for each video output. The latest version is used for publishing. Thumbnails do not need approval.</p>
+    {% if outputs %}
+    <form method="get" class="thumbnail-output-picker">
+        <input type="hidden" name="tab" value="thumbnails">
+        <label for="thumbnail-output">Output</label>
+        <select id="thumbnail-output" name="output" data-thumbnail-output>{% for output in outputs %}<option value="{{ output.pk }}" {% if output == selected %}selected{% endif %}>{{ output.output_title }}</option>{% endfor %}</select>
+        <button type="submit" class="detail-button" data-thumbnail-output-submit>Open output</button>
+    </form>
+    <div id="thumbnail-{{ selected.pk }}" data-channel-thumbnail>
+    <h3 class="thumbnail-output-title">{{ selected.output_title }}</h3>
+    {% if can_upload %}
+    <form method="post" action="{{ upload_url }}" enctype="multipart/form-data" data-thumbnail-form data-thumbnail-drop data-max-bytes="{{ max_bytes }}" class="thumbnail-upload">
+        {% csrf_token %}<input type="hidden" name="tab" value="thumbnails">
+        <label data-thumbnail-pick class="detail-button"><span>{% if versions %}Upload new version{% else %}Upload thumbnail{% endif %}</span><input type="file" name="image" required accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" class="sr-only" data-thumbnail-input {% if upload_error %}aria-invalid="true"{% endif %}></label>
+        <button type="submit" class="detail-button" data-thumbnail-submit>Upload</button>
+        <p role="status" aria-live="polite" data-thumbnail-status>{% if upload_error %}{{ upload_error }} {% endif %}Drop one JPG, PNG or WebP here, up to 20 MB.</p>
+    </form>
+    {% endif %}
+    <div class="thumbnail-versions">
+    {% for item in versions %}{% with version=item.thumbnail %}
+    <details class="thumbnail-version" data-thumbnail-version="{{ version.pk }}" {% if forloop.first or request.GET.thumbnail_version == version.pk|stringformat:'s' %}open{% endif %}>
+        <summary><span>Version {{ version.number }}{% if forloop.first %} · Latest{% endif %}</span><span class="thumbnail-version-author">{{ version.uploaded_by.display_name|default:'Former member' }} · {{ version.created_at|date:'M j, Y · g:i A' }}</span></summary>
+        <div class="thumbnail-version-content">
+            <a href="{{ version.image.url }}" target="_blank" rel="noopener"><img src="{{ item.url }}" alt="Thumbnail for {{ selected.output_title }}, version {{ version.number }}" loading="lazy" data-thumbnail-image></a>
+            <p class="thumbnail-version-author">{{ version.width }} × {{ version.height }} px · {{ version.size|filesizeformat }}</p>
+            <details class="thumbnail-version-menu"><summary aria-label="Actions for thumbnail version {{ version.number }}">⋯</summary><div>
+                <a href="{{ version.image.url }}" target="_blank" rel="noopener" class="detail-button">Preview</a>
+                {% if item.download_url %}<a href="{{ item.download_url }}" class="detail-button" data-thumbnail-download>Download</a>{% endif %}
+                {% if can_upload %}
+                {% if targets %}<form method="post" action="{{ item.copy_url }}">{% csrf_token %}<label>Use for another output<select name="target" required>{% for target in targets %}<option value="{{ target.pk }}">{{ target.output_title }}</option>{% endfor %}</select></label><button type="submit" class="detail-button">Use for another output</button></form>{% endif %}
+                <form method="post" action="{{ item.trash_url }}" data-thumbnail-trash>{% csrf_token %}<button type="submit" class="detail-button">Move to Trash</button></form>
+                {% endif %}
+            </div></details>
+            {% version_comments 'thumbnails' output=selected.pk thumbnail_version=version.pk %}
+        </div>
+    </details>
+    {% endwith %}{% empty %}<p class="thumbnail-empty">No thumbnail yet. Upload the first version for this output.</p>{% endfor %}
+    </div></div>
+    {% else %}<p class="thumbnail-empty">No video outputs yet. Add a video in the Content / Video tab first.</p>{% endif %}
+</section>

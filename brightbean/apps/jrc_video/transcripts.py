@@ -98,7 +98,11 @@ def delete_file(storage, name):
 @_json
 def transcript(request, workspace_id, post_id, version_id):
     _workspace, membership, post = _context(request, workspace_id, post_id)
-    versions = VideoVersion.objects.filter(video__platform_post__post=post)
+    versions = VideoVersion.objects.filter(
+        video__platform_post__post=post,
+        video__content_item__trashed_at__isnull=True,
+        video__platform_post__trashed_at__isnull=True,
+    )
     version = get_object_or_404(versions, pk=version_id)
     if request.method == "GET":
         if not can_download_version(membership, version.video.platform_post, version):
@@ -126,7 +130,7 @@ def transcript(request, workspace_id, post_id, version_id):
     storage = version.transcript.storage
     try:
         with transaction.atomic():
-            version = get_object_or_404(versions.select_for_update(), pk=version_id)
+            version = get_object_or_404(versions.select_for_update(of=("self",)), pk=version_id)
             old_key = version.transcript.name
             if not deleting:
                 # Unique object keys make concurrent replacement and rollback safe.

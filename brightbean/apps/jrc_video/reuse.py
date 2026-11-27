@@ -76,7 +76,12 @@ def reuse_version(user, workspace, post, membership, version_id, *, target, keep
         raise UploadError("Choose whether to keep the comments.")
     source = (
         VideoVersion.objects.select_related("video__platform_post__social_account")
-        .filter(pk=version_id, video__platform_post__post=post)
+        .filter(
+            pk=version_id,
+            video__platform_post__post=post,
+            video__content_item__trashed_at__isnull=True,
+            video__platform_post__trashed_at__isnull=True,
+        )
         .first()
     )
     if source is None or not _channel_enabled(post, source.video.platform_post):
@@ -95,7 +100,7 @@ def reuse_version(user, workspace, post, membership, version_id, *, target, keep
         locked_post = Post.objects.select_for_update().select_related("workspace").get(pk=post.pk)
         before = reviewed_content(locked_post)
         locked = PlatformPost.objects.select_for_update(of=("self",)).get(pk=output.pk)
-        video = VideoAsset.objects.filter(platform_post=locked).first()
+        video = VideoAsset.objects.filter(platform_post=locked).order_by("content_item__position", "created_at").first()
         body = {"copy_comments": keep_comments}
         if video is None:
             body["asset_name"] = asset_name

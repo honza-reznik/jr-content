@@ -3,7 +3,7 @@ Month view grid - 7 columns, N rows of weeks.
 Context: calendar_weeks, month_name, prev_month, next_month, day_names, unscheduled_drafts, workspace.
 Enhanced with: holidays, custom events, category colors, recurring badges.
 {% endcomment %}
-{% load calendar_drag %}
+{% load calendar_drag jrc_thumbnails %}
 
 {% include "calendar/partials/mobile_agenda.html" %}
 <div class="calendar-desktop-grid bg-white overflow-x-auto" style="animation: slideUp 200ms cubic-bezier(0.16,1,0.3,1) both">
@@ -67,7 +67,9 @@ Enhanced with: holidays, custom events, category colors, recurring badges.
                     {% include "jrc_channels/icon.html" with account=pp.social_account calendar_icon=True %}
                 </span>{% else %}<span class="text-xs text-stone-500">No channel</span>{% endif %}
                 {% with first_media=pp.post.media_attachments.all.0 %}
-                {% if first_media and first_media.media_asset.thumbnail %}
+                {% thumbnail_preview pp.post pp as thumbnail_url %}
+                {% if thumbnail_url %}<img src="{{ thumbnail_url }}" alt="" class="w-5 h-5 rounded object-cover flex-shrink-0" data-calendar-thumbnail>
+                {% elif first_media and first_media.media_asset.thumbnail %}
                 <img src="{{ first_media.media_asset.thumbnail.url }}" alt="" class="w-5 h-5 rounded object-cover flex-shrink-0">
                 {% elif first_media and not first_media.media_asset.is_video %}
                 <img src="{{ first_media.media_asset.file.url }}" alt="" class="w-5 h-5 rounded object-cover flex-shrink-0">
@@ -75,7 +77,7 @@ Enhanced with: holidays, custom events, category colors, recurring badges.
                 <video src="{{ first_media.media_asset.file.url }}#t=0.5" class="w-5 h-5 rounded object-cover flex-shrink-0" muted preload="metadata"></video>
                 {% endif %}
                 {% endwith %}
-                {# P2-B14: each output is its own chip; the format is part of its name ("Shorts · …"). #}<span class="calendar-format-label">{{ pp.format_name }}</span><span class="truncate">{{ pp.post.title|default:pp.post.caption_snippet|truncatechars:28 }}</span>
+                {# P2-B14: each output is its own chip; the format is part of its name ("Shorts · …"). #}<span class="calendar-format-label">{{ pp.format_name }}</span>{% if pp.content_item_count %}<span class="text-xs">{{ pp.content_item_count }} item{{ pp.content_item_count|pluralize }}</span>{% endif %}<span class="truncate">{{ pp.post.title|default:pp.post.caption_snippet|truncatechars:28 }}</span>
                 <span class="calendar-stage-label">{{ pp.pipeline_stage_label }}</span>
                 {% if pp.post.recurrence_rule %}
                 <svg class="w-3 h-3 text-current opacity-50 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>

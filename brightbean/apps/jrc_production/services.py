@@ -61,7 +61,7 @@ def latest_phase_tab(post):
 
     A detail opened without a chosen tab (a board card, the calendar) lands where the work is:
     Publish once every output is approved or later, Approval while anything waits for a decision,
-    Content (the ``video`` tab) once the whole shotlist is checked off (it has been shot), Shotlist
+    Content  once the whole shotlist is checked off (it has been shot), Shotlist
     while it has shots to do, Script once there is a script, otherwise the Concept. Links to a
     specific tab (Copy link) are not affected.
     """
@@ -76,7 +76,7 @@ def latest_phase_tab(post):
     # The thumbnail line belongs to every shotlist; the content has a shotlist once it has a shot.
     lines = list(post.jrc_shotlist_items.values_list("kind", "is_done"))
     if any(kind == ShotlistItem.Kind.ITEM for kind, _done in lines):
-        return "video" if all(done for _kind, done in lines) else "shotlist"
+        return "content" if all(done for _kind, done in lines) else "shotlist"
     has_script = (
         TextVersion.objects.filter(
             document__post=post, document__kind=TextDocument.Kind.SCRIPT, state=TextVersion.State.FINAL
@@ -858,7 +858,6 @@ def set_publication_date(post, platform_post_id, user, scheduled_at):
 @transaction.atomic
 def mark_published_manually(post, platform_post_id, user, *, post_url=""):
     """Record a team's manual publication for one approved channel copy."""
-    from apps.jrc_video.models import VideoAsset, VideoVersion
 
     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
     membership = content_membership(post.workspace, user)
@@ -877,8 +876,9 @@ def mark_published_manually(post, platform_post_id, user, *, post_url=""):
         raise ValidationError(f"This channel cannot be marked as published yet. {reason}")
     if not (child.platform_specific_caption or child.post.caption or "").strip():
         raise ValidationError("Add a caption before marking this content as published.")
-    video = VideoAsset.objects.filter(platform_post=child).select_related("final_version").first()
-    if video and (not video.final_version_id or video.final_version.status != VideoVersion.Status.READY):
+    from apps.jrc_video.carousel import items, ready
+
+    if any(not ready(item) for item in items(child)):
         raise ValidationError("Mark a converted video as final before publishing this channel.")
     post_url = (post_url or "").strip()
     if post_url:

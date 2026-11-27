@@ -418,12 +418,24 @@ def test_an_old_draft_without_predecessor_is_kept_when_it_has_content_but_no_tex
 def test_tab_fragment_is_only_the_panel_and_never_cached_as_the_page(client, workspace, post, user):
     client.force_login(user)
     url = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.pk, "post_id": post.pk})
-    for tab in ("concept", "script", "shotlist", "video", "caption", "approval", "discussion", "publish", "history"):
+    for tab in (
+        "concept",
+        "script",
+        "shotlist",
+        "content",
+        "video",
+        "caption",
+        "approval",
+        "discussion",
+        "publish",
+        "history",
+    ):
         response = client.get(url, {"tab": tab}, HTTP_X_JRC_TAB="1")
         assert response.status_code == 200
         body = response.content.decode()
-        assert "<html" not in body and f'data-tab="{tab}"' in body
-        assert response["X-JRC-Tab"] == tab
+        canonical = "content" if tab == "video" else tab
+        assert "<html" not in body and f'data-tab="{canonical}"' in body
+        assert response["X-JRC-Tab"] == canonical
         assert "X-JRC-Tab" in response["Vary"] and "no-store" in response["Cache-Control"]
     page = client.get(url, {"tab": "caption"})
     body = page.content.decode()

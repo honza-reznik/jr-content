@@ -10,3 +10,25 @@
 [data-thumbnail-pick] { position: relative; }
 [data-thumbnail-input] { top: 0; left: 0; }
 [data-thumbnail-form].is-uploading [data-thumbnail-pick] { opacity: .6; pointer-events: none; }
+/* P2-B29: thumbnail version tiles; CSS is local so no image rebuild is needed. */
+.thumbnail-output-picker { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:20px 0; }
+.thumbnail-output-picker select { max-width:100%; }
+.thumbnail-output-title { font-size:1rem; font-weight:600; margin:16px 0; overflow-wrap:anywhere; }
+.thumbnail-upload { display:flex; flex-wrap:wrap; align-items:center; gap:12px; border:2px dashed #d6d3d1; border-radius:12px; padding:20px; margin-bottom:20px; }
+.thumbnail-upload.is-dragging { border-color:var(--primary-text); background:var(--primary-light); }
+.thumbnail-upload p, .thumbnail-version-author { color:#78716c; font-size:.8rem; }
+.thumbnail-versions { display:grid; gap:14px; }
+.thumbnail-version { border:1px solid #e7e5e4; border-radius:12px; background:#fff; min-width:0; }
+.thumbnail-version > summary { cursor:pointer; padding:16px; font-weight:600; overflow-wrap:anywhere; }
+.thumbnail-version-author { display:block; font-weight:400; margin-top:5px; }
+.thumbnail-version-content { padding:0 16px 16px; }
+.thumbnail-version-content > a > img { display:block; max-width:100%; max-height:260px; border-radius:8px; object-fit:contain; }
+.thumbnail-version-menu { margin:12px 0; }
+.thumbnail-version-menu > summary { display:flex; align-items:center; justify-content:center; list-style:none; cursor:pointer; width:42px; text-align:center; border:1px solid #d6d3d1; border-radius:8px; padding:4px; font-size:20px; }
+.thumbnail-version-menu > div { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:12px 0; }
+.thumbnail-version-menu form { display:flex; flex-wrap:wrap; gap:8px; max-width:100%; }
+.thumbnail-version-menu label { display:grid; gap:4px; min-width:0; max-width:100%; font-size:.8rem; }
+.thumbnail-version-menu select { max-width:100%; }
+.thumbnail-empty { padding:28px 16px; border:1px dashed #d6d3d1; border-radius:12px; margin:20px 0; color:#78716c; }
+
+.thumbnail-version-menu > summary::-webkit-details-marker { display:none; }

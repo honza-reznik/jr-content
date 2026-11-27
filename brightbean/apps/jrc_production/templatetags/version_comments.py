@@ -6,10 +6,15 @@ register = template.Library()
 
 
 @register.inclusion_tag("jrc_production/_version_comments.html", takes_context=True)
-def version_comments(context, kind, output="", output_format=""):
+def version_comments(context, kind, output="", output_format="", thumbnail_version=""):
     return {
         **panel_context(
-            context["post"], context["request"].user, kind, platform_post=str(output or ""), output_format=output_format
+            context["post"],
+            context["request"].user,
+            kind,
+            platform_post=str(output or ""),
+            output_format=output_format,
+            thumbnail_version=str(thumbnail_version or ""),
         ),
         "request": context["request"],
         "csrf_token": context["csrf_token"],

@@ -1,6 +1,8 @@
 # JR Content: přidáno 2026-11-04 (blok P1-B10), AGPL-3.0.
 """Upload and download of channel thumbnails; bytes are read only via the P1-B03 file gateway."""
 
+from uuid import UUID
+
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -17,7 +19,7 @@ from apps.workspaces.models import Workspace
 from . import services
 from .models import ChannelThumbnail
 
-RETURN_TABS = {"caption", "publish"}
+RETURN_TABS = {"thumbnails", "publish"}
 
 
 def _context(request, workspace_id, post_id, platform_post_id):
@@ -44,9 +46,45 @@ def upload(request, workspace_id, post_id, platform_post_id):
         notice = review_return_notice(thumbnail.returned, "thumbnail")
         messages.success(request, f"Thumbnail uploaded as version {thumbnail.number}. {notice}".strip())
     tab = request.POST.get("tab")
-    tab = tab if tab in RETURN_TABS else "caption"
+    tab = tab if tab in RETURN_TABS else "thumbnails"
     detail = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.id, "post_id": post.id})
-    return redirect(f"{detail}?tab={tab}#thumbnail-{variant.id}")
+    return redirect(f"{detail}?tab={tab}&output={variant.id}#thumbnail-{variant.id}")
+
+
+@login_required
+@require_POST
+def copy(request, workspace_id, post_id, platform_post_id, thumbnail_id):
+    _workspace, _membership, post, variant = _context(request, workspace_id, post_id, platform_post_id)
+    thumbnail = get_object_or_404(ChannelThumbnail, pk=thumbnail_id, post=post, platform_post=variant)
+    try:
+        target_id = UUID(request.POST.get("target", ""))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise Http404 from exc
+    target = get_object_or_404(post.platform_posts, pk=target_id)
+    try:
+        saved = services.copy_thumbnail(thumbnail, target, request.user)
+    except ChannelThumbnail.DoesNotExist as exc:
+        raise Http404 from exc
+    except ValidationError as exc:
+        messages.error(request, " ".join(exc.messages))
+    else:
+        messages.success(request, f"Thumbnail copied as version {saved.number} for {target.output_title}.")
+    detail = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace_id, "post_id": post_id})
+    return redirect(f"{detail}?tab=thumbnails&output={target.pk}")
+
+
+@login_required
+@require_POST
+def trash(request, workspace_id, post_id, platform_post_id, thumbnail_id):
+    _workspace, _membership, post, variant = _context(request, workspace_id, post_id, platform_post_id)
+    thumbnail = get_object_or_404(ChannelThumbnail, pk=thumbnail_id, post=post, platform_post=variant)
+    try:
+        services.trash_thumbnail(thumbnail, request.user)
+    except ChannelThumbnail.DoesNotExist as exc:
+        raise Http404 from exc
+    messages.success(request, f"Thumbnail version {thumbnail.number} moved to Trash.")
+    detail = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace_id, "post_id": post_id})
+    return redirect(f"{detail}?tab=thumbnails&output={variant.pk}")
 
 
 @login_required

@@ -52,5 +52,5 @@ def comment_event(request):
     with transaction.atomic():
         _, created = VideoCommentReceipt.objects.get_or_create(comment_id=comment_id)
         if created:
-            notify_client_comment(post, account.user, tab="video", isolate=False)
+            notify_client_comment(post, account.user, tab="content", isolate=False)
     return HttpResponse(status=204)

@@ -203,18 +203,55 @@ def start_upload(user, workspace, post, membership, *, channel, filename, size, 
     if browser_type and not str(browser_type).lower().startswith("video/"):
         raise UploadError("Choose a video file.")
     project = _accounts_ready(user, workspace)
-    variant = _resolve_platform_post(post, channel)
+    from apps.approvals.edits import return_edited_to_review, reviewed_content
+    from apps.composer.models import Post
+
+    from .carousel import allows_carousel
+    from .models import ContentItem
+
+    channel = str(channel or "")
+    append = channel.startswith("append:")
+    selected = None
+    if channel.startswith("item:"):
+        try:
+            selected = ContentItem.objects.select_related("platform_post").get(
+                pk=channel[5:],
+                platform_post__post=post,
+                platform_post__trashed_at__isnull=True,
+                kind="video",
+                trashed_at__isnull=True,
+            )
+        except (ContentItem.DoesNotExist, ValueError):
+            raise UploadError("Item not found.", 404) from None
+        channel = str(selected.platform_post_id)
+    variant = _resolve_platform_post(post, channel[7:] if append else channel)
     # P2-B14: each output has its own FreeFrame asset; the name tells two outputs of one channel apart.
     asset_name = f"{post.title or 'Content'} · {variant.output_title}"[:200]
 
     with transaction.atomic():
+        Post.objects.select_for_update().get(pk=post.pk)
+        before = reviewed_content(post)
         # One upload start per channel at a time; held across the FreeFrame calls on purpose.
         locked = PlatformPost.objects.select_for_update(of=("self",)).get(pk=variant.pk)
+        if append and not allows_carousel(variant):
+            raise UploadError("This format allows only one video.", 409)
         if VideoVersion.objects.filter(
             video__platform_post=locked, uploaded_by=user, status=VideoVersion.Status.UPLOADING
         ).exists():
             raise UploadError("You already have an unfinished upload for this channel. Continue or discard it.", 409)
-        video = VideoAsset.objects.filter(platform_post=locked).first()
+        video = (
+            selected.video
+            if selected
+            else (
+                None
+                if append
+                else VideoAsset.objects.filter(platform_post=locked)
+                .order_by("content_item__position", "created_at")
+                .first()
+            )
+        )
+        if selected and not ContentItem.objects.filter(pk=selected.pk, trashed_at__isnull=True).exists():
+            raise UploadError("Item not found.", 404)
         body = {
             "project_id": str(project.ff_project_id),
             "asset_name": asset_name,
@@ -287,6 +324,7 @@ def start_upload(user, workspace, post, membership, *, channel, filename, size, 
             except Exception as exc:
                 logger.error("Could not compensate FreeFrame upload %s after local write failed: %s", ff_version, exc)
             raise
+        return_edited_to_review(post, before)
     return {
         "version": str(version.pk),
         "number": version.number,
@@ -314,6 +352,7 @@ def _own_version(user, workspace, post, version_id, *, uploading=True):
     version = (
         VideoVersion.objects.select_related("video__platform_post")
         .filter(pk=version_id, video__platform_post__post=post, video__platform_post__post__workspace=workspace)
+        .filter(video__content_item__trashed_at__isnull=True, video__platform_post__trashed_at__isnull=True)
         .first()
     )
     # 404 for strangers' versions as well: nothing tells whether the id exists.
@@ -622,16 +661,32 @@ def channel_cards(user, post, membership):
     editor = can_upload(post, membership)
     marker = can_mark_final(post, membership)
     project = VideoProject.objects.filter(workspace=post.workspace).first()
-    videos = {
-        video.platform_post_id: video
-        for video in VideoAsset.objects.filter(platform_post__post=post)
-        .select_related("final_version", "final_by")
-        .prefetch_related("versions__uploaded_by")
-    }
+    from .carousel import allows_carousel, items
+
     outputs = enabled_outputs(post)
     cards = []
+    targets = []
     for variant in outputs:
-        video = videos.get(variant.pk)
+        active = [i for i in items(variant) if i.kind == "video"]
+        for index, item in enumerate(active, 1):
+            targets.append(
+                (
+                    variant,
+                    item.video,
+                    "item:" + str(item.pk),
+                    variant.output_title + (f" · Video {index}" if len(active) > 1 else ""),
+                )
+            )
+        if not active or (editor and allows_carousel(variant)):
+            targets.append(
+                (
+                    variant,
+                    None,
+                    ("append:" if active or items(variant).exists() else "") + str(variant.pk),
+                    ("Add video · " if active or items(variant).exists() else "") + variant.output_title,
+                )
+            )
+    for variant, video, key, label in targets:
         rows = list(video.versions.all()) if video else []
         percents = _progress(rows)
         versions = [_version_row(v, user, percents.get(v.pk)) for v in rows]
@@ -654,8 +709,10 @@ def channel_cards(user, post, membership):
         final = video.final_version if video and video.final_version_id else None
         cards.append(
             {
-                "key": str(variant.pk),
-                "label": variant.output_title,
+                "key": key,
+                "output_key": str(variant.pk),
+                "upload_key": ("item:" + str(video.content_item.pk)) if video else key,
+                "label": label,
                 "can_upload": editor,
                 "can_mark_final": marker,
                 # The viewer address inside FreeFrame; the version is added by the page (?version=).

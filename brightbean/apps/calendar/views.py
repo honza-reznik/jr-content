@@ -16,7 +16,9 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
 from apps.common.validators import is_valid_hex_color
+from apps.composer.managers import with_content_item_counts
 from apps.composer.models import ContentCategory, PlatformPost, Post
+from apps.jrc_thumbnails.models import ChannelThumbnail
 from apps.members.access import effective_workspace_membership
 from apps.members.decorators import require_permission
 from apps.members.models import WorkspaceMembership
@@ -208,6 +210,13 @@ def _get_filtered_platform_posts(workspace, request):
         # would fire its own media_attachments + media_asset queries (N+1) on
         # every month/week/day render.
         .prefetch_related("post__media_attachments__media_asset")
+        .prefetch_related(
+            Prefetch(
+                "post__jrc_thumbnails",
+                queryset=ChannelThumbnail.objects.select_related("platform_post__social_account__jrc_channel"),
+                to_attr="thumbnail_previews",
+            )
+        )
         .prefetch_related("post__platform_posts")
         .annotate(
             effective_at=Coalesce(
@@ -285,9 +294,9 @@ def _channel_less_calendar_rows(workspace, request, first_date, last_date):
 
 def _enabled_platform_posts():
     """Visible variants from explicitly enabled workspace channels."""
-    return PlatformPost.objects.filter(social_account__jrc_channel__is_enabled=True).select_related(
-        "post", "post__jrc_production", "social_account", "social_account__jrc_channel"
-    )
+    return with_content_item_counts(
+        PlatformPost.objects.filter(social_account__jrc_channel__is_enabled=True)
+    ).select_related("post", "post__jrc_production", "social_account", "social_account__jrc_channel")
 
 
 def _stage_for_calendar(post):
@@ -589,6 +598,7 @@ def _get_publish_context(workspace, request):
 
 def _apply_pp_publish_filters(qs, request):
     """Apply channel and tag filters to a PlatformPost queryset."""
+    qs = with_content_item_counts(qs)
     channels = _get_channel_filters(request)
     if "none" in request.GET.getlist("channel") and not channels:
         return qs.none()
@@ -663,6 +673,13 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
             PlatformPost.objects.filter(post__workspace_id=workspace.id, status="scheduled")
             .select_related("post__author", "social_account", "social_account__jrc_channel")
             .prefetch_related("post__media_attachments__media_asset")
+            .prefetch_related(
+                Prefetch(
+                    "post__jrc_thumbnails",
+                    queryset=ChannelThumbnail.objects.select_related("platform_post__social_account__jrc_channel"),
+                    to_attr="thumbnail_previews",
+                )
+            )
             .annotate(effective_at=Coalesce("scheduled_at", "post__scheduled_at"))
             .order_by("effective_at", "-post__created_at")
         )
@@ -674,6 +691,13 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
             PlatformPost.objects.filter(post__workspace_id=workspace.id, status="draft")
             .select_related("post__author", "social_account", "social_account__jrc_channel")
             .prefetch_related("post__media_attachments__media_asset")
+            .prefetch_related(
+                Prefetch(
+                    "post__jrc_thumbnails",
+                    queryset=ChannelThumbnail.objects.select_related("platform_post__social_account__jrc_channel"),
+                    to_attr="thumbnail_previews",
+                )
+            )
             .order_by("-post__updated_at")
         )
         platform_posts = _apply_pp_publish_filters(platform_posts, request)
@@ -691,6 +715,13 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
             )
             .select_related("post__author", "social_account", "social_account__jrc_channel")
             .prefetch_related("post__media_attachments__media_asset")
+            .prefetch_related(
+                Prefetch(
+                    "post__jrc_thumbnails",
+                    queryset=ChannelThumbnail.objects.select_related("platform_post__social_account__jrc_channel"),
+                    to_attr="thumbnail_previews",
+                )
+            )
             .order_by("-post__scheduled_at", "-post__created_at")
         )
         platform_posts = _apply_pp_publish_filters(platform_posts, request)
