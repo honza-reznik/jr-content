@@ -242,11 +242,12 @@ def test_reverse_refuses_before_losing_images_or_comment_links(setup, output, us
     try:
         with pytest.raises(RuntimeError, match="Cannot reverse carousel"):
             MigrationExecutor(connection).migrate([("approvals", "0008_remove_postcomment_comment_one_version_type")])
-        comment.refresh_from_db()
-        assert comment.image_version_id == version.pk
-        assert ImageVersion.objects.filter(pk=version.pk).exists()
     finally:
+        # The refusal comes at approvals 0009; the later thumbnail migration (P2-B29) was already reversed.
         MigrationExecutor(connection).migrate(latest)
+    comment.refresh_from_db()
+    assert comment.image_version_id == version.pk
+    assert ImageVersion.objects.filter(pk=version.pk).exists()
 
 
 @pytest.fixture
