@@ -161,6 +161,8 @@ def restore_trashed(user, token, *, expected=None):
     if row is None or row["date"].isoformat() != change["date"]:
         raise ValidationError("This item has changed since it was moved to Trash. Check its current state.")
     manager(row["id"], user)
+    if kind == "content":
+        return "Content restored from Trash without a publication schedule."
     return f"{label} restored from Trash."
 
 

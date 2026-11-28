@@ -187,6 +187,26 @@ def test_undo_restores_exactly_the_trashed_items(workspace, user, channel, clien
     assert pipeline_stage(Post.objects.get(pk=posts[0].pk)) == "idea"
 
 
+def test_undo_trash_for_ready_content_explains_lost_date(workspace, user, channel, client):
+    post = create_content(
+        workspace,
+        "Ready for publication",
+        user,
+        stage="ready",
+        publish_at=timezone.now() + timedelta(days=2),
+        social_account_ids=[channel.pk],
+    )
+    trashed = batch(client, user, [post], "trash")[0]
+    assert trashed["ok"] and trashed["clears_publication_date"]
+
+    restored = batch(client, user, [post], "restore", items=[{"id": str(post.pk), "token": trashed["trash_undo"]}])[0]
+    assert restored["ok"]
+    assert restored["message"] == "Content restored from Trash without a publication schedule."
+    post.refresh_from_db()
+    assert post.scheduled_at is None
+    assert post.platform_posts.get().scheduled_at is None
+
+
 def test_board_has_selection_bar_and_no_checkboxes(workspace, user, channel, client):
     create_content(workspace, "Pick me", user, social_account_ids=[channel.pk])
     client.force_login(user)

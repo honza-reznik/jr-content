@@ -257,11 +257,17 @@ class F8CalendarIntegrationTests(TestCase):
         css = (Path(__file__).parent / "static/calendar/layout.css").read_text()
         self.assertRegex(
             css,
-            r"min-width: 768px\)\s*\{\s*\.calendar-toolbar \{[^}]*position: sticky; "
-            r"top: var\(--jrc-notices-offset, -16px\);",
+            r"min-width: 768px\)\s*\{\s*\.calendar-layout \{ --calendar-toolbar-top: var\(--jrc-notices-offset, -16px\); \}"
+            r"\s*\.calendar-toolbar \{[^}]*position: sticky; top: var\(--calendar-toolbar-top\);",
         )
         self.assertRegex(
-            css, r"min-width: 1024px\)\s*\{\s*\.calendar-toolbar \{ top: var\(--jrc-notices-offset, -24px\); \}"
+            css,
+            r"min-width: 1024px\)\s*\{\s*\.calendar-layout \{ --calendar-toolbar-top: var\(--jrc-notices-offset, -24px\); \}",
+        )
+        self.assertRegex(
+            css,
+            r"\.calendar-week-heading \{[^}]*position: sticky; "
+            r"top: calc\(var\(--calendar-toolbar-top\) \+ var\(--calendar-toolbar-height, 0px\)\);",
         )
         self.assertRegex(
             css, r"max-width: 767px\)\s*\{[^}]*\.cal-filters-scroll,\s*\.publish-list-filters \{[^}]*flex-wrap: wrap;"

@@ -193,9 +193,12 @@ def batch(request):
                     elif previous != item.get("expected_stage"):
                         raise ValidationError("This content changed. Refresh the board and try again.")
                     elif action == "trash":
+                        clears_date = previous == PipelineStage.READY and post.scheduled_at is not None
                         trashed = trash_content(post, request.user)
                         if ticket := trash_ticket("content", trashed, trashed, membership):
                             result["trash_undo"] = ticket["token"]
+                            if clears_date:
+                                result["clears_publication_date"] = True
                         message = "Moved to Trash."
                     else:
                         from .views import _publish_at

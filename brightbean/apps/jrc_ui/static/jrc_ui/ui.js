@@ -268,15 +268,17 @@
     function position() {
       if (list.hidden) return;
       if (!select.isConnected || !trigger.getClientRects().length) { close(false); return; }
-      const rect = trigger.getBoundingClientRect(), edge = 8;
-      const width = Math.min(Math.max(rect.width, 220), innerWidth - edge * 2);
-      const below = innerHeight - rect.bottom - edge, above = rect.top - edge;
+      const rect = trigger.getBoundingClientRect();
+      const edge = innerWidth < 1024 ? 16 : 8, gap = 4;
+      const preferredWidth = select.hasAttribute('data-jrc-select-fit') ? rect.width : Math.max(rect.width, 220);
+      const width = Math.min(preferredWidth, innerWidth - edge * 2);
+      const below = innerHeight - rect.bottom - edge - gap, above = rect.top - edge - gap;
       const up = below < 180 && above > below;
       list.style.width = `${width}px`;
       list.style.left = `${Math.max(edge, Math.min(rect.left, innerWidth - width - edge))}px`;
-      list.style.maxHeight = `${Math.max(40, Math.min(320, up ? above : below))}px`;
-      list.style.top = up ? 'auto' : `${rect.bottom + 4}px`;
-      list.style.bottom = up ? `${innerHeight - rect.top + 4}px` : 'auto';
+      list.style.maxHeight = `${Math.max(0, Math.min(320, up ? above : below))}px`;
+      list.style.top = up ? 'auto' : `${rect.bottom + gap}px`;
+      list.style.bottom = up ? `${innerHeight - rect.top + gap}px` : 'auto';
     }
     function open() {
       sync(); if (trigger.disabled) return;
@@ -405,13 +407,24 @@
     refresh: root => { scan(root || document); (root || document).querySelectorAll('select').forEach(select => selects.get(select)?.sync()); } };
   const start = () => {
     const host = noticeHost();
-    // Keep a page's sticky toolbar below the notice stack when both share a scroll container.
-    const scrollArea = host.closest('main');
-    if (scrollArea) new ResizeObserver(([entry]) => {
-      const height = entry.contentRect.height;
-      if (height) scrollArea.style.setProperty('--jrc-notices-offset', `${height + 6}px`);
-      else scrollArea.style.removeProperty('--jrc-notices-offset');
-    }).observe(host);
+    const scrollArea = host.closest('main[data-jrc-app-main]');
+    if (scrollArea) {
+      const desktop = matchMedia('(min-width: 1024px)');
+      const offset = () => {
+        if (desktop.matches && host.offsetHeight) {
+          scrollArea.style.setProperty('--jrc-notices-offset', `${host.offsetHeight + 6}px`);
+        } else scrollArea.style.removeProperty('--jrc-notices-offset');
+      };
+      const place = () => {
+        // On phones notices reserve space between the navigation and the scrolling content.
+        if (desktop.matches) scrollArea.prepend(host);
+        else scrollArea.before(host);
+        offset();
+      };
+      desktop.addEventListener('change', place);
+      new ResizeObserver(offset).observe(host);
+      place();
+    }
     scan(document);
     try {
       const stored = sessionStorage.getItem(flashKey);

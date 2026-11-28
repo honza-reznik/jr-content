@@ -50,6 +50,28 @@ def _detail_url(workspace, post, tab="script"):
     )
 
 
+@pytest.mark.parametrize(
+    ("name", "email", "author_label"),
+    [
+        ("Alex Morgan", "a" * 64 + "@example.invalid", "Alex Morgan"),
+        ("", "a" * 64 + "@example.invalid", "Unknown author"),
+        ("", "alex@example.invalid", "alex"),
+    ],
+)
+def test_content_detail_author_uses_name_or_readable_fallback(client, workspace, user, name, email, author_label):
+    author = User.objects.create_user(email=email, name=name)
+    post = create_content(workspace, "Older content", user)
+    post.author = author
+    post.save(update_fields=["author"])
+    client.force_login(user)
+
+    response = client.get(_detail_url(workspace, post))
+
+    assert response.status_code == 200
+    assert f" by {author_label}</p>" in response.content.decode()
+    assert "a" * 64 not in response.content.decode()
+
+
 def test_workspace_admin_can_view_content_tabs_and_combined_history(client, workspace, user, content_with_history):
     post = content_with_history
     WorkspaceMembership.objects.filter(user=user, workspace=workspace).update(workspace_role="manager")

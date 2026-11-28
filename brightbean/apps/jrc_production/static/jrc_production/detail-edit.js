@@ -101,7 +101,7 @@ if (stageField && window.jrcStageMove) {
     function showResult(row) {
         if (row.ok && row.changed !== false) { reloadDetail(row); return; }
         revert();
-        ui.toast({ title: row.message, tone: row.ok ? "info" : "error" });
+        if (!row.dismissed) ui.toast({ title: row.message, tone: row.ok ? "info" : "error" });
     }
     try {
         const stored = sessionStorage.getItem(STAGE_NOTICE);

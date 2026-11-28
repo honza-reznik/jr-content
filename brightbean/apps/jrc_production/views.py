@@ -1310,6 +1310,16 @@ def content_detail(request, workspace_id, post_id):
 
     # P2-B25 (JRC-48): the Stage field offers what a drag on the board would.
     stage_moves = [] if fragment else allowed_stage_moves(post, membership)
+    author_name = ""
+    if post.author:
+        author_name = post.author.name.strip()
+        if not author_name:
+            # Anonymized backups store the email's SHA-256 hash as its local part.
+            author_name = (
+                "Unknown author"
+                if re.fullmatch(r"[0-9a-f]{64}@example\.invalid", post.author.email, re.IGNORECASE)
+                else post.author.display_name
+            )
     response = render(
         request,
         "jrc_production/_detail_panel.html" if fragment else "jrc_production/content_detail.html",
@@ -1319,6 +1329,7 @@ def content_detail(request, workspace_id, post_id):
             **shotlist_ctx,
             "workspace": workspace,
             "post": post,
+            "content_author_name": author_name,
             "pipeline_stage": pipeline_stage(post),
             "pipeline_stage_label": PipelineStage(pipeline_stage(post)).label,
             "stage_choices": PipelineStage.choices,
