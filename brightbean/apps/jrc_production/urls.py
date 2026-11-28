@@ -17,6 +17,7 @@ urlpatterns = [
     path("board/actions/", board_actions.batch, name="board_actions"),
     path("board/trash/", trash_views.trash, name="trash"),
     path("board/trash/action/", trash_views.action, name="trash_action"),
+    path("board/trash/undo/", trash_views.undo, name="trash_undo"),
     path(
         "workspace/<uuid:workspace_id>/content/<uuid:post_id>/proposed-date/", views.proposed_date, name="proposed_date"
     ),

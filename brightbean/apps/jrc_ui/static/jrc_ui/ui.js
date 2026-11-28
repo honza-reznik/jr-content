@@ -9,7 +9,7 @@
     return element;
   };
 
-  // A single lifecycle for server-rendered, inline and event-driven messages.
+  // A single surface and lifecycle for server-rendered and event-driven messages.
   const notices = new WeakMap();
   function dismiss(element) {
     clearTimeout(notices.get(element));
@@ -32,20 +32,84 @@
     }
     if (!error) notices.set(element, setTimeout(() => dismiss(element), 60000));
   }
+  const messages = new WeakMap();
   function message(element, text, tone = 'info') {
     if (!element) return;
-    element.textContent = text || '';
-    if (text) notice(element, { tone }); else dismiss(element);
+    if (element.classList.contains('jrc-toast')) {
+      if (!text) { dismiss(element); return; }
+      element.textContent = text;
+      notice(element, { tone });
+      return;
+    }
+    element.hidden = true;
+    const previous = messages.get(element);
+    if (previous?.isConnected && !previous.hidden) {
+      if (previous.dataset.jrcNotice === 'error') {
+        if (!text || (tone === 'error' && previous.firstElementChild.textContent === text)) return;
+      } else {
+        dismiss(previous);
+      }
+    }
+    if (text) messages.set(element, toast({ title: text, tone }));
   }
-  function toast(detail) {
-    if (typeof detail === 'string') detail = { title: detail };
+
+  function noticeHost() {
     let host = document.getElementById('jrc-notices');
     if (!host) {
       host = create('div', 'jrc-notices'); host.id = 'jrc-notices';
-      document.body.append(host);
+      (document.querySelector('main') || document.body).prepend(host);
     }
+    return host;
+  }
+
+  function addAction(box, action, control = create('button', 'jrc-toast-action')) {
+    control.type = 'button';
+    if (!control.isConnected) box.append(control);
+    const icon = action.label === 'Undo' ? create('span', 'jrc-undo-icon', '↶') : null;
+    if (icon) icon.setAttribute('aria-hidden', 'true');
+    control.replaceChildren(...(icon ? [icon, ' Undo'] : [action.label]));
+    control.addEventListener('click', async () => {
+      control.disabled = true;
+      try { if (await action.run() !== false) dismiss(box); }
+      catch (error) { toast({ title: error.message || 'Could not complete the action.', tone: 'error' }); }
+      finally { control.disabled = false; }
+    });
+  }
+
+  async function restoreTrash(ticket) {
+    const endpoint = new URL(ticket.url, location.href);
+    if (endpoint.origin !== location.origin) throw new Error('Could not restore the item.');
+    const csrf = document.querySelector('[name=csrfmiddlewaretoken]')?.value
+      || document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/)?.[1] || '';
+    const response = await fetch(endpoint, {
+      method: 'POST', credentials: 'same-origin', signal: AbortSignal.timeout(15000),
+      headers: { 'X-CSRFToken': csrf, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ token: ticket.token }),
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok || !result?.message) throw new Error(result?.error || 'Could not restore the item. Check your access and try again.');
+    return result.message;
+  }
+
+  const flashKey = 'jrc-flash-notices';
+  function flash(detail) {
+    try { sessionStorage.setItem(flashKey, JSON.stringify(detail)); } catch { /* Storage can be disabled. */ }
+  }
+
+  function trashUndo(ticket, onRestored = null) {
+    return { label: 'Undo', async run() {
+      const title = await restoreTrash(ticket);
+      if (onRestored) await onRestored(title);
+      else toast({ title, tone: 'success' });
+    } };
+  }
+
+  function toast(detail) {
+    if (typeof detail === 'string') detail = { title: detail };
+    const host = noticeHost();
     const box = create('div', 'jrc-toast');
-    box.append(create('strong', '', detail.title || ''), create('p', '', detail.body || ''));
+    if (detail.title) box.append(create('strong', '', detail.title));
+    if (detail.body) box.append(create('p', '', detail.body));
     for (const item of detail.links || []) {
       try {
         const url = new URL(item.url, location.href);
@@ -53,17 +117,12 @@
         const link = create('a', '', item.label); link.href = url.href; box.append(link);
       } catch { /* Invalid links are omitted. */ }
     }
-    for (const action of detail.actions || []) {
-      const control = create('button', 'jrc-toast-action', action.label); control.type = 'button';
-      control.addEventListener('click', async () => {
-        control.disabled = true;
-        try { await action.run(); dismiss(box); }
-        catch (error) { message(box, error.message || 'Could not complete the action.', 'error'); }
-        finally { control.disabled = false; }
-      });
-      box.append(control);
-    }
-    host.append(box);
+    for (const action of detail.actions || []) addAction(box, action);
+    if (detail.trashUndo) addAction(box, trashUndo(detail.trashUndo, title => {
+      flash({ title, tone: 'success' });
+      location.reload();
+    }));
+    host.prepend(box);
     notice(box, { tone: detail.tone || 'info' });
     // Toasts are disposable; inline surfaces stay in place for the next message.
     new MutationObserver((_, observer) => {
@@ -92,7 +151,7 @@
       }
       if (options.content) body.append(options.content);
       const actions = create('div', 'jrc-dialog-actions');
-      const cancel = create('button', 'jrc-dialog-cancel', 'Cancel'); cancel.type = 'button';
+      const cancel = create('button', 'jrc-dialog-cancel', options.cancelLabel || 'Cancel'); cancel.type = 'button';
       const accept = create('button', options.danger === false || options.alert ? 'jrc-primary' : 'jrc-danger', options.confirmLabel || (options.alert ? 'OK' : 'Confirm'));
       accept.type = 'button';
       cancel.addEventListener('click', () => dialog.close('cancel'));
@@ -167,7 +226,7 @@
       wrapper.hidden = select.hidden || select.classList.contains('hidden') || select.style.display === 'none';
       wrapper.classList.toggle('hidden', select.classList.contains('hidden'));
       wrapper.classList.toggle('is-selected', select.classList.contains('cal-filter-select') && selected.some(option => option.value !== ''));
-      if (select.validity.valid && validationNotice) { dismiss(validationNotice); validationNotice = null; }
+      if (select.validity.valid && validationNotice) validationNotice = null;
       if (!list.hidden) render();
     }
     function render() {
@@ -296,7 +355,15 @@
     root.querySelectorAll('select').forEach(enhance);
     const pending = root.matches?.('[data-jrc-notice]') ? [root] : [];
     pending.push(...root.querySelectorAll('[data-jrc-notice]'));
-    for (const element of pending) if (!notices.has(element) && !element.querySelector('.jrc-notice-close')) notice(element, { tone: element.dataset.jrcNotice });
+    for (const element of pending) {
+      if (element.querySelector('.jrc-notice-close')) continue;
+      const undo = element.querySelector('[data-jrc-trash-undo]');
+      if (undo) addAction(element, trashUndo(undo.dataset, title => {
+        flash({ title, tone: 'success' });
+        location.reload();
+      }), undo);
+      notice(element, { tone: element.dataset.jrcNotice });
+    }
   }
   document.addEventListener('pointerdown', event => {
     if (activeSelect && !event.target.closest('.jrc-select-list, .jrc-select')) activeSelect.close(false);
@@ -333,11 +400,24 @@
     } finally { pendingForms.delete(form); }
   }, true);
   window.addEventListener('htmx-error', event => toast({ title: event.detail.message, tone: 'error' }));
-  document.addEventListener('showToast', event => toast(event.detail));
-  window.jrcUI = { confirm: ask, prompt: (text, value = "") => ask(text, { title: "Rename version", input: value, inputLabel: "Version name", confirmLabel: "Save", danger: false }), dialog: (title, content) => ask("", { title, content, alert: true, confirmLabel: "Close" }), alert: text => ask(text, { alert: true }), message, notice, toast,
+  document.addEventListener('showToast', event => toast(event.detail), true);
+  window.jrcUI = { confirm: ask, prompt: (text, value = "") => ask(text, { title: "Rename version", input: value, inputLabel: "Version name", confirmLabel: "Save", danger: false }), dialog: (title, content) => ask("", { title, content, alert: true, confirmLabel: "Close" }), alert: text => ask(text, { alert: true }), message, notice, toast, flash, trashUndo,
     refresh: root => { scan(root || document); (root || document).querySelectorAll('select').forEach(select => selects.get(select)?.sync()); } };
   const start = () => {
+    const host = noticeHost();
+    // Keep a page's sticky toolbar below the notice stack when both share a scroll container.
+    const scrollArea = host.closest('main');
+    if (scrollArea) new ResizeObserver(([entry]) => {
+      const height = entry.contentRect.height;
+      if (height) scrollArea.style.setProperty('--jrc-notices-offset', `${height + 6}px`);
+      else scrollArea.style.removeProperty('--jrc-notices-offset');
+    }).observe(host);
     scan(document);
+    try {
+      const stored = sessionStorage.getItem(flashKey);
+      sessionStorage.removeItem(flashKey);
+      if (stored) toast(JSON.parse(stored));
+    } catch { /* Storage can be disabled. */ }
     new MutationObserver(records => {
       for (const record of records) {
         for (const node of record.addedNodes) scan(node);

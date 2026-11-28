@@ -19,19 +19,7 @@
         </button>
     </div>
 
-    {# Flash messages — success / error from the issue + revoke flows. #}
-    {% if messages %}
-    <div class="mb-6 space-y-2">
-        {% for message in messages %}
-        <div data-jrc-notice="{% if message.level >= 40 %}error{% else %}info{% endif %}" role="{% if message.level >= 40 %}alert{% else %}status{% endif %}" class="rounded-lg px-4 py-3 text-sm"
-             style="background: var({% if message.tags == 'error' %}--error-soft, #FEE2E2{% else %}--surface-1, #F3F4F6{% endif %});
-                    color: var(--text-primary);
-                    border: 1px solid var({% if message.tags == 'error' %}--error-500, #EF4444{% else %}--border{% endif %});">
-            {{ message }}
-        </div>
-        {% endfor %}
-    </div>
-    {% endif %}
+
 
     {% if revoked_count %}
     <div class="flex justify-end mb-3 text-xs">

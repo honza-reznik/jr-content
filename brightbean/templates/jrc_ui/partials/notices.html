@@ -1,0 +1,7 @@
+<div id="jrc-notices" class="jrc-notices">
+    {% for message in messages %}
+    <div data-jrc-notice="{% if message.level >= 40 %}error{% elif message.level == 25 %}success{% else %}info{% endif %}" role="{% if message.level >= 40 %}alert{% else %}status{% endif %}" class="jrc-toast">
+        {{ message }}
+    </div>
+    {% endfor %}
+</div>

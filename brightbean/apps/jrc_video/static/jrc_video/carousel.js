@@ -14,16 +14,20 @@
       try {
         if (window.jrcAutosave && !(await window.jrcAutosave.canLeave())) return false;
         const headers = {"X-CSRFToken": root.dataset.csrf};
-        if (body.action === "reorder") headers.Accept = "application/json";
+        headers.Accept = "application/json";
         const response = await fetch(root.dataset.action, {method: "POST", body: data, credentials: "same-origin", headers});
         if (!response.ok || (body.action === "reorder" && response.status !== 204)) {
           const details = response.headers.get("Content-Type")?.includes("application/json") ? await response.json() : null;
           throw new Error(details?.error || "The items could not be updated. Reload and try again.");
         }
+        if (body.action === "trash") {
+          const result = await response.json();
+          window.jrcUI.flash({ title: result.message, tone: "success", trashUndo: result.undo });
+        }
         // Rebuild item labels, players, upload targets and the detail's stage together.
         location.reload();
         return true;
-      } catch (failure) { error.textContent = failure.message; return false; }
+      } catch (failure) { window.jrcUI.message(error, failure.message, "error"); return false; }
       finally { busy = false; }
     }
     async function move(item, before) {

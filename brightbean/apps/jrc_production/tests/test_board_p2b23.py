@@ -383,3 +383,39 @@ def test_controls_are_one_row_with_help_behind_question_mark(workspace, user, cl
         assert part in bar, part
     assert '<p id="board-help" class="board-help" hidden>' in html
     assert "Apply filters" not in html and "Search all content" not in html
+
+
+def test_undo_bulk_move_restores_each_original_stage_and_refuses_stale_state(workspace, user, channel, client):
+    first = create_content(workspace, "Idea", user, social_account_ids=[channel.pk])
+    second = create_content(workspace, "Script", user, stage="script", social_account_ids=[channel.pk])
+    third = create_content(workspace, "Changed since move", user, social_account_ids=[channel.pk])
+    results = batch(client, user, [first, second, third], "move", stage="shooting")
+    assert all(row["ok"] and row["undo"] for row in results)
+    batch(client, user, [Post.objects.get(pk=third.pk)], "move", stage="editing")
+
+    undo = {
+        "action": "undo_move",
+        "items": [{"id": row["id"], "token": row["undo"]} for row in results],
+    }
+    results = client.post(ACTIONS, undo, content_type="application/json").json()["results"]
+    assert [row["ok"] for row in results] == [True, True, False]
+    assert "changed since the move" in results[2]["message"]
+    posts = [Post.objects.get(pk=post.pk) for post in (first, second, third)]
+    assert [pipeline_stage(post) for post in posts] == ["idea", "script", "editing"]
+    assert not any(row["ok"] for row in client.post(ACTIONS, undo, content_type="application/json").json()["results"])
+
+
+def test_scheduled_refusal_offers_editing_only_to_a_planner(workspace, user, channel, client):
+    post = create_content(workspace, "Scheduled clip", user, social_account_ids=[channel.pk])
+    due = timezone.now() + timedelta(days=2)
+    post.platform_posts.update(status="scheduled", scheduled_at=due)
+    editor = person(workspace, "editor", "editor-no-plan@example.invalid")
+    post.refresh_from_db()
+    owner_result = batch(client, user, [post], "move", stage="script")[0]
+    assert not owner_result["ok"]
+    assert owner_result["alternative"]["stage"] == "editing"
+    assert "removes the current publication schedule" in owner_result["alternative"]["explanation"]
+    assert "alternative" not in batch(client, editor, [post], "move", stage="script")[0]
+    assert post.platform_posts.get().scheduled_at == due
+    assert batch(client, user, [post], "move", stage="editing")[0]["ok"]
+    assert post.platform_posts.get().scheduled_at is None

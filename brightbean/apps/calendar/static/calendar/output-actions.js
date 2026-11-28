@@ -179,11 +179,22 @@ window.jrcCalendarActions = (root, { refresh }) => {
     if (busy) return;
     busy = true;
     try {
-      await send(root.dataset.calendarDateUrl, targets.map(target => target.dataset.calendarOutput),
-        { date_only: '1', timezone: targets[0].dataset.outputTimezone, ...fields });
+      const ids = targets.map(target => target.dataset.calendarOutput);
+      const result = await send(root.dataset.calendarDateUrl, ids,
+        { date_only: '1', with_undo: '1', timezone: targets[0].dataset.outputTimezone, ...fields });
       selection.clear();
+      ui.toast({
+        title: 'Publication date updated',
+        tone: 'success',
+        actions: result.undo ? [{ label: 'Undo', async run() {
+          const restored = await send(root.dataset.calendarDateUrl, ids,
+            { date_only: '1', action: 'undo_date', token: result.undo });
+          window.dispatchEvent(new CustomEvent('post-deleted'));
+          if (root.isConnected) await refresh();
+          ui.toast({ title: restored.message, tone: 'success' });
+        } }] : [],
+      });
       await refresh();
-      ui.toast({ title: 'Publication date updated' });
     } catch (error) {
       ui.toast({ tone: 'error', title: 'Could not change the date', body: error.message });
     } finally {
@@ -213,12 +224,13 @@ window.jrcCalendarActions = (root, { refresh }) => {
       await refresh();
       ui.toast({
         title: chosen.length === 1 ? 'Output moved to Trash' : `${label} moved to Trash`,
+        tone: 'success',
         actions: [{ label: 'Undo', async run() {
           await send(root.dataset.calendarBulkUrl, result.ids, { action: 'restore' });
           // The view may have switched to List since the notice was shown.
           window.dispatchEvent(new CustomEvent('post-deleted'));
           if (root.isConnected) await refresh();
-          ui.toast({ title: 'Restored from Trash' });
+          ui.toast({ title: 'Restored from Trash', tone: 'success' });
         } }],
       });
     } catch (error) {
@@ -241,7 +253,7 @@ window.jrcCalendarActions = (root, { refresh }) => {
         chosen.map(output => output.dataset.calendarOutput), { action });
       selection.clear();
       await refresh();
-      ui.toast({ title: action === 'publish' ? `${count} queued for publication` : `${count} moved to Draft` });
+      ui.toast({ tone: 'success', title: action === 'publish' ? `${count} queued for publication` : `${count} moved to Draft` });
     } catch (error) {
       ui.toast({ tone: 'error', title: 'Could not complete that action', body: error.message });
     } finally {
@@ -272,7 +284,7 @@ window.jrcCalendarActions = (root, { refresh }) => {
     closeMenu(true);
     try {
       await navigator.clipboard.writeText(url.href);
-      ui.toast({ title: 'Link copied' });
+      ui.toast({ title: 'Link copied', tone: 'success' });
     } catch {
       ui.alert(`Copy this output link: ${url.href}`);
     }

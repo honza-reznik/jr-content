@@ -993,16 +993,8 @@
             </div>
             <!-- Main content -->
             <main class="lg:border lg:border-stone-200 lg:m-2.5 bg-white lg:rounded-xl flex-1 p-3 sm:p-4 lg:p-6 overflow-y-auto flex flex-col">
+                {% include "jrc_ui/partials/notices.html" %}
                 {% block page_header %}{% endblock %}
-                {% if messages %}
-                <div class="mb-4 space-y-2">
-                    {% for message in messages %}
-                    <div data-jrc-notice="{% if message.level >= 40 %}error{% else %}info{% endif %}" role="{% if message.level >= 40 %}alert{% else %}status{% endif %}" class="rounded-md p-4 {% if message.tags == 'error' %}bg-red-50 text-red-800{% elif message.tags == 'success' %}bg-green-50 text-green-800{% else %}bg-blue-50 text-blue-800{% endif %}">
-                        {{ message }}
-                    </div>
-                    {% endfor %}
-                </div>
-                {% endif %}
                 {# Contain absolute accessibility elements inside the scrolling area. #}
                 <div class="{% block content_container_classes %}relative flex-1 min-h-0 flex flex-col overflow-y-auto overflow-x-hidden{% endblock %}">
                 {% block content %}{% endblock %}

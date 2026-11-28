@@ -19,6 +19,7 @@ from apps.common.validators import is_valid_hex_color
 from apps.composer.managers import with_content_item_counts
 from apps.composer.models import ContentCategory, PlatformPost, Post
 from apps.jrc_thumbnails.models import ChannelThumbnail
+from apps.jrc_ui.undo import undo_token
 from apps.members.access import effective_workspace_membership
 from apps.members.decorators import require_permission
 from apps.members.models import WorkspaceMembership
@@ -26,6 +27,7 @@ from apps.members.permissions import can_move_to_trash, can_schedule, can_unsche
 from apps.social_accounts.models import SocialAccount
 from apps.workspaces.models import Workspace
 
+from .date_undo import date_snapshot, restore_dates
 from .drag import (
     IMPLICIT_SCHEDULE_STATUSES,
     change_output_dates,
@@ -1355,7 +1357,8 @@ def reschedule_post(request, workspace_id):
 
     workspace = _get_workspace(request, workspace_id)
     if request.POST.get("date_only") == "1":
-        return _calendar_output_action(request, workspace, "date")
+        action = "undo_date" if request.POST.get("action") == "undo_date" else "date"
+        return _calendar_output_action(request, workspace, action)
 
     platform_post_id = request.POST.get("platform_post_id") or request.POST.get("post_id")
     new_datetime_str = request.POST.get("new_datetime")
@@ -1453,7 +1456,8 @@ def _calendar_output_action(request, workspace, action):
     )
     try:
         with transaction.atomic():
-            lock_copies(set(queryset.values_list("post_id", flat=True)), ids)
+            parents = set(queryset.values_list("post_id", flat=True))
+            lock_copies(parents, None if action in {"date", "undo_date"} else ids)
             outputs = list(queryset.select_related("post", "social_account__jrc_channel").order_by("post_id", "pk"))
             if action == "delete":
                 # Compatibility for callers of the previous List action, which skipped ineligible rows.
@@ -1465,7 +1469,14 @@ def _calendar_output_action(request, workspace, action):
                 return JsonResponse(
                     {"error": "Some outputs are no longer available. Refresh and try again."}, status=404
                 )
-            if action == "date":
+            if action in {"date", "undo_date"}:
+                for output in outputs:
+                    if refusal := drop_refusal(output, membership, date_only=True):
+                        status, message = refusal
+                        return JsonResponse({"error": message}, status=status)
+                if action == "undo_date":
+                    restore_dates(workspace, request.user, outputs, request.POST.get("token"))
+                    return JsonResponse({"message": "Previous publication date restored."})
                 now = timezone.now()
                 try:
                     new_dt = _calendar_target_datetime(request, workspace, outputs, now)
@@ -1477,12 +1488,23 @@ def _calendar_output_action(request, workspace, action):
                     )
                 if new_dt <= now:
                     return JsonResponse({"error": "Choose a future publication date and time."}, status=400)
-                for output in outputs:
-                    if refusal := drop_refusal(output, membership, date_only=True):
-                        status, message = refusal
-                        return JsonResponse({"error": message}, status=status)
+                reversible = request.POST.get("with_undo") == "1"
+                before = date_snapshot(outputs) if reversible else None
                 change_output_dates(outputs, new_dt)
-                return HttpResponse(status=204)
+                if not reversible:
+                    return HttpResponse(status=204)
+                after = date_snapshot(outputs)
+                token = undo_token(
+                    "calendar",
+                    request.user,
+                    {
+                        "workspace": str(workspace.pk),
+                        "selected": sorted(str(output.pk) for output in outputs),
+                        "before": before,
+                        "after": after,
+                    },
+                )
+                return JsonResponse({"undo": token})
             if action in {"trash", "delete"}:
                 for output in outputs:
                     trash_output(output, request.user)

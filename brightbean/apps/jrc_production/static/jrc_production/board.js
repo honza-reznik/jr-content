@@ -12,24 +12,29 @@
   const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
   let busy = false;
 
-  // One notice per action. Errors stay until closed, other notices go after 60 s (P2-B22 rule).
   function report(rows, summary) {
-    if (!rows.length) return null;
-    const failed = rows.filter(row => !row.ok);
-    const done = rows.length - failed.length;
-    let title = summary;
-    if (!title && rows.length === 1) title = failed.length ? `Not changed: ${rows[0].title}` : rows[0].message;
-    if (!title) title = failed.length ? `${plural(done, 'item')} changed, ${failed.length} not changed` : `${plural(done, 'item')} changed`;
-    const body = rows.length === 1
-      ? (failed.length ? rows[0].message : rows[0].title)
-      : (failed.length ? failed : rows).map(row => `${row.title}: ${row.message}`).join('\n');
-    return ui.toast({ title, body, tone: failed.length ? 'error' : 'info' });
+    const failures = rows.filter(row => !row.ok);
+    if (failures.length) {
+      ui.toast({
+        title: failures.length === 1 ? `Not changed: ${failures[0].title}` : `${plural(failures.length, 'item')} not changed`,
+        body: failures.length === 1 ? failures[0].message : failures.map(row => `${row.title}: ${row.message}`).join('\n'),
+        tone: 'error',
+      });
+    }
+    const done = rows.filter(row => row.ok);
+    if (!done.length) return;
+    const moved = done.filter(row => row.undo);
+    ui.toast({
+      title: summary || (done.length === 1 ? done[0].message : `${plural(done.length, 'item')} changed`),
+      body: done.length === 1 ? done[0].title : done.map(row => `${row.title}: ${row.message}`).join('\n'),
+      tone: done.every(row => row.changed === false) ? 'info' : 'success',
+      actions: moved.length ? [{ label: 'Undo', async run() {
+        const back = await send(moved.map(row => ({ id: row.id, title: row.title, token: row.undo })), 'undo_move');
+        if (!back) throw new Error('Wait for the current action to finish and try again.');
+        if (back.some(row => row.ok)) reloadWith(back); else report(back);
+      } }] : [],
+    });
   }
-  try {
-    const previous = sessionStorage.getItem(storageKey);
-    sessionStorage.removeItem(storageKey);
-    if (previous) { const saved = JSON.parse(previous); report(saved.rows || saved, saved.summary); }
-  } catch { /* Browser storage may be disabled. */ }
 
   // P2-INT5: requests and the move window come from the shared mover (stage-move.js, P2-B25), which also
   // serves the Stage field of the content detail; the board keeps its notices, Undo and reload (P2-B23).
@@ -37,9 +42,15 @@
   const mover = window.jrcStageMove.create({
     url: root.dataset.boardActions,
     onBusy: on => { busy = on; if (on) root.setAttribute('aria-busy', 'true'); else root.removeAttribute('aria-busy'); },
-    onSubmit: (items, action, fields) => act(items.map(entry => entry.card), action, fields),
+    onSubmit: act,
   });
   const send = (items, action, fields = {}) => mover.send(items, action, fields);
+  try {
+    const previous = sessionStorage.getItem(storageKey);
+    sessionStorage.removeItem(storageKey);
+    if (previous) { const saved = JSON.parse(previous); report(saved.rows, saved.summary); }
+  } catch { /* Browser storage may be disabled. */ }
+
   function reloadWith(rows, summary) {
     try { sessionStorage.setItem(storageKey, JSON.stringify({ rows, summary })); } catch { /* Shown below instead. */ }
     location.reload();
@@ -104,6 +115,11 @@
     selected, update: updateSelection, add: addSelection, toggle, range: selectRange, clear: clearSelection,
   } = window.jrcCardSelection({ cards, selectable, mark, onChange: showSelection });
   document.getElementById('clear-selection')?.addEventListener('click', clearSelection);
+  root.addEventListener('click', event => {
+    if (!event.defaultPrevented && !event.target.closest('.board-card, .board-bulk, #card-action-menu, dialog, button, a, input, label, select')) {
+      clearSelection();
+    }
+  });
 
   // A gesture that dragged or held a card must not also open it.
   let suppressClick = false, lastPointer = 'mouse';
@@ -149,11 +165,11 @@
   });
 
   // ---- Actions ----
-  async function act(chosen, action, fields = {}) {
-    const rows = await send(chosen.map(item), action, fields);
+  async function act(items, action, fields = {}) {
+    const rows = await mover.withAlternatives(items, action, fields);
     if (!rows) return;
     // Nothing changed: explain where the board is; otherwise reload it and show the results there.
-    if (rows.some(row => row.ok)) reloadWith(rows); else report(rows);
+    if (rows.some(row => row.ok && row.changed !== false)) reloadWith(rows); else report(rows);
   }
   function removeCards(ids) {
     for (const id of ids) grid.querySelector(`.board-card[data-post="${id}"]`)?.remove();
@@ -168,23 +184,20 @@
     if (!await ui.confirm(question, { title: 'Move to Trash', confirmLabel: 'Move to Trash' })) return;
     const rows = await send(items, 'trash');
     if (!rows) return;
-    const moved = items.filter(entry => rows.some(row => row.ok && row.id === entry.id));
+    const moved = rows.filter(row => row.ok).map(row => ({ id: row.id, title: row.title, token: row.trash_undo }));
     if (rows.some(row => !row.ok)) report(rows.filter(row => !row.ok));
     if (!moved.length) return;
     removeCards(moved.map(entry => entry.id));
-    // JRC-4: Undo brings back exactly the items this action moved.
-    const notice = ui.toast({ title: `${plural(moved.length, 'item')} moved to Trash` });
-    const undo = document.createElement('button');
-    undo.type = 'button'; undo.className = 'board-undo'; undo.textContent = 'Undo';
-    undo.addEventListener('click', async () => {
-      undo.disabled = true;
-      const back = await send(moved, 'restore');
-      if (!back) { undo.disabled = false; return; }
-      notice.querySelector('.jrc-notice-close')?.click();
-      const restored = back.filter(row => row.ok).length;
-      if (restored) reloadWith(back, `${plural(restored, 'item')} restored from Trash`); else report(back);
+    ui.toast({
+      title: `${plural(moved.length, 'item')} moved to Trash`,
+      tone: 'success',
+      actions: [{ label: 'Undo', async run() {
+        const back = await send(moved, 'restore');
+        if (!back) throw new Error('Wait for the current action to finish and try again.');
+        const restored = back.filter(row => row.ok).length;
+        if (restored) reloadWith(back, `${plural(restored, 'item')} restored from Trash`); else report(back);
+      } }],
     });
-    notice.insertBefore(undo, notice.querySelector('.jrc-notice-close'));
   }
 
   // The window and the move rule are shared with the detail's Stage (stage-move.js).
@@ -225,7 +238,7 @@
     }
     if (card.dataset.canTrash === '1') add('Move to Trash…', () => trash([card]));
     add('Copy link', async () => {
-      try { await navigator.clipboard.writeText(menuSource.href); ui.toast({ title: 'Link copied', body: item(card).title }); }
+      try { await navigator.clipboard.writeText(menuSource.href); ui.toast({ title: 'Link copied', tone: 'success', body: item(card).title }); }
       catch { ui.alert(`Copy this content link: ${menuSource.href}`); }
     });
     menu.hidden = false; menu.style.left = '8px'; menu.style.top = '8px';

@@ -82,7 +82,7 @@ from .services import (
     set_publication_date,
 )
 from .trash import can_trash_content
-from .trash_views import content_trash_count
+from .trash_views import content_trash_count, trash_message, trash_ticket
 
 BOARD_QUERY_KEY = "jrc_board_query"
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -832,6 +832,7 @@ def content_detail(request, workspace_id, post_id):
                 )
                 return redirect(f"{request.path}?tab=publish")
     elif request.method == "POST" and request.POST.get("action") in {"add_channel", "remove_channel"}:
+        notice = "Content channels updated."
         try:
             if request.POST["action"] == "add_channel":
                 account_id, output_format = parse_output_choice(request.POST.get("channel"))
@@ -839,7 +840,8 @@ def content_detail(request, workspace_id, post_id):
                 add_content_channel(post, account.pk, request.user, output_format)
             else:
                 variant = get_object_or_404(PlatformPost, pk=request.POST.get("platform_post"), post=post)
-                remove_content_channel(post, variant.pk, request.user)
+                output = remove_content_channel(post, variant.pk, request.user)
+                notice = trash_message("Output moved to Trash.", trash_ticket("output", post.pk, output, request.user))
         except ValidationError as exc:
             channel_error = " ".join(exc.messages)
         except PermissionDenied as exc:
@@ -848,7 +850,7 @@ def content_detail(request, workspace_id, post_id):
             # P1-B37: the deletion rule explains itself (planned content needs the planning right).
             channel_error = str(exc) or "You cannot change channels for this content."
         else:
-            messages.success(request, "Content channels updated.")
+            messages.success(request, notice)
             return redirect(f"{request.path}?tab={active_tab}#content-channels")
     elif request.method == "POST":
         if request.POST.get("action") != "save_caption":
@@ -1345,6 +1347,7 @@ def channels(request, workspace_id, post_id):
         if not allowed:
             return JsonResponse({"error": "You cannot change channels for this content."}, status=403)
     status, message = 200, ""
+    undo = None
     try:
         if request.method == "GET":
             pass
@@ -1359,8 +1362,9 @@ def channels(request, workspace_id, post_id):
             variant = PlatformPost.objects.filter(pk=request.POST.get("platform_post"), post=post).first()
             if variant is None:
                 raise ValidationError("This channel is no longer part of the content. Reload the page.")
-            remove_content_channel(post, variant.pk, request.user)
+            output = remove_content_channel(post, variant.pk, request.user)
             message = "Output moved to Trash."
+            undo = trash_ticket("output", post.pk, output, request.user)
         else:
             return HttpResponseBadRequest("Unknown action.")
     except ValidationError as exc:
@@ -1380,7 +1384,7 @@ def channels(request, workspace_id, post_id):
     )
     key = "message" if status == 200 else "error"
     return JsonResponse(
-        {"html": html, "trash_count": content_trash_count(post, membership), key: message}, status=status
+        {"html": html, "trash_count": content_trash_count(post, membership), "undo": undo, key: message}, status=status
     )
 
 

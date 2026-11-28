@@ -25,10 +25,10 @@
 /* <main> has padding (sm:p-4, lg:p-6) and sticky sticks at the content edge, so the offset cancels the padding;
    otherwise scrolled content would show in a gap above the bar. */
 @media (min-width: 768px) {
-    .calendar-toolbar { position: sticky; top: -16px; z-index: 30; padding-top: 8px; }
+    .calendar-toolbar { position: sticky; top: var(--jrc-notices-offset, -16px); z-index: 30; padding-top: 8px; }
 }
 @media (min-width: 1024px) {
-    .calendar-toolbar { top: -24px; }
+    .calendar-toolbar { top: var(--jrc-notices-offset, -24px); }
 }
 /* P1-B31: filters wrap into rows on phones instead of a hidden horizontal scroll. */
 @media (max-width: 767px) {

@@ -431,7 +431,7 @@ def remove_content_channel(post, platform_post_id, user):
     variant = PlatformPost.objects.filter(pk=platform_post_id, post=post).first()
     if variant is None:
         raise ValidationError("Choose a channel of this content.")
-    trash_output(variant, user)
+    return trash_output(variant, user)
 
 
 def content_membership(workspace, user):
@@ -695,6 +695,50 @@ def move_refusal(post, membership, stage):
     if stage not in PipelineStage.values:
         return "Choose a valid stage."
     return _move_refusal(_MoveFacts(post, membership), stage)
+
+
+def move_alternative(post, membership, target):
+    """Offer the next relevant stage, if the same move rules allow it now."""
+    facts = _MoveFacts(post, membership)
+    statuses = facts.statuses
+    editing = PipelineStage.EDITING
+    ready = PipelineStage.READY
+    review = PipelineStage.REVIEW
+    approved = PipelineStage.APPROVED
+    if not facts.children or statuses & _WENT_OUT or "on_hold" in statuses:
+        return None
+    if target == PipelineStage.PUBLISHED:
+        choices = (ready, approved, review)
+    elif target == approved:
+        choices = (review,) if review_available(post.workspace) else (ready,)
+    elif target == ready:
+        choices = (approved, review) if can_schedule(membership) else ()
+    elif target == review and not review_available(post.workspace):
+        choices = (ready,)
+    elif target == review and statuses & {"approved", "scheduled"}:
+        choices = (editing,)
+    elif target in ProductionStage.values and statuses & _BACK_TO_EDITING:
+        if facts.planned_locked:
+            return None
+        choices = (editing,)
+    elif target in ProductionStage.values and statuses & _IN_REVIEW:
+        choices = (approved,)
+    else:
+        choices = ()
+    for stage in choices:
+        if stage != target and stage != facts.stage and facts.allowed(stage):
+            return {
+                "stage": stage,
+                "label": stage.label,
+                "canApprove": stage == approved,
+                "explanation": (
+                    "It is already planned for publication and needs to return to Editing first. "
+                    "Moving to Editing removes the current publication schedule."
+                )
+                if stage == editing and any(is_planned(copy) for copy in facts.children)
+                else "",
+            }
+    return None
 
 
 def available_moves(post, membership):

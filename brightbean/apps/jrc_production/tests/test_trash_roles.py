@@ -256,3 +256,17 @@ def test_restoring_planned_output_drops_saved_date_without_schedule_permission(
     output.refresh_from_db()
     assert output.trashed_at is None
     assert output.scheduled_at == (date if can_keep_schedule else None)
+
+
+def test_detail_trash_undo_is_tied_to_one_removal(client, draft, user):
+    post, output = draft
+    client.force_login(user)
+    url = reverse("jrc_production:channels", args=[post.workspace_id, post.pk])
+    remove = {"action": "remove_channel", "platform_post": output.pk}
+    first = client.post(url, remove).json()["undo"]
+    assert client.post(first["url"], {"token": first["token"]}, content_type="application/json").status_code == 200
+    second = client.post(url, remove).json()["undo"]
+    assert client.post(first["url"], {"token": first["token"]}, content_type="application/json").status_code == 409
+    assert not post.platform_posts.exists()
+    assert client.post(second["url"], {"token": second["token"]}, content_type="application/json").status_code == 200
+    assert post.platform_posts.get().pk == output.pk

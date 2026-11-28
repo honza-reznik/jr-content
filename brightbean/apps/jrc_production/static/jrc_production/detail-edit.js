@@ -35,7 +35,7 @@ const statusLine = document.querySelector("[data-detail-status]");
 // A status message describes the last save, not the page: it follows the common lifetime of
 // messages (jrcUI: 60 s, errors until closed) and goes away when another tab is opened (N-K20-p026rg1-03).
 function setStatus(text, error = false) {
-    window.jrcUI.message(statusLine, text, error ? "error" : "info");
+    window.jrcUI.message(statusLine, text, error ? "error" : "success");
 }
 document.addEventListener("jrc:panel-unload", () => setStatus(""));
 const rename = document.querySelector("[data-inline-rename]");
@@ -72,44 +72,54 @@ if (rename) {
 const STAGE_NOTICE = "jrc-detail-stage-notice";
 const stageField = document.querySelector("[data-stage-field]");
 const stageSelect = stageField && stageField.querySelector("select");
-if (stageSelect && window.jrcStageMove) {
-    // The outcome is told next to the field (with the shared lifetime: 60 s, a refusal until closed).
-    const stageStatus = stageField.querySelector("[data-stage-status]");
-    const sayStage = (text, error = false) => window.jrcUI.message(stageStatus, text, error ? "error" : "info");
-    try {
-        const notice = sessionStorage.getItem(STAGE_NOTICE);
-        sessionStorage.removeItem(STAGE_NOTICE);
-        if (notice) sayStage(notice);
-    } catch { /* Browser storage may be disabled. */ }
+if (stageField && window.jrcStageMove) {
+    const ui = window.jrcUI;
     const item = {
         id: stageField.dataset.post, stage: stageField.dataset.stage, canApprove: stageField.dataset.canApprove === "1",
         moves: stageField.dataset.moves.split(" ").filter(Boolean), title: stageField.dataset.title,
     };
-    const revert = () => { stageSelect.value = item.stage; window.jrcUI.refresh(stageField); };
+    const revert = () => { if (stageSelect) { stageSelect.value = item.stage; window.jrcUI.refresh(stageField); } };
     const mover = window.jrcStageMove.create({
         url: stageField.dataset.url,
-        onBusy: on => { stageSelect.disabled = on; },
+        onBusy: on => { if (stageSelect) stageSelect.disabled = on; },
         onCancel: revert,
         // A move shows the page again: first the same check as a tab switch (save open edits, ask before
         // losing unsaved text or stopping a running upload). Declined = the Stage stays as it was.
         beforeSend: async () => (window.jrcAutosave ? window.jrcAutosave.canLeave() : true),
-        onResult: (rows, failed) => {
-            const row = rows[0] || { ok: false, message: "The stage did not change. Reload the page and try again." };
-            if (!failed && row.ok) {
-                // The stage decides what the header and the tabs offer: show the page again on the open tab.
-                try { sessionStorage.setItem(STAGE_NOTICE, row.message); } catch { /* the message is not essential */ }
-                const url = new URL(location.href);
-                const panel = document.querySelector("[data-content-panel] [data-tab]");
-                if (panel && panel.dataset.tab) url.searchParams.set("tab", panel.dataset.tab);
-                url.hash = "";
-                location.replace(url.href);
-                return;
-            }
-            revert();
-            sayStage(row.message, true);
+        async onSubmit(items, action, fields) {
+            const rows = await mover.withAlternatives(items, action, fields);
+            if (rows) showResult(rows[0]);
         },
     });
-    stageSelect.addEventListener("change", () => {
+    function reloadDetail(row) {
+        try { sessionStorage.setItem(STAGE_NOTICE, JSON.stringify(row)); } catch { /* Storage can be disabled. */ }
+        const url = new URL(location.href);
+        const panel = document.querySelector("[data-content-panel] [data-tab]");
+        if (panel?.dataset.tab) url.searchParams.set("tab", panel.dataset.tab);
+        url.hash = "";
+        location.replace(url.href);
+    }
+    function showResult(row) {
+        if (row.ok && row.changed !== false) { reloadDetail(row); return; }
+        revert();
+        ui.toast({ title: row.message, tone: row.ok ? "info" : "error" });
+    }
+    try {
+        const stored = sessionStorage.getItem(STAGE_NOTICE);
+        sessionStorage.removeItem(STAGE_NOTICE);
+        if (stored) {
+            const row = JSON.parse(stored);
+            ui.toast({ title: row.message, tone: "success", actions: row.undo ? [{
+                label: "Undo",
+                async run() {
+                    const rows = await mover.send([{ ...item, token: row.undo }], "undo_move");
+                    if (!rows?.length) return false;
+                    showResult(rows[0]);
+                },
+            }] : [] });
+        }
+    } catch { /* Storage can be disabled. */ }
+    stageSelect?.addEventListener("change", () => {
         if (stageSelect.value !== item.stage) mover.move([item], stageSelect.value);
     });
 }
@@ -164,7 +174,7 @@ document.addEventListener("submit", async event => {
         document.querySelectorAll("[data-version-label]").forEach(label => {
             if (label.dataset.versionLabel === form.dataset.version) label.textContent = `V${data.number}${data.name ? ' – ' + data.name : ''}`;
         });
-        window.jrcUI.message(message, "Name saved.");
+        window.jrcUI.message(message, "Name saved.", "success");
     } catch (error) { window.jrcUI.message(message, error.message, "error"); }
     finally { button.disabled = false; }
 });

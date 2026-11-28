@@ -11,10 +11,7 @@ export function mountCaptions() {
     const label = card.querySelector('[data-caption-version]')
     const back = card.querySelector('[data-caption-latest]')
     let state, selected = null, busy = false, destroyed = false, initialRead = true
-    const notify = (text, error = false) => {
-      if (text) notice.classList.remove('hidden')
-      window.jrcUI.message(notice, text, error ? 'error' : 'info')
-    }
+    const notify = (text, tone = 'info') => window.jrcUI.message(notice, text, tone)
     async function api(id = null, comparison = null) {
       const query = new URLSearchParams()
       if (id) query.set('version', id)
@@ -88,29 +85,31 @@ export function mountCaptions() {
       if (busy || destroyed || (saver && !(await saver.flush()))) return
       busy = true; controls()
       try { const next = await api(id); selected = id; show(next) }
-      catch (err) { notify(err.message, true) }
+      catch (err) { notify(err.message, 'error') }
       finally { busy = false; controls() }
     }
     async function act(version, action, extra = {}) {
       if (busy || destroyed) return
       if (action === 'trash' && !(await window.jrcUI.confirm(`Move ${versionLabel(version)} to Trash? You can restore it from the client's Trash.`))) return
-      if (saver && !(await saver.flush())) { notify('Save your changes before changing versions.', true); return }
+      if (saver && !(await saver.flush())) { notify('Save your changes before changing versions.', 'error'); return }
       if (busy || destroyed) return
       if (version.latestAtMenu) version = state.versions.find(item => item.id === state.latest) || version
       busy = true; controls()
       try {
         const next = await window.jrcAutosave.postJSON(`${card.dataset.versionBase}versions/${version.id}/action/`, { action, device: window.jrcAutosave.deviceId(), ...extra }, card)
         selected = null; show(next)
-        notify(next.notice || (action === 'rename' ? 'Name saved.' : action === 'trash' ? 'Version moved to Trash.' : 'New latest version created.'))
+        if (next.notice) notify(next.notice)
+        if (action !== 'trash' && !next.notice) notify(action === 'rename' ? 'Name saved.' : 'New latest version created.', 'success')
         if (action === 'trash') {
-          window.jrcUI.toast({ title: `${versionLabel(version)} moved to Trash`, actions: [{ label: 'Undo', run: async () => {
-            const restored = await window.jrcAutosave.postJSON(`${card.dataset.versionBase}versions/${version.id}/action/`, { action: 'restore' }, card)
+          window.jrcUI.toast({ title: `${versionLabel(version)} moved to Trash`, tone: 'success', actions: [{ label: 'Undo', run: async () => {
+            const restored = await window.jrcAutosave.postJSON(`${card.dataset.versionBase}versions/${version.id}/action/`, { action: 'restore', token: next.undo }, card)
             if (!destroyed && !busy && !selected && !saver?.dirty()) show(restored)
+            window.jrcUI.toast({ title: 'Version restored from Trash', tone: 'success' })
             document.body.dispatchEvent(new CustomEvent('jrc:trash-changed', { bubbles: true, detail: { type: 'version' } }))
           } }] })
           document.body.dispatchEvent(new CustomEvent('jrc:trash-changed', { bubbles: true, detail: { type: 'version' } }))
         }
-      } catch (err) { notify(err.message, true) }
+      } catch (err) { notify(err.message, 'error') }
       finally { busy = false; controls() }
     }
     back.addEventListener('click', () => open(null))
@@ -120,6 +119,6 @@ export function mountCaptions() {
     }
     document.addEventListener('jrc:panel-unload', unload)
     field.readOnly = true
-    api().then(next => { if (!destroyed) show(next) }).catch(err => notify(err.message, true))
+    api().then(next => { if (!destroyed) show(next) }).catch(err => notify(err.message, 'error'))
   }
 }

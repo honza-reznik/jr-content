@@ -11,16 +11,21 @@ from uuid import UUID
 
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
+from django.db import transaction
 from django.db.models import Prefetch
 from django.http import Http404, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, render
+from django.urls import reverse
+from django.utils.html import format_html
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
 from apps.composer.models import PlatformPost, Post
 from apps.jrc_thumbnails.services import manage_trash as manage_thumbnail_trash
 from apps.jrc_thumbnails.services import trash_items as thumbnail_items
+from apps.jrc_ui.undo import read_undo_token, undo_token
 from apps.jrc_video.carousel import manage_item_trash, trash_items
+from apps.members.access import effective_workspace_membership
 from apps.members.permissions import can_manage_trash, can_view_trash
 
 from .trash import manage_output_trash, manage_trash
@@ -114,6 +119,65 @@ TRASH_TYPES = {
     "item": ("Item", trash_items, manage_item_trash),
     "thumbnail": ("Thumbnail version", thumbnail_items, manage_thumbnail_trash),
 }
+
+
+def trash_ticket(kind, post_id, item, user):
+    return {
+        "url": reverse("jrc_production:trash_undo"),
+        "token": undo_token(
+            "trash",
+            user,
+            {"kind": kind, "post": str(post_id), "id": str(item.pk), "date": item.trashed_at.isoformat()},
+        ),
+    }
+
+
+def trash_message(text, ticket):
+    return format_html(
+        '{} <button type="button" class="jrc-toast-action" data-jrc-trash-undo data-url="{}" data-token="{}">'
+        '<span aria-hidden="true" class="jrc-undo-icon">↶</span> Undo</button>',
+        text,
+        ticket["url"],
+        ticket["token"],
+    )
+
+
+@transaction.atomic
+def restore_trashed(user, token, *, expected=None):
+    change = read_undo_token("trash", user, token)
+    kind = change["kind"]
+    if expected is not None and (kind, change["post"], change["id"]) != expected:
+        raise ValidationError("This Undo belongs to a different item.")
+    post = Post.all_objects.select_for_update(of=("self",)).select_related("workspace").get(pk=change["post"])
+    membership = effective_workspace_membership(user, post.workspace)
+    if not can_manage_trash(membership, post):
+        raise PermissionDenied("You cannot change this item in Trash.")
+    label, loader, manager = TRASH_TYPES[kind]
+    row = next((row for row in loader(membership, post.pk) if str(row["id"]) == change["id"]), None)
+    if row is None or row["date"].isoformat() != change["date"]:
+        raise ValidationError("This item has changed since it was moved to Trash. Check its current state.")
+    manager(row["id"], user)
+    return f"{label} restored from Trash."
+
+
+@login_required
+@never_cache
+@require_POST
+def undo(request):
+    try:
+        data = json.loads(request.body)
+        if not isinstance(data, dict):
+            raise ValueError
+    except (ValueError, RecursionError):
+        return JsonResponse({"error": "Send a valid Undo request."}, status=400)
+    try:
+        return JsonResponse({"message": restore_trashed(request.user, data.get("token"))})
+    except ObjectDoesNotExist:
+        return JsonResponse({"error": "This item is no longer available in Trash."}, status=404)
+    except PermissionDenied as exc:
+        return JsonResponse({"error": str(exc)}, status=403)
+    except ValidationError as exc:
+        return JsonResponse({"error": " ".join(exc.messages)}, status=409)
 
 
 def content_trash_count(post, membership):

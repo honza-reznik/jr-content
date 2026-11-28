@@ -17,9 +17,8 @@
 
   // ``beforeSend`` may stop a request before anything is sent (the detail first saves open edits and
   // asks before stopping an upload, as a tab switch does); a stopped request counts as cancelled.
-  // ``onSubmit`` takes over a confirmed window or a direct move (the board reports and reloads itself);
-  // without it the mover sends and calls ``onResult``.
-  function create({ url, onResult = null, onBusy = () => {}, onCancel = () => {}, beforeSend = null, onSubmit = null }) {
+  // ``onSubmit`` handles the requested move and presents its results on the caller’s page.
+  function create({ url, onBusy = () => {}, onCancel = () => {}, beforeSend = null, onSubmit = null }) {
     let busy = false;
     const csrf = () => document.querySelector("[name=csrfmiddlewaretoken]")?.value || "";
 
@@ -29,7 +28,6 @@
       busy = true;
       onBusy(true);
       const rows = [];
-      let failed = false;
       try {
         if (beforeSend && !(await beforeSend(items, action))) {
           onCancel(items);
@@ -40,23 +38,21 @@
           const response = await fetch(url, {
             method: "POST", credentials: "same-origin", signal: AbortSignal.timeout(90000),
             headers: { "Content-Type": "application/json", "X-CSRFToken": csrf() },
-            body: JSON.stringify({ action, items: chunk.map(item => ({ id: item.id, expected_stage: item.stage })), ...fields }),
+            body: JSON.stringify({ action, items: chunk.map(item => ({ id: item.id, expected_stage: item.stage, token: item.token })), ...fields }),
           });
           const data = await response.json().catch(() => null);
           if (!Array.isArray(data?.results)) throw new Error("The action could not be completed. Refresh the page and check the items before trying again.");
           for (const row of data.results) rows.push({ ...row, title: chunk.find(item => item.id === row.id)?.title || "Content" });
         }
       } catch (error) {
-        failed = true;
         rows.push({ ok: false, title: "Connection", message: error.message || "Connection lost. Refresh the page to check the result." });
       } finally {
         busy = false;
         onBusy(false);
       }
-      if (onResult) onResult(rows, failed);
       return rows;
     }
-    const submit = (items, action, fields) => (onSubmit ? onSubmit(items, action, fields) : send(items, action, fields));
+    const submit = (items, action, fields) => onSubmit(items, action, fields);
 
     // The window (``_stage_move_dialog.html``).
     const dialog = document.getElementById("board-action-dialog");
@@ -65,7 +61,7 @@
       const stage = document.getElementById("action-stage");
       const date = document.getElementById("action-date");
       const comment = document.getElementById("action-comment");
-      let actionItems = [], actionKind = "move", submitted = false;
+      let actionItems = [], actionKind = "move", complete, submitted;
       const approving = () => actionKind === "approve" || actionItems.every(item => item.canApprove);
       const title = () => {
         document.getElementById("board-action-title").textContent = `${stage.value === "approved" ? "Approve / request approval" : "Move content"} · ${plural(actionItems.length, "item")}`;
@@ -79,11 +75,12 @@
           ? (approving() ? "Confirm approval. Each item follows this client’s review steps. Items you cannot approve stay in place with the reason." : "Eligible items will be sent for approval; no review step is skipped.")
           : "Each item is checked separately. Items that cannot move stay in their stage with the reason.";
       };
-      openAction = (items, target = "", kind = "move") => {
+      openAction = (items, target = "", kind = "move", callback = null) => {
         if (!items.length || busy) return;
         actionItems = items;
         actionKind = kind;
-        submitted = false;
+        complete = callback;
+        submitted = null;
         const choices = items.length === 1 ? items[0].moves : null;
         for (const option of stage.options) option.disabled = Array.isArray(choices) && !choices.includes(option.value);
         // A drag may deliberately target an unavailable stage: the server explains the refusal.
@@ -99,12 +96,15 @@
       };
       stage.addEventListener("change", () => { title(); fields(); });
       document.getElementById("cancel-board-action").addEventListener("click", () => dialog.close());
-      dialog.addEventListener("close", () => { if (!submitted) onCancel(actionItems); });
+      dialog.addEventListener("close", () => {
+        if (!submitted) onCancel(actionItems);
+        if (complete) complete(submitted);
+        else if (submitted) submit(actionItems, actionKind, submitted);
+      });
       document.getElementById("board-action-form").addEventListener("submit", event => {
         event.preventDefault();
-        submitted = true;
+        submitted = { stage: stage.value, scheduled_at: date.value, comment: comment.value };
         dialog.close();
-        submit(actionItems, actionKind, { stage: stage.value, scheduled_at: date.value, comment: comment.value });
       });
     }
 
@@ -118,7 +118,36 @@
       else submit(items, "move", { stage: target });
     }
 
-    return { send, openAction, move, get busy() { return busy; } };
+    async function withAlternatives(items, action, fields) {
+      const rows = await send(items, action, fields);
+      if (!rows || action === "undo_move") return rows;
+      for (const [index, row] of rows.entries()) {
+        const choice = row.alternative;
+        if (!choice) continue;
+        const ui = window.jrcUI;
+        const explanation = `${choice.explanation || row.message} Move it to ${choice.label} instead?`;
+        const accepted = await ui.confirm(explanation, {
+          title: `Not changed: ${row.title}`,
+          confirmLabel: `Yes, move to ${choice.label}`,
+          cancelLabel: "Keep current stage",
+          danger: false,
+        });
+        if (!accepted) continue;
+        const item = { ...items.find(item => item.id === row.id), moves: [choice.stage], canApprove: choice.canApprove };
+        const params = NEEDS_WINDOW.has(choice.stage)
+          ? await new Promise(resolve => {
+            if (busy || !dialog) resolve(null);
+            else openAction([item], choice.stage, "move", resolve);
+          })
+          : { stage: choice.stage };
+        if (!params) continue;
+        const retried = await send([item], "move", params);
+        if (retried?.length) rows[index] = retried[0];
+      }
+      return rows;
+    }
+
+    return { send, withAlternatives, openAction, move, get busy() { return busy; } };
   }
 
   window.jrcStageMove = { create, NEEDS_WINDOW };
