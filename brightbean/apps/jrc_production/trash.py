@@ -97,8 +97,10 @@ def manage_output_trash(output_id, user, *, permanently=False):
     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=parent_id)
     output = PlatformPost.all_objects.select_for_update().get(pk=output_id, post=post, trashed_at__isnull=False)
     membership = effective_workspace_membership(user, post.workspace)
-    if not can_manage_trash(membership):
+    if not can_view_trash(membership):
         raise PlatformPost.DoesNotExist
+    if not can_manage_trash(membership, post):
+        raise TrashReadOnly("You cannot change this item in Trash.")
     if permanently:
         from apps.jrc_video.models import VideoAsset
 
@@ -140,8 +142,12 @@ def manage_trash(post_id, user, *, permanently=False):
     membership = effective_workspace_membership(user, post.workspace)
     if not can_view_trash(membership):
         raise Post.DoesNotExist
-    if not can_manage_trash(membership):
-        raise TrashReadOnly("You can view Trash but cannot change it.")
+    if not can_manage_trash(membership, post):
+        raise TrashReadOnly(
+            "You cannot change this item in Trash."
+            if can_manage_trash(membership)
+            else "You can view Trash but cannot change it."
+        )
     if permanently:
         from apps.jrc_video.models import VideoAsset
 

@@ -21,7 +21,6 @@ import pytest
 migration_module = importlib.import_module("apps.api_keys.migrations.0002_backfill_view_analytics")
 
 from apps.api_keys.models import ApiKey  # noqa: E402
-from apps.members.models import PERMISSION_KEYS  # noqa: E402
 from apps.organizations.models import Organization  # noqa: E402
 
 
@@ -56,7 +55,7 @@ def _make_key(workspace, *, name: str, permissions: list[str]) -> ApiKey:
 @pytest.mark.django_db
 class TestBackfillViewAnalyticsMigration:
     def test_full_scope_key_gets_view_analytics_added(self, workspace):
-        full_scope_without_analytics = [p for p in PERMISSION_KEYS if p != "view_analytics"]
+        full_scope_without_analytics = sorted(migration_module._PRE_ANALYTICS_FULL_SCOPE)
         key = _make_key(workspace, name="full-scope", permissions=full_scope_without_analytics)
 
         migration_module.add_view_analytics_to_full_scope_keys(_StubApps(), None)
@@ -78,7 +77,7 @@ class TestBackfillViewAnalyticsMigration:
         key = _make_key(
             workspace,
             name="already-has-analytics",
-            permissions=sorted(set(PERMISSION_KEYS)),
+            permissions=sorted(migration_module._PRE_ANALYTICS_FULL_SCOPE | {"view_analytics"}),
         )
         before = list(key.permissions)
 
@@ -93,7 +92,7 @@ class TestBackfillViewAnalyticsMigration:
         key = _make_key(
             workspace,
             name="backfilled",
-            permissions=sorted(set(PERMISSION_KEYS)),
+            permissions=sorted(migration_module._PRE_ANALYTICS_FULL_SCOPE | {"view_analytics"}),
         )
 
         migration_module.remove_view_analytics_from_backfilled_keys(_StubApps(), None)
@@ -101,14 +100,21 @@ class TestBackfillViewAnalyticsMigration:
         key.refresh_from_db()
         assert "view_analytics" not in key.permissions
 
-    def test_reverse_leaves_partial_keys_alone(self, workspace):
-        key = _make_key(workspace, name="partial-with-analytics", permissions=["view_analytics"])
-        before = list(key.permissions)
+    @pytest.mark.parametrize(
+        "permissions",
+        [
+            ["view_analytics"],
+            sorted(migration_module._PRE_ANALYTICS_FULL_SCOPE | {"view_analytics", "move_to_trash"}),
+        ],
+        ids=["partial", "later-catalog"],
+    )
+    def test_reverse_leaves_other_keys_alone(self, workspace, permissions):
+        key = _make_key(workspace, name="not-backfilled", permissions=permissions)
 
         migration_module.remove_view_analytics_from_backfilled_keys(_StubApps(), None)
 
         key.refresh_from_db()
-        assert key.permissions == before
+        assert key.permissions == permissions
 
 
 class _StubApps:

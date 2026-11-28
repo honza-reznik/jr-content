@@ -453,7 +453,7 @@ API_WRITE_POLICIES = {
     ("post", "/posts/{post_id}/stage"): ("create_posts|approve_posts",),
     ("post", "/posts/{post_id}/comments"): ("create_posts|approve_posts",),
     ("post", "/posts/{post_id}/channels"): ("create_posts",),
-    ("delete", "/posts/{post_id}/channels/{platform_post_id}"): ("create_posts",),
+    ("delete", "/posts/{post_id}/channels/{platform_post_id}"): ("create_posts|move_to_trash",),
     ("post", "/posts/{post_id}/shotlist"): ("create_posts",),
     ("patch", "/posts/{post_id}/shotlist/{item_id}"): ("create_posts",),
     ("delete", "/posts/{post_id}/shotlist/{item_id}"): ("create_posts",),

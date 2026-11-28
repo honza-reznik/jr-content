@@ -264,7 +264,7 @@ def version_action(request, workspace_id, post_id, version_id):
             raise ValidationError("Send a valid JSON object.")
         action = data.get("action")
         if action == "restore":
-            allowed = can_manage_trash(membership)
+            allowed = can_manage_trash(membership, post)
         elif action == "trash":
             allowed = can_move_to_trash(post, membership)
         else:

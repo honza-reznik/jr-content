@@ -66,27 +66,28 @@ def can_view_trash(membership):
     return bool(membership and membership.user.is_active and not membership.workspace.is_archived)
 
 
-def can_manage_trash(membership):
-    """Active clients and team editors can restore or purge items in their workspace."""
-    return (
-        can_view_trash(membership)
-        and membership.workspace_role != "viewer"
-        and (membership.workspace_role == "client" or membership.effective_permissions.get("create_posts", False))
-    )
-
-
-def can_move_to_trash(post, membership):
-    """With no post, check if the workspace offers the action before an item is selected."""
+def _can_change_trash(membership, post, *, moving=False):
     if not can_view_trash(membership) or membership.workspace_role == "viewer":
         return False
     if post is not None and membership.workspace.pk != post.workspace_id:
         return False
-    if membership.workspace_role == "client":
-        return True
     permissions = membership.effective_permissions
-    return (permissions.get("create_posts", False) or permissions.get("move_to_trash", False)) and (
+    move_grant = permissions.get("move_to_trash", False)
+    if membership.workspace_role == "client":
+        return bool(move_grant)
+    return (permissions.get("create_posts", False) or (moving and move_grant)) and (
         post is None or post.author_id == membership.user_id or permissions.get("edit_others_posts", False)
     )
+
+
+def can_manage_trash(membership, post=None):
+    """Whether a member can restore or purge this post or items belonging to it."""
+    return _can_change_trash(membership, post)
+
+
+def can_move_to_trash(post, membership):
+    """With no post, check if the workspace offers the action before an item is selected."""
+    return _can_change_trash(membership, post, moving=True)
 
 
 def content_delete_blocker(membership, post, copies, *, move_to_trash=False):
@@ -102,6 +103,8 @@ def content_delete_blocker(membership, post, copies, *, move_to_trash=False):
         if not can_move_to_trash(post, membership):
             return "You cannot delete this content."
     else:
+        if membership.workspace_role in {"client", "viewer"}:
+            return "You cannot delete this content."
         user = getattr(membership, "user", None)
         try:
             require_authored_content(membership.effective_permissions, getattr(user, "pk", None), post.author_id)

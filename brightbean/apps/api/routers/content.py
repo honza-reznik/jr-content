@@ -728,8 +728,6 @@ def channel_remove(request, post_id: uuid.UUID, platform_post_id: uuid.UUID):
     with transaction.atomic():
         post = _post(request, post_id, lock=True)
         membership = _membership(request, post)
-        if membership.workspace_role == "client":
-            _require_perm(request, "move_to_trash")
         blocker = content_delete_blocker(
             membership, post, post.platform_posts.filter(pk=platform_post_id), move_to_trash=True
         )

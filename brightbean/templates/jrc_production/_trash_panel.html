@@ -8,13 +8,13 @@
     <button type="submit" class="board-secondary">Filter</button>
   </form>
   {% url 'jrc_production:trash_action' as trash_action %}
-  {% if can_manage and cards %}
+  {% if can_manage %}
   <div class="board-trash-actions">
     <form method="post" action="{{ trash_action }}?client={{ workspace.pk }}&amp;post={{ trash_post }}&amp;type={{ trash_type }}{% if trash_dialog %}&amp;dialog=1{% endif %}" hx-post="{{ trash_action }}?client={{ workspace.pk }}&amp;post={{ trash_post }}&amp;type={{ trash_type }}{% if trash_dialog %}&amp;dialog=1{% endif %}" hx-target="#trash-panel" hx-swap="outerHTML">
-      {% csrf_token %}<input type="hidden" name="action" value="restore_all"><button class="board-secondary">Restore all</button>
+      {% csrf_token %}<input type="hidden" name="action" value="restore_all"><button class="board-secondary">{% if has_read_only_items %}Restore available items{% else %}Restore all{% endif %}</button>
     </form>
-    <form method="post" action="{{ trash_action }}?client={{ workspace.pk }}&amp;post={{ trash_post }}&amp;type={{ trash_type }}{% if trash_dialog %}&amp;dialog=1{% endif %}" hx-post="{{ trash_action }}?client={{ workspace.pk }}&amp;post={{ trash_post }}&amp;type={{ trash_type }}{% if trash_dialog %}&amp;dialog=1{% endif %}" hx-target="#trash-panel" hx-swap="outerHTML" hx-confirm="Permanently delete all items in this view? This cannot be undone.">
-      {% csrf_token %}<input type="hidden" name="action" value="empty"><button value="empty" class="board-secondary">Empty trash</button>
+    <form method="post" action="{{ trash_action }}?client={{ workspace.pk }}&amp;post={{ trash_post }}&amp;type={{ trash_type }}{% if trash_dialog %}&amp;dialog=1{% endif %}" hx-post="{{ trash_action }}?client={{ workspace.pk }}&amp;post={{ trash_post }}&amp;type={{ trash_type }}{% if trash_dialog %}&amp;dialog=1{% endif %}" hx-target="#trash-panel" hx-swap="outerHTML" hx-confirm="Permanently delete {% if has_read_only_items %}the items you can manage{% else %}all items{% endif %} in this view? This cannot be undone.">
+      {% csrf_token %}<input type="hidden" name="action" value="empty"><button value="empty" class="board-secondary">{% if has_read_only_items %}Delete available items{% else %}Empty trash{% endif %}</button>
     </form>
   </div>
   {% endif %}
@@ -30,7 +30,7 @@
           <time datetime="{{ card.date|date:'c' }}">{{ card.date|date:"M j, Y H:i" }}</time>
         </div>
       </div>
-      {% if can_manage %}
+      {% if card.can_manage %}
       <form method="post" action="{% url 'jrc_production:trash_action' %}?client={{ workspace.pk }}&amp;post={{ trash_post }}&amp;type={{ trash_type }}{% if trash_dialog %}&amp;dialog=1{% endif %}" hx-post="{% url 'jrc_production:trash_action' %}?client={{ workspace.pk }}&amp;post={{ trash_post }}&amp;type={{ trash_type }}{% if trash_dialog %}&amp;dialog=1{% endif %}" hx-target="#trash-panel" hx-swap="outerHTML">
         {% csrf_token %}<input type="hidden" name="type" value="{{ card.type }}"><input type="hidden" name="id" value="{{ card.id }}">
         <input type="hidden" name="action" value="restore"><button value="restore" class="board-secondary">Restore</button>

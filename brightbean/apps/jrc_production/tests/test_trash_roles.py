@@ -1,6 +1,7 @@
 from urllib.parse import urlencode
 
 import pytest
+from django.core.exceptions import PermissionDenied
 from django.urls import reverse
 from django.utils import timezone
 
@@ -8,12 +9,14 @@ from apps.composer.models import PlatformPost, Post
 from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production.services import create_content
 from apps.jrc_production.trash import trash_content, trash_output
+from apps.jrc_production.trash_views import TRASH_TYPES
 from apps.jrc_texts.services import create_initial_concept, version_action
 from apps.jrc_thumbnails.models import ChannelThumbnail
 from apps.jrc_thumbnails.services import trash_thumbnail
 from apps.jrc_video.carousel import change_items
 from apps.jrc_video.models import ContentItem
 from apps.members.models import WorkspaceMembership
+from apps.workspaces.models import Workspace
 
 pytestmark = pytest.mark.django_db
 
@@ -39,7 +42,7 @@ def move_request(client, kind, post, output, user):
         )
         return output, response, lambda: trash_output(output, user)
     if kind == "version":
-        version = create_initial_concept(post, user, "Initial concept")
+        version = create_initial_concept(post, post.author, "Initial concept")
         version_action(version.pk, user, "duplicate")
         response = client.post(
             reverse("jrc_texts:version_action", args=[*args, version.pk]),
@@ -60,18 +63,30 @@ def move_request(client, kind, post, output, user):
     return thumbnail, response, lambda: trash_thumbnail(thumbnail, user)
 
 
-@pytest.mark.parametrize("role", ["owner", "client", "viewer"])
+@pytest.mark.parametrize(
+    "role, own, can_manage",
+    [
+        ("owner", False, True),
+        ("client", False, True),
+        ("viewer", False, False),
+        ("editor", False, True),
+        ("contributor", False, False),
+        ("contributor", True, True),
+    ],
+)
 @pytest.mark.parametrize("kind", ["content", "output", "version", "item", "thumbnail"])
-def test_trash_role_matrix_on_http(client, draft, user, django_user_model, role, kind):
+def test_trash_role_matrix_on_http(client, draft, user, django_user_model, role, own, can_manage, kind):
     post, output = draft
     actor = django_user_model.objects.create_user(
         email="trash-actor@example.invalid", name="Trash actor", tos_accepted_at=timezone.now()
     )
     WorkspaceMembership.objects.create(user=actor, workspace=post.workspace, workspace_role=role)
+    if own:
+        post.author = actor
+        post.save(update_fields=["author"])
     client.force_login(actor)
     item, response, move_as_owner = move_request(client, kind, post, output, user)
     item.refresh_from_db()
-    can_manage = role != "viewer"
     if can_manage:
         assert response.status_code in {200, 204, 302}
         assert item.trashed_at is not None
@@ -80,6 +95,10 @@ def test_trash_role_matrix_on_http(client, draft, user, django_user_model, role,
         assert item.trashed_at is None
         move_as_owner()
         item.refresh_from_db()
+        manage = TRASH_TYPES[kind][2]
+        for permanently in (False, True):
+            with pytest.raises(PermissionDenied):
+                manage(item.pk, actor, permanently=permanently)
 
     entries = {"client": post.workspace_id, "type": kind}
     dialog = {**entries, "post": post.pk, "dialog": "1"}
@@ -100,7 +119,9 @@ def test_trash_role_matrix_on_http(client, draft, user, django_user_model, role,
     [record] = payload["items"]
     assert record["id"] == str(item.pk)
     assert record["trashed_by"] == (actor if can_manage else user).display_name
-    for operation in ("restore", "restore_all", "purge", "empty"):
+    assert record["can_manage"] is can_manage
+    operations = ("restore", "restore_all", "purge") if can_manage else ("restore", "restore_all", "purge", "empty")
+    for operation in operations:
         response = client.post(
             action_url,
             {"action": operation, "type": kind, "id": str(item.pk)},
@@ -121,7 +142,6 @@ def test_trash_role_matrix_on_http(client, draft, user, django_user_model, role,
             assert response.status_code == 200, operation
             with pytest.raises(type(item).DoesNotExist):
                 item.refresh_from_db()
-            break
 
 
 @pytest.mark.parametrize("role", ["owner", "client"])
@@ -142,3 +162,63 @@ def test_bulk_trash_actions_keep_the_filter_and_show_unknown_actor(client, draft
     assert client.post(action, {"action": "empty"}).status_code == 200
     assert not PlatformPost.all_objects.filter(pk=output.pk).exists()
     assert Post.all_objects.filter(pk=other.pk, trashed_at__isnull=False).exists()
+
+
+@pytest.mark.parametrize("operation", ["restore_all", "empty"])
+def test_contributor_bulk_trash_actions_only_change_own_items(client, draft, user, django_user_model, operation):
+    foreign, _ = draft
+    contributor = django_user_model.objects.create_user(
+        email="trash-contributor@example.invalid", tos_accepted_at=timezone.now()
+    )
+    WorkspaceMembership.objects.create(user=contributor, workspace=foreign.workspace, workspace_role="contributor")
+    own = Post.objects.create(workspace=foreign.workspace, author=contributor, title="Own content")
+    trash_content(foreign, user)
+    trash_content(own, contributor)
+    client.force_login(contributor)
+    query = {"client": foreign.workspace_id}
+    page = client.get(reverse("jrc_production:trash"), query)
+    assert page.content.count(b">Restore<") == 1
+    assert b">Restore available items<" in page.content
+    assert b">Delete available items<" in page.content
+    action = reverse("jrc_production:trash_action") + "?" + urlencode(query)
+    response = client.post(
+        action, {"action": operation}, content_type="application/json", HTTP_ACCEPT="application/json"
+    )
+    assert response.status_code == 200
+    assert not response.json()["error"]
+    [remaining] = response.json()["items"]
+    assert remaining["id"] == str(foreign.pk)
+    assert not remaining["can_manage"]
+    assert Post.all_objects.filter(pk=foreign.pk, trashed_at__isnull=False).exists()
+    assert Post.all_objects.filter(pk=own.pk, trashed_at__isnull=True).exists() == (operation == "restore_all")
+    assert Post.all_objects.filter(pk=own.pk).exists() == (operation == "restore_all")
+
+
+def test_trash_uses_the_role_in_the_selected_workspace(client, draft, user, django_user_model):
+    client_post, _ = draft
+    viewer_workspace = Workspace.objects.create(organization=client_post.workspace.organization, name="Read only")
+    actor = django_user_model.objects.create_user(
+        email="trash-mixed-role@example.invalid", tos_accepted_at=timezone.now()
+    )
+    WorkspaceMembership.objects.create(user=actor, workspace=client_post.workspace, workspace_role="client")
+    WorkspaceMembership.objects.create(user=actor, workspace=viewer_workspace, workspace_role="viewer")
+    trash_content(client_post, user)
+    viewer_post = Post.all_objects.create(workspace=viewer_workspace, title="Visible", trashed_at=timezone.now())
+    client.force_login(actor)
+    trash_url = reverse("jrc_production:trash")
+    action_url = reverse("jrc_production:trash_action")
+    client_query = {"client": client_post.workspace_id}
+    viewer_query = {"client": viewer_workspace.pk}
+
+    for post, query, allowed in ((client_post, client_query, True), (viewer_post, viewer_query, False)):
+        response = client.get(trash_url, query, HTTP_ACCEPT="application/json")
+        [record] = response.json()["items"]
+        assert record["id"] == str(post.pk)
+        assert record["can_manage"] is allowed
+    payload = {"action": "purge", "type": "content", "id": str(viewer_post.pk)}
+    for query, status in ((client_query, 404), (viewer_query, 403)):
+        response = client.post(action_url + "?" + urlencode(query), payload, content_type="application/json")
+        assert response.status_code == status
+    assert client.post(action_url + "?" + urlencode(client_query), {"action": "empty"}).status_code == 200
+    assert not Post.all_objects.filter(pk=client_post.pk).exists()
+    assert Post.all_objects.filter(pk=viewer_post.pk, trashed_at__isnull=False).exists()

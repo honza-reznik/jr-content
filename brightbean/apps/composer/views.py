@@ -2813,6 +2813,14 @@ def deletion_response(request, workspace, message, *, leave_page):
     return HttpResponse(status=204, headers=headers)
 
 
+def _deletion_forbidden(request, message):
+    from apps.jrc_ui.middleware import RejectedPageMiddleware
+
+    if RejectedPageMiddleware.is_page_navigation(request):
+        raise PermissionDenied(message)
+    return JsonResponse({"error": message}, status=403)
+
+
 @login_required
 @require_POST
 @transaction.atomic
@@ -2825,23 +2833,18 @@ def post_delete(request, workspace_id, post_id):
     """
     workspace = _get_workspace(request, workspace_id)
     post = get_object_or_404(Post, id=post_id, workspace=workspace)
-    # P1-B37: content first, then its copies (the publisher's lock order); the rule below and the
-    # delete see the state as it is, and a cascade delete cannot lock copies before their content.
-    lock_copies([post.pk])
-
     account_id = request.GET.get("account") or request.POST.get("account")
-    # JR Content (P2-B14): a channel may carry several outputs; ``?account=`` removes all of them.
-    copies = list(post.platform_posts.filter(social_account_id=account_id)) if account_id else []
-    if account_id and not copies:
-        raise Http404
-    if not account_id:
-        copies = list(post.platform_posts.all())
     if account_id:
+        # Lock content first, then its copies, in the same order as the publisher (P1-B37).
+        lock_copies([post.pk])
+        # A channel may carry several outputs; this request removes all of them (P2-B14).
+        copies = list(post.platform_posts.filter(social_account_id=account_id))
+        if not copies:
+            raise Http404
         # This legacy path removes an unused channel without putting it in Trash.
-        membership = request.workspace_membership
-        blocker = content_delete_blocker(membership, post, copies)
-        if blocker or membership.workspace_role in {"client", "viewer"}:
-            return JsonResponse({"error": blocker or "You cannot delete this content."}, status=403)
+        blocker = content_delete_blocker(request.workspace_membership, post, copies)
+        if blocker:
+            return _deletion_forbidden(request, blocker)
         try:
             with transaction.atomic():
                 remove_platform_posts(PlatformPost.objects.filter(pk__in=[pp.pk for pp in copies], post=post))
@@ -2869,7 +2872,7 @@ def post_delete(request, workspace_id, post_id):
         try:
             trash_content(post, request.user)
         except PermissionDenied as exc:
-            return JsonResponse({"error": str(exc)}, status=403)
+            return _deletion_forbidden(request, str(exc))
         except ValidationError as exc:
             return JsonResponse({"error": " ".join(exc.messages)}, status=409)
         message = "Content moved to Trash. You can restore it from the content board."

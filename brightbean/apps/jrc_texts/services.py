@@ -699,7 +699,7 @@ def _action_version(version_id, user, *, action):
     )
     trashed = action in {"restore", "purge"}
     membership = _authorize(document, user, write=not trashed and action != "trash")
-    if (trashed and not can_manage_trash(membership)) or (
+    if (trashed and not can_manage_trash(membership, document.post)) or (
         action == "trash" and not can_move_to_trash(document.post, membership)
     ):
         raise PermissionDenied("You cannot change Trash for this content.")
