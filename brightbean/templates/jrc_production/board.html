@@ -152,5 +152,6 @@
 {% endblock %}
 {% block extra_js %}
 <script src="{% static 'jrc_production/stage-move.js' %}" defer nonce="{{ request.csp_nonce }}"></script>
+<script src="{% static 'jrc_ui/card-selection.js' %}" defer nonce="{{ request.csp_nonce }}"></script>
 <script src="{% static 'jrc_production/board.js' %}" defer nonce="{{ request.csp_nonce }}"></script>
 {% endblock %}

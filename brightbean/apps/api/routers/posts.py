@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import uuid
 
-from django.http import HttpRequest
+from django.http import Http404, HttpRequest
 from django.shortcuts import get_object_or_404
 from ninja import Router
 from ninja.errors import HttpError
@@ -39,12 +39,14 @@ from apps.api.schemas import (
     ScheduleRequest,
     UpdatePostRequest,
 )
-from apps.composer.models import Post
+from apps.composer.models import PlatformPost, Post
 from apps.composer.services import (
+    can_change_proposal,
     copies_to_schedule,
     create_post,
     media_change_blocker,
     record_title_change,
+    set_post_proposal,
     sync_post_scheduled_at,
     transition_platform_post,
     usable_media_types,
@@ -143,8 +145,6 @@ def _get_workspace_post(request: HttpRequest, post_id: uuid.UUID, *, for_write=F
     three return 404 so the API doesn't leak the existence of foreign
     IDs to a partial-scope bearer.
     """
-    from django.http import Http404
-
     post = get_object_or_404(
         Post.objects.prefetch_related("platform_posts__social_account"),
         id=post_id,
@@ -420,6 +420,21 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
         if payload.internal_notes is not None:
             post.internal_notes = payload.internal_notes
             update_fields.append("internal_notes")
+        if payload.proposed_publish_at is not None:
+            # reviewed_content has locked the parent. Re-read its dates before
+            # deciding whether the PATCH can change the proposal.
+            post.refresh_from_db(fields=["scheduled_at", "proposed_publish_at"])
+            if can_change_proposal(post):
+                # A shared proposal also clears individual dates on outputs in
+                # Trash. The key must cover every output whose date it clears.
+                if (
+                    PlatformPost.all_objects.filter(post=post, proposed_publish_at__isnull=False)
+                    .exclude(social_account__in=request.api_key.social_accounts.all())
+                    .exists()
+                ):
+                    raise Http404()
+                set_post_proposal(post, payload.proposed_publish_at)
+                update_fields.append("proposed_publish_at")
         if payload.scheduled_at is not None:
             # Re-time any currently-scheduled child. Drafts are unaffected.
             # ``QuerySet.update()`` bypasses ``auto_now``, so we include
@@ -432,12 +447,6 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
             scheduled_children.update(scheduled_at=payload.scheduled_at, updated_at=_tz.now())
             post.scheduled_at = payload.scheduled_at
             update_fields.append("scheduled_at")
-        if payload.proposed_publish_at is not None:
-            # Draft-stage suggestion; null is a no-op, consistent with the
-            # other PATCH fields. Not gated on publish_directly — it never
-            # reaches the publisher.
-            post.proposed_publish_at = payload.proposed_publish_at
-            update_fields.append("proposed_publish_at")
         if payload.media_asset_ids is not None:
             # Replace the attachment set in order. Validated above, so
             # the only remaining failure modes are DB-level — the atomic

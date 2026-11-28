@@ -1,6 +1,6 @@
 from django import template
 
-from apps.calendar.drag import drop_refusal
+from apps.calendar.drag import can_bulk_draft, can_bulk_publish, drop_refusal, output_trash_refusal
 
 register = template.Library()
 
@@ -8,4 +8,19 @@ register = template.Library()
 @register.filter
 def can_drop(pp, membership):
     """Is this calendar chip offered as draggable? The same rule as the drop endpoint (P1-B34)."""
-    return drop_refusal(pp, membership) is None
+    return drop_refusal(pp, membership, date_only=True) is None
+
+
+@register.filter
+def can_trash_output(pp, membership):
+    return bool(pp.social_account_id) and not output_trash_refusal(pp, membership)
+
+
+@register.filter
+def can_draft_output(pp, membership):
+    return bool(pp.social_account_id) and can_bulk_draft(pp, membership)
+
+
+@register.filter
+def can_publish_output(pp, membership):
+    return bool(pp.social_account_id) and can_bulk_publish(pp, membership)

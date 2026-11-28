@@ -70,6 +70,7 @@ from .models import (
 from .services import (
     ChannelRemovalError,
     account_copy,
+    can_change_proposal,
     channel_removal_blocker,
     children_are_locked,
     lock_copies,
@@ -81,6 +82,7 @@ from .services import (
     remove_platform_posts,
     require_publishable,
     require_release_allowed,
+    set_post_proposal,
     sync_post_scheduled_at,
     usable_media_types,
 )
@@ -1160,7 +1162,7 @@ def _combine_schedule_dt(workspace, sched_date, sched_time):
     return datetime.combine(sched_date, sched_time).replace(tzinfo=tz)
 
 
-def _capture_proposed_publish_at(post, post_id, workspace, form, *, clear_when_blank=True):
+def _capture_proposed_publish_at(post, workspace, form, *, clear_when_blank=True):
     """Set ``post.proposed_publish_at`` from the composer's Schedule Post panel.
 
     Used by the draft-stage save actions (save draft, submit/resubmit for
@@ -1178,10 +1180,7 @@ def _capture_proposed_publish_at(post, post_id, workspace, form, *, clear_when_b
     approval with an untouched/absent panel can't silently wipe a proposal an
     agent set via the REST/MCP API.
     """
-    already_scheduled = post.scheduled_at is not None or (
-        bool(post_id) and post.platform_posts.filter(status__in=["scheduled", "publishing", "published"]).exists()
-    )
-    if already_scheduled:
+    if not can_change_proposal(post):
         return
     proposed = _combine_schedule_dt(
         workspace,
@@ -1190,7 +1189,7 @@ def _capture_proposed_publish_at(post, post_id, workspace, form, *, clear_when_b
     )
     if proposed is None and not clear_when_blank:
         return
-    post.proposed_publish_at = proposed
+    set_post_proposal(post, proposed)
 
 
 def _without_returned(post, ids, returned):
@@ -1397,7 +1396,7 @@ def save_post(request, workspace_id, post_id=None):
         return _post_saved_response(request, post, workspace, returned)
     elif action == "submit_for_approval":
         # Save post first so it has a PK, then delegate to approval service
-        _capture_proposed_publish_at(post, post_id, workspace, form, clear_when_blank=False)
+        _capture_proposed_publish_at(post, workspace, form, clear_when_blank=False)
         post.save()
         # Sync platform posts before submitting
         _sync_platform_posts(request, post, workspace, initial_status="draft")
@@ -1410,7 +1409,7 @@ def save_post(request, workspace_id, post_id=None):
         return _post_saved_response(request, post, workspace, returned)
     elif action == "resubmit_for_approval":
         # Resubmit after changes requested or rejection
-        _capture_proposed_publish_at(post, post_id, workspace, form, clear_when_blank=False)
+        _capture_proposed_publish_at(post, workspace, form, clear_when_blank=False)
         post.save()
         _sync_platform_posts(request, post, workspace, initial_status="draft")
         returned = return_edited_to_review(post, _orig_content)
@@ -1423,7 +1422,7 @@ def save_post(request, workspace_id, post_id=None):
     elif action == "save_draft":
         # The Schedule Post panel doubles as the proposed-time picker for a
         # draft; capture it (or clear it when blank) before the save below.
-        _capture_proposed_publish_at(post, post_id, workspace, form)
+        _capture_proposed_publish_at(post, workspace, form)
     # Fall through (save_draft / unknown action): persist below; existing
     # children are left as-is, new children default to draft via initial_status.
 

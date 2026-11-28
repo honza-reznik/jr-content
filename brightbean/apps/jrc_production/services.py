@@ -7,7 +7,7 @@ from django.utils import timezone
 from apps.approvals import services as approvals
 from apps.approvals.models import PostComment
 from apps.composer.models import PlatformPost, Post
-from apps.composer.services import children_are_locked, sync_post_scheduled_at
+from apps.composer.services import can_change_proposal, children_are_locked, set_post_proposal, sync_post_scheduled_at
 from apps.jrc_channels.models import ChannelProfile
 from apps.members.access import effective_workspace_membership
 from apps.members.note_visibility import note_audience
@@ -913,14 +913,6 @@ def mark_published_manually(post, platform_post_id, user, *, post_url=""):
     return publication
 
 
-def can_change_proposal(post):
-    # A proposal must never be confused with the live publication schedule.
-    return (
-        post.scheduled_at is None
-        and not post.platform_posts.filter(status__in=["scheduled", "publishing", "published"]).exists()
-    )
-
-
 @transaction.atomic
 def change_proposed_date(post, proposed_at, user):
     from .models import ContentProposalChange
@@ -933,9 +925,7 @@ def change_proposed_date(post, proposed_at, user):
         raise ValidationError("This content already has a publication schedule. Change it in Publish.")
     if proposed_at is not None and timezone.is_naive(proposed_at):
         raise ValidationError("Choose a date and time with a timezone.")
-    if locked.proposed_publish_at != proposed_at:
-        ContentProposalChange.objects.create(
-            post=locked, old_at=locked.proposed_publish_at, new_at=proposed_at, user=user
-        )
-        locked.proposed_publish_at = proposed_at
+    old_at = locked.publication_timing.at
+    if set_post_proposal(locked, proposed_at):
+        ContentProposalChange.objects.create(post=locked, old_at=old_at, new_at=proposed_at, user=user)
         locked.save(update_fields=["proposed_publish_at", "updated_at"])

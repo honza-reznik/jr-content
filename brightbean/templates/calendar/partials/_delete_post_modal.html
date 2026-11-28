@@ -46,7 +46,7 @@ Expects context: workspace, csrf_token.
                                 fetch(`{% url 'calendar:bulk_platform_action' workspace_id=workspace.id %}`, {
                                     method: 'POST',
                                     headers: { 'X-CSRFToken': '{{ csrf_token }}', 'Content-Type': 'application/x-www-form-urlencoded' },
-                                    body: new URLSearchParams({ action: 'delete', platform_post_ids: deleteOutputId })
+                                    body: new URLSearchParams({ action: 'trash', platform_post_ids: deleteOutputId })
                                 }).then(async resp => {
                                     if (resp.ok) {
                                         showDeleteModal = false;

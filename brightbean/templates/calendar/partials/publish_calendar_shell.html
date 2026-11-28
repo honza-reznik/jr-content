@@ -5,11 +5,12 @@ Toolbar: nav arrows + period + Today + view dropdown | right: filter dropdowns.
 
 <div class="calendar-layout flex-1 flex flex-col min-h-0 -mx-3 sm:-mx-4 lg:-mx-6"
      x-data="{ ...calendarApp(), showEventForm: false, viewOpen: false }"
-     @calendar-refresh.window="htmx.trigger('#calendar-content', 'refresh')"
-     hx-trigger="calendarRefresh from:body"
-     hx-get="{% url 'calendar:calendar' workspace_id=workspace.id %}?mode=calendar&view={{ view_type }}&date={{ target_date|date:'Y-m-d' }}{% if show_holidays %}&holidays=1{% endif %}"
-     hx-target="#calendar-content"
-     hx-swap="innerHTML">
+     data-calendar-grid-url="{% url 'calendar:calendar' workspace_id=workspace.id %}"
+     data-calendar-view="{{ view_type }}" data-calendar-day="{{ target_date|date:'Y-m-d' }}"
+     data-calendar-tz="{{ display_timezone }}" data-calendar-query="{{ calendar_query }}"
+     data-calendar-date-url="{% url 'calendar:reschedule' workspace_id=workspace.id %}"
+     data-calendar-bulk-url="{% url 'calendar:bulk_platform_action' workspace_id=workspace.id %}"
+     @calendar-refresh.window="reloadCalendar()">
 
     <!-- Toolbar -->
     <div class="calendar-toolbar bg-white border-b border-stone-200 px-3 sm:px-4 lg:px-6 pb-2 flex flex-wrap items-center gap-2 sm:gap-3">
@@ -108,6 +109,33 @@ Toolbar: nav arrows + period + Today + view dropdown | right: filter dropdowns.
             {% include "calendar/partials/month_grid.html" %}
         {% endif %}
     </div>
+
+    <span id="calendar-output-selected" class="sr-only">Selected</span>
+    <div class="calendar-bulk" data-calendar-bulk role="toolbar" aria-label="Selected outputs" hidden>
+        <span data-calendar-count aria-live="polite"></span>
+        <button type="button" data-calendar-bulk-draft>Draft</button>
+        <button type="button" data-calendar-bulk-publish>Publish</button>
+        <button type="button" data-calendar-bulk-date>Change date</button>
+        <button type="button" data-calendar-bulk-trash>Move to Trash</button>
+        <button type="button" data-calendar-clear>Cancel</button>
+    </div>
+    <div class="calendar-output-menu" data-calendar-menu role="menu" aria-label="Output actions" hidden>
+        <a href="" role="menuitem" data-calendar-open>Open</a>
+        <button type="button" role="menuitem" data-calendar-menu-date>Change date</button>
+        <button type="button" role="menuitem" data-calendar-copy>Copy link</button>
+        <button type="button" role="menuitem" data-calendar-menu-trash>Move to Trash</button>
+    </div>
+    <dialog class="jrc-dialog calendar-date-dialog" data-calendar-date-dialog aria-labelledby="calendar-date-heading">
+        <form method="dialog">
+            <h2 id="calendar-date-heading">Change date</h2>
+            <label for="calendar-new-date">Publication date and time (<span data-calendar-zone></span>)</label>
+            <input type="datetime-local" id="calendar-new-date" class="jrc-dialog-input" required>
+            <div class="jrc-dialog-actions">
+                <button type="button" class="jrc-dialog-cancel" data-calendar-date-cancel>Cancel</button>
+                <button class="jrc-primary">Save date</button>
+            </div>
+        </form>
+    </dialog>
 
     <!-- Channel colours; production stages remain written on each event. -->
     <div class="px-3 sm:px-4 lg:px-6 pt-4 lg:pt-6" aria-label="Channel colours">
