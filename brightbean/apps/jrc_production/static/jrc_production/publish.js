@@ -13,7 +13,7 @@ document.addEventListener("click", async (event) => {
 
     try {
         await navigator.clipboard.writeText(caption.value);
-        window.jrcUI.message(status, "Caption copied.");
+        window.jrcUI.message(status, "Caption copied.", "success");
     } catch {
         caption.focus();
         caption.select();

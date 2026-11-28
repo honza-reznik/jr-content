@@ -79,9 +79,8 @@ def channel_thumbnail(context, variant, mode="caption", label=""):
 @register.inclusion_tag("jrc_thumbnails/_tab.html", takes_context=True)
 def thumbnail_tab(context):
     request, post = context["request"], context["post"]
-    outputs = services.video_outputs(post)
-    selected = next((output for output in outputs if str(output.pk) == request.GET.get("output")), None)
-    selected = selected or (outputs[0] if outputs else None)
+    outputs = context["tab_outputs"]
+    selected = context["selected_output"]
     membership = _membership(context)
     versions = list(selected.jrc_thumbnails.select_related("uploaded_by")) if selected else []
     base = {"workspace_id": post.workspace_id, "post_id": post.pk, "platform_post_id": selected.pk} if selected else {}
@@ -92,12 +91,17 @@ def thumbnail_tab(context):
         history.append(
             {
                 "thumbnail": version,
+                "version_url": f"{context['detail_tab_query']}&thumbnail_version={version.pk}",
                 "url": (version.small_image or version.image).url,
                 "download_url": reverse("jrc_thumbnails:download", kwargs=kwargs) if may_download else "",
                 "copy_url": reverse("jrc_thumbnails:copy", kwargs=kwargs),
                 "trash_url": reverse("jrc_thumbnails:trash", kwargs=kwargs),
             }
         )
+    version_key = request.GET.get("thumbnail_version")
+    active = next(
+        (item for item in history if str(item["thumbnail"].pk) == version_key), history[0] if history else None
+    )
     return {
         "request": request,
         "post": post,
@@ -107,6 +111,7 @@ def thumbnail_tab(context):
         "selected": selected,
         "targets": [output for output in outputs if output != selected],
         "versions": history,
+        "active": active,
         "can_upload": services.can_upload(post, membership),
         "can_trash": can_move_to_trash(post, membership),
         "upload_url": reverse("jrc_thumbnails:upload", kwargs=base) if selected else "",

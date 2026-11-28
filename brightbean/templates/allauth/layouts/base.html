@@ -4,15 +4,7 @@
 {% block title %}{% block head_title %}{% endblock %} - JR Content{% endblock %}
 {% block auth_content %}
 <div class="auth-card">
-    {% if messages %}
-    <div class="mb-6 space-y-2">
-        {% for message in messages %}
-        <div data-jrc-notice="{% if message.level >= 40 %}error{% else %}info{% endif %}" role="{% if message.level >= 40 %}alert{% else %}status{% endif %}" class="{% if message.tags == 'error' %}alert-error{% elif message.tags == 'success' %}alert-success{% else %}alert-info{% endif %}">
-            {{ message }}
-        </div>
-        {% endfor %}
-    </div>
-    {% endif %}
+    {% include "jrc_ui/partials/notices.html" %}
     {% block content %}{% endblock %}
 </div>
 {% endblock %}

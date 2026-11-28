@@ -9,15 +9,16 @@
       var file = input.files[0];
       input.setCustomValidity("");
       button.disabled = false;
-      if (!file) { status.textContent = ""; return; }
+      status.textContent = "";
+      if (!file) return;
       if (file.size > 1024 * 1024 || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
         var message = "Choose a PNG, JPG or WebP image up to 1 MB.";
-        window.jrcUI.message(status, message, "error");
+        window.jrcUI.toast({ title: message, tone: "error" });
         input.setCustomValidity(message);
         button.disabled = true;
         return;
       }
-      window.jrcUI.message(status, file.name + " selected. Click Upload icon to save it.");
+      status.textContent = file.name + " selected. Click Upload icon to save it.";
     });
     form.addEventListener("submit", function () {
       status.textContent = "Uploading icon…";

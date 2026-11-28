@@ -732,7 +732,20 @@ def content_page_url(workspace_id, post_id=None, query=None):
     if post_id is not None:
         url = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace_id, "post_id": post_id})
         # The calendar's links named a channel (or "publish now"): they mean the Publish tab.
-        return url + ("?tab=publish" if query.get("account") or query.get("action") == "publish_now" else "")
+        account_id = query.get("account")
+        if account_id or query.get("action") == "publish_now":
+            from apps.jrc_production.detail_navigation import enabled_outputs, tab_query
+
+            post = Post.objects.filter(pk=post_id, workspace_id=workspace_id).first() if account_id else None
+            output = (
+                next(
+                    (variant for variant in enabled_outputs(post) if str(variant.social_account_id) == account_id), None
+                )
+                if post
+                else None
+            )
+            return url + tab_query("publish", output=output.pk if output else None)
+        return url
     target = {"client": str(workspace_id)}
     for source, name in (("scheduled_date", "date"), ("scheduled_time", "time"), ("account", "account")):
         if query.get(source):
@@ -1034,20 +1047,17 @@ def compose(request, workspace_id, post_id=None):
     if post:
         from django.urls import reverse
 
-        caption_edit_url = ""
+        caption_edit_url = reverse(
+            "jrc_production:content_detail", kwargs={"workspace_id": workspace.id, "post_id": post.id}
+        )
         for pp_id, version in _versioned_caption_by_platform_post([pp.pk for pp in platform_post_list]).items():
             copy = next(pp for pp in platform_post_list if pp.pk == pp_id)
-            if not caption_edit_url:
-                caption_edit_url = (
-                    reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.id, "post_id": post.id})
-                    + "?tab=caption"
-                )
             jrc_captions[str(copy.social_account_id)] = {
                 "text": version.text,
                 "version": version.number,
                 "count": copy.social_account.caption_wire_length(version.text),
                 "limit": copy.social_account.char_limit,
-                "edit_url": caption_edit_url,
+                "edit_url": f"{caption_edit_url}?tab=caption&output={copy.pk}",
                 "title": copy.platform_specific_title or "",
             }
 
@@ -2808,7 +2818,7 @@ def drafts_list(request, workspace_id):
     )
 
 
-def deletion_response(request, workspace, message, *, leave_page):
+def deletion_response(request, workspace, message, *, leave_page, notice=None):
     """The one answer to every deletion of content or a channel (JR Content, P1-B38).
 
     The page that sent the request always gets the message (``X-JRC-Message``, shown as a toast where
@@ -2818,7 +2828,7 @@ def deletion_response(request, workspace, message, *, leave_page):
     """
     headers = {"HX-Trigger": "postChanged", "X-JRC-Message": message}
     if leave_page and request.POST.get("landing") == "board" and django_apps.is_installed("apps.jrc_production"):
-        messages.success(request, message)
+        messages.success(request, notice or message)
         headers["X-JRC-Redirect"] = reverse("jrc_production:board") + f"?client={workspace.id}"
     return HttpResponse(status=204, headers=headers)
 
@@ -2844,6 +2854,7 @@ def post_delete(request, workspace_id, post_id):
     workspace = _get_workspace(request, workspace_id)
     post = get_object_or_404(Post, id=post_id, workspace=workspace)
     account_id = request.GET.get("account") or request.POST.get("account")
+    notice = None
     if account_id:
         # Lock content first, then its copies, in the same order as the publisher (P1-B37).
         lock_copies([post.pk])
@@ -2858,16 +2869,17 @@ def post_delete(request, workspace_id, post_id):
         try:
             with transaction.atomic():
                 remove_platform_posts(PlatformPost.objects.filter(pk__in=[pp.pk for pp in copies], post=post))
-        except (ChannelRemovalError, RestrictedError):
-            from django.urls import reverse
+        except (ChannelRemovalError, RestrictedError) as exc:
+            from apps.jrc_production.detail_navigation import detail_return_to, tab_query
 
-            caption_url = (
-                reverse(
-                    "jrc_production:content_detail",
-                    kwargs={"workspace_id": workspace.id, "post_id": post.id},
-                )
-                + "?tab=caption"
+            output = min(
+                exc.variants if isinstance(exc, ChannelRemovalError) else copies, key=lambda pp: pp.output_sort_key
             )
+            caption_url = reverse(
+                "jrc_production:content_detail",
+                kwargs={"workspace_id": workspace.id, "post_id": post.id},
+            )
+            caption_url += tab_query("caption", output=output.pk, return_to=detail_return_to(request, caption_url))
             return JsonResponse(
                 {
                     "error": "This channel has caption history, video or thumbnails and can't be deleted. Review its saved work on the content detail.",
@@ -2878,16 +2890,19 @@ def post_delete(request, workspace_id, post_id):
         message = "Channel removed."
     else:
         from apps.jrc_production.trash import trash_content
+        from apps.jrc_production.trash_views import trash_message, trash_ticket
 
         try:
-            trash_content(post, request.user)
+            post = trash_content(post, request.user)
         except PermissionDenied as exc:
             return _deletion_forbidden(request, str(exc))
         except ValidationError as exc:
             return JsonResponse({"error": " ".join(exc.messages)}, status=409)
         message = "Content moved to Trash. You can restore it from the content board."
+        membership = effective_workspace_membership(request.user, workspace)
+        notice = trash_message(message, trash_ticket("content", post, post, membership))
 
-    return deletion_response(request, workspace, message, leave_page=not account_id)
+    return deletion_response(request, workspace, message, leave_page=not account_id, notice=notice)
 
 
 @login_required

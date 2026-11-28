@@ -22,7 +22,7 @@
   function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
 
   function setNotice(text) {
-    window.jrcUI.message(notice, text);
+    window.jrcUI.message(notice, text, "success");
     notice.className = "mb-4 rounded-lg px-3 py-2 text-sm bg-emerald-50 text-emerald-800" + (text ? "" : " hidden");
   }
 

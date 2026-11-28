@@ -160,7 +160,7 @@ def test_planned_content_leaves_the_plan_with_a_clear_message(make, mode):
     assert "Planned · saving a changed caption takes it out of the plan and sends it back for re-approval" in page
     response = _detail_save(client, workspace, post, copy, "Fixed typo")
     page = client.get(response["Location"]).content.decode()
-    assert f"{account.account_name} was taken out of the plan because the caption changed." in page
+    assert f"{copy.output_title} was taken out of the plan because the caption changed." in page
     assert "plan it again once it is approved." in page
     copy.refresh_from_db()
     post.refresh_from_db()

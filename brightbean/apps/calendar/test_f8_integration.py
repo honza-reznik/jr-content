@@ -255,8 +255,14 @@ class F8CalendarIntegrationTests(TestCase):
 
     def test_calendar_toolbar_is_sticky_on_desktop_and_filters_wrap_on_phones(self):
         css = (Path(__file__).parent / "static/calendar/layout.css").read_text()
-        self.assertRegex(css, r"min-width: 768px\)\s*\{\s*\.calendar-toolbar \{[^}]*position: sticky; top: -16px;")
-        self.assertRegex(css, r"min-width: 1024px\)\s*\{\s*\.calendar-toolbar \{ top: -24px; \}")
+        self.assertRegex(
+            css,
+            r"min-width: 768px\)\s*\{\s*\.calendar-toolbar \{[^}]*position: sticky; "
+            r"top: var\(--jrc-notices-offset, -16px\);",
+        )
+        self.assertRegex(
+            css, r"min-width: 1024px\)\s*\{\s*\.calendar-toolbar \{ top: var\(--jrc-notices-offset, -24px\); \}"
+        )
         self.assertRegex(
             css, r"max-width: 767px\)\s*\{[^}]*\.cal-filters-scroll,\s*\.publish-list-filters \{[^}]*flex-wrap: wrap;"
         )
