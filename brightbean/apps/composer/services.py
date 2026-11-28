@@ -157,16 +157,22 @@ def set_post_proposal(post, proposed_at):
 
     The caller persists the Post in the same transaction and locks it first if it already exists.
     """
-    from .models import PlatformPost
-
-    had_overrides = False
-    if not post._state.adding:
-        had_overrides = PlatformPost.all_objects.filter(post=post, proposed_publish_at__isnull=False).update(
-            proposed_publish_at=None
-        )
+    had_overrides = 0 if post._state.adding else clear_output_proposals(post)
     changed = post.proposed_publish_at != proposed_at or bool(had_overrides)
     post.proposed_publish_at = proposed_at
     return changed
+
+
+def clear_output_proposals(post):
+    """Drop the outputs' own proposed dates, those in Trash included; returns how many were cleared.
+
+    A restored output then follows the content's date again.
+    """
+    from .models import PlatformPost
+
+    return PlatformPost.all_objects.filter(post=post, proposed_publish_at__isnull=False).update(
+        proposed_publish_at=None
+    )
 
 
 # ---------------------------------------------------------------------------

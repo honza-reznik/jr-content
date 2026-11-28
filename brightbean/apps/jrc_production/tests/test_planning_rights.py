@@ -15,8 +15,9 @@ import io
 import json
 import pathlib
 import re
-from datetime import time, timedelta
+from datetime import datetime, time, timedelta
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import pytest
 from django.test import Client
@@ -351,6 +352,37 @@ def test_save_draft_without_rights_keeps_the_proposed_time_and_plans_nothing(cli
     post.refresh_from_db()
     variant.refresh_from_db()
     assert post.proposed_publish_at is not None and variant.status == "draft" and post.scheduled_at is None
+
+
+def test_resubmit_with_unchanged_ambiguous_panel_time_preserves_output_proposal(client, setup):
+    workspace, account, owner, _actor = setup("required_internal", "owner")
+    workspace.timezone = "Europe/Prague"
+    workspace.save(update_fields=["timezone"])
+    client.force_login(owner)
+    post, variant = _content(workspace, account, owner, "changes_requested", "Autumn DST proposal")
+    tz = ZoneInfo("Europe/Prague")
+    # 02:30 happens twice when Prague returns to standard time. The composer
+    # panel cannot represent the fold, but displays both occurrences equally.
+    post.proposed_publish_at = datetime(2035, 10, 28, 2, 30, tzinfo=tz, fold=1)
+    post.save(update_fields=["proposed_publish_at"])
+    variant.proposed_publish_at = datetime(2035, 10, 31, 9, 0, tzinfo=ZoneInfo("UTC"))
+    variant.save(update_fields=["proposed_publish_at"])
+
+    response = _composer(
+        client,
+        workspace,
+        post,
+        account,
+        "resubmit_for_approval",
+        datetime(2035, 10, 28, 2, 30, tzinfo=tz),
+    )
+
+    assert response.status_code < 400
+    post.refresh_from_db()
+    variant.refresh_from_db()
+    assert post.proposed_publish_at == datetime(2035, 10, 28, 1, 30, tzinfo=ZoneInfo("UTC"))
+    assert variant.status == "pending_review"
+    assert variant.proposed_publish_at == datetime(2035, 10, 31, 9, 0, tzinfo=ZoneInfo("UTC"))
 
 
 @pytest.mark.parametrize("role", ["owner", "editor"])

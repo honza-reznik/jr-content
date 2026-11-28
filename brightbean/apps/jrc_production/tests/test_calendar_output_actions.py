@@ -195,6 +195,36 @@ def test_move_a_committed_output_keeps_the_inherited_date_of_its_sibling(
 
 
 @pytest.mark.django_db
+def test_move_all_committed_outputs_updates_content_immediately(client, workspace, user, outputs):
+    post, reel, sibling = outputs
+    old = datetime(2035, 5, 8, 9, tzinfo=ZoneInfo("UTC"))
+    new = datetime(2035, 5, 10, 9, tzinfo=ZoneInfo("UTC"))
+    for output in (reel, sibling):
+        output.status = "scheduled"
+        output.scheduled_at = old
+        output.save(update_fields=["status", "scheduled_at"])
+    post.scheduled_at = old
+    post.save(update_fields=["scheduled_at"])
+    client.force_login(user)
+
+    response = client.post(
+        reverse("calendar:reschedule", args=[workspace.pk]),
+        {
+            "platform_post_ids": [reel.pk, sibling.pk],
+            "new_datetime": new.isoformat(),
+            "date_only": "1",
+        },
+    )
+
+    assert response.status_code == 204
+    post.refresh_from_db()
+    reel.refresh_from_db()
+    sibling.refresh_from_db()
+    assert post.scheduled_at == new and post.proposed_publish_at is None
+    assert reel.scheduled_at == sibling.scheduled_at == new
+
+
+@pytest.mark.django_db
 def test_inherited_schedule_appears_as_a_proposal_for_a_draft(client, workspace, user, outputs):
     post, reel, sibling = outputs
     when = datetime(2035, 5, 8, 9, tzinfo=ZoneInfo("UTC"))
@@ -250,6 +280,12 @@ def test_changing_a_shared_date_also_clears_the_date_of_an_output_in_trash(clien
     sibling.refresh_from_db()
     assert sibling.proposed_publish_at is None
     assert sibling.publication_timing.at == new
+    post.refresh_from_db()
+    if change == "scheduled_calendar":
+        # P2-B42: the committed move stores the date as the schedule; the content keeps no proposal.
+        assert post.scheduled_at == new and post.proposed_publish_at is None
+    else:
+        assert post.proposed_publish_at == new
 
 
 @pytest.mark.django_db

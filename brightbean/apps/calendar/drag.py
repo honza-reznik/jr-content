@@ -110,7 +110,7 @@ def change_output_proposal(output, membership, new_dt):
 
 def change_output_dates(outputs, new_dt):
     """Change locked outputs only. A proposed date does not queue publication."""
-    from apps.composer.services import set_post_proposal, sync_post_scheduled_at
+    from apps.composer.services import clear_output_proposals, set_post_proposal, sync_post_scheduled_at
 
     from .services import queue_entries_of
 
@@ -151,9 +151,11 @@ def change_output_dates(outputs, new_dt):
                 fields += ["next_retry_at", "retry_count"]
             output.save(update_fields=fields)
         if committed:
+            # Syncing the parent to its earliest scheduled output also clears the content's proposal.
             sync_post_scheduled_at(post)
             if all_selected:
-                set_post_proposal(post, None)
+                # Outputs in Trash may still carry their own dates; once restored they follow the content.
+                clear_output_proposals(post)
         elif all_selected:
             post.scheduled_at = None
             set_post_proposal(post, new_dt)
