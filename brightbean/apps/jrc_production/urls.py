@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import board_actions, overview, trash_views, version_comments, views
+from . import board_actions, board_presets, overview, trash_views, version_comments, views
 
 app_name = "jrc_production"
 urlpatterns = [
@@ -15,6 +15,7 @@ urlpatterns = [
         name="comment_version",
     ),
     path("board/actions/", board_actions.batch, name="board_actions"),
+    path("board/presets/", board_presets.save_preset, name="save_board_preset"),
     path("board/trash/", trash_views.trash, name="trash"),
     path("board/trash/action/", trash_views.action, name="trash_action"),
     path("board/trash/undo/", trash_views.undo, name="trash_undo"),

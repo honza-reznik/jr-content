@@ -49,6 +49,7 @@ from apps.workspaces.models import Workspace
 
 from . import shotlist as shotlist_services
 from .approval import approval_context, is_waiting_for
+from .board_presets import BOARD_QUERY_KEY, board_preferences, board_stage_choices
 from .detail_navigation import OUTPUT_TABS, detail_return_to, enabled_outputs, output_tabs, selected_output, tab_query
 from .forms import ProposedDateForm, PublicationDateForm
 from .models import (
@@ -86,7 +87,6 @@ from .services import (
 from .trash import can_trash_content
 from .trash_views import content_trash_count, trash_message, trash_ticket
 
-BOARD_QUERY_KEY = "jrc_board_query"
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
@@ -158,7 +158,7 @@ def _refusal_response(request, refused, reload_url):
 
 
 def _board_url(request):
-    """The board of the page's client, with the channel filter it was last shown with (P2-B03, P2-B13).
+    """The board of the page's client, with the last view and filters used there.
 
     The page's workspace may differ from the board shown last (a notification opened another
     client's content): the link then returns to that client's board, without the old filter.
@@ -169,8 +169,9 @@ def _board_url(request):
         return board
     params = {"client": str(current.workspace_id)}
     last = QueryDict(request.session.get(BOARD_QUERY_KEY, ""))
-    if last.get("client") == params["client"] and last.get("channel"):
-        params["channel"] = last["channel"]
+    if last.get("client") == params["client"]:
+        params.update(last.items())
+        params["resume"] = "1"
     return f"{board}?{urlencode(params)}"
 
 
@@ -266,30 +267,31 @@ def _board_context(request):
     """The board of the current workspace (P2-B13): one client, no client filter."""
     client = request.GET.get("client", "")
     membership = open_workspace(request, client) if client else current_membership(request)
-    by_workspace = {str(membership.workspace_id): membership} if membership else {}
     selected = str(membership.workspace_id) if membership else ""
-    channel = request.GET.get("channel", "")
-    workspace_ids = list(by_workspace)
-    channels = list(
-        SocialAccount.objects.filter(workspace_id__in=workspace_ids, jrc_channel__isnull=False)
-        .select_related("workspace", "jrc_channel")
-        .order_by("workspace__name", "account_name")
-    )
-    if channel and channel != "none" and channel not in {str(c.pk) for c in channels}:
-        raise ValidationError("Choose a channel of this client.")
-    # P2-B03: "Content board" on the detail returns to the board as it was last shown; the client
-    # in it makes that board current again when the detail belonged to another one.
-    board_query = urlencode({"client": selected, "channel": channel})
+    stage_choices = board_stage_choices(membership.workspace if membership else None)
+    preferences = board_preferences(request, membership, stage_choices)
+    form = preferences["board_filter_form"]
+    filters = form.cleaned_data
+    channel = filters["channel"]
+    query = filters["q"]
+    params = preferences["board_query_params"]
+    board_query = urlencode(params)
     if request.session.get(BOARD_QUERY_KEY) != board_query:
         request.session[BOARD_QUERY_KEY] = board_query
-    posts = Post.objects.filter(workspace_id__in=workspace_ids)
+    posts = Post.objects.filter(workspace_id=selected or None)
     if channel == "none":
         posts = posts.exclude(pk__in=PlatformPost.objects.values("post_id"))
     elif channel:
         # A subquery, not a join: one channel may carry several outputs of a content (P2-B14).
         posts = posts.filter(pk__in=PlatformPost.objects.filter(social_account_id=channel).values("post_id"))
+    if filters["category"]:
+        posts = posts.filter(category_id=filters["category"])
+    if filters["author"]:
+        posts = posts.filter(author_id=filters["author"])
+    if filters["only_mine"]:
+        posts = posts.filter(author=request.user)
     posts = list(
-        posts.select_related("workspace", "author", "jrc_production")
+        posts.select_related("workspace", "author", "category", "jrc_production")
         # P1-B09: shotlist progress on the card ("3/7 done").
         .annotate(
             shotlist_total=Count("jrc_shotlist_items", distinct=True),
@@ -304,7 +306,18 @@ def _board_context(request):
         )
         .order_by("-updated_at", "id")
     )
-    query = request.GET.get("q", "").strip()[:200]
+    stage = filters["stage"]
+    available = dict(stage_choices)
+    # Existing approvals can outlive a workflow change. Keep those cards actionable in Editing.
+    column_for_stage = {value: value if value in available else PipelineStage.EDITING for value in PipelineStage.values}
+    if stage:
+        posts = [post for post in posts if column_for_stage[pipeline_stage(post)] == stage]
+    start, end = filters["date_from"], filters["date_to"]
+    if posts and (start or end):
+        zone = ZoneInfo(membership.workspace.effective_timezone)
+        dated = ((post, post.publication_timing.at) for post in posts)
+        days = ((post, timezone.localdate(when, zone)) for post, when in dated if when)
+        posts = [post for post, day in days if (not start or start <= day) and (not end or day <= end)]
     search_warning = ""
     if query:
         from .search import search_content
@@ -315,20 +328,20 @@ def _board_context(request):
     startable = set(initial_stages(membership)) if membership else set()
     columns = {
         value: {"value": value, "label": label, "cards": [], "can_add": value in startable}
-        for value, label in PipelineStage.choices
+        for value, label in stage_choices
     }
     waiting = []
     for post in posts:
-        membership = by_workspace[str(post.workspace_id)]
         if is_waiting_for(post, membership):
             waiting.append(post)
         card = _board_card(post, membership, comment_counts.get(post.pk, 0))
-        columns[card["stage"]]["cards"].append(card)
+        columns[column_for_stage[card["stage"]]]["cards"].append(card)
     for column in columns.values():
         column["cards"] = _sort_cards(column["cards"], newest_first=column["value"] == PipelineStage.PUBLISHED)
     return {
+        **preferences,
         "columns": list(columns.values()),
-        "stage_choices": PipelineStage.choices,
+        "stage_choices": stage_choices,
         "waiting_for_you": waiting,
         "workspace": membership.workspace if membership else None,
         "can_create": bool(membership and can_create_content(membership)),
@@ -336,10 +349,14 @@ def _board_context(request):
         # The board's own workspace; the move form sends it back so the board reopens on it.
         "selected_client": selected,
         "selected_channel": channel,
-        "channels": channels,
+        "channels": form.channels,
+        "selected_stage": stage,
         "total": len(posts),
         "search_query": query,
+        "quick_query": filters["title"] or query,
+        "clear_search_url": "?" + urlencode({**params, "q": "", "title": ""}),
         "search_warning": search_warning,
+        "board_session_query": board_query,
     }
 
 
@@ -349,7 +366,7 @@ def board(request):
     try:
         context = _board_context(request)
     except ValidationError as exc:
-        return HttpResponseBadRequest(" ".join(exc.messages))
+        return HttpResponseBadRequest(" ".join(exc.messages), content_type="text/plain; charset=utf-8")
     return render(request, "jrc_production/board.html", context)
 
 
@@ -491,7 +508,7 @@ def new_content(request):
 def _card_for(post, membership):
     """A board card of just created content, as the board renders it (P2-B23: the window adds it in place)."""
     post = (
-        Post.objects.select_related("workspace", "author", "jrc_production")
+        Post.objects.select_related("workspace", "author", "category", "jrc_production")
         .annotate(
             shotlist_total=Count("jrc_shotlist_items", distinct=True),
             shotlist_done=Count("jrc_shotlist_items", filter=Q(jrc_shotlist_items__is_done=True), distinct=True),
@@ -611,9 +628,7 @@ def move(request, workspace_id, post_id):
         messages.error(request, error)
     else:
         messages.success(request, notice)
-    # Preserve only validated board filter values, never redirect to caller-supplied URLs.
-    filters = {key: request.POST.get(key, "") for key in ("client", "channel")}
-    return redirect(reverse("jrc_production:board") + "?" + urlencode(filters))
+    return redirect(_board_url(request))
 
 
 @login_required

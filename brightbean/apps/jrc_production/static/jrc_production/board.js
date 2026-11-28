@@ -58,6 +58,9 @@
 
   const grid = root.querySelector('.board-grid');
   const quick = document.getElementById('quick-search');
+  const mobileStage = document.getElementById('mobile-stage');
+  const advanced = root.querySelector('[data-board-filter-form]');
+  const activeFilters = advanced ? new FormData(advanced) : new FormData();
   const cards = () => [...grid.querySelectorAll('.board-card')];
   const item = card => ({ id: card.dataset.post, stage: card.dataset.stage, title: card.querySelector('h3')?.textContent.trim() || 'Content' });
   const movesOf = card => (card.dataset.moves || '').split(' ').filter(Boolean);
@@ -76,8 +79,8 @@
         const empty = document.createElement('p'); empty.className = 'board-empty'; empty.textContent = 'Empty'; list.append(empty);
       }
       if (all.length) list.querySelector('.board-empty')?.remove();
-      const option = document.querySelector(`#mobile-stage option[value="${column.dataset.stage}"]`);
-      if (option) option.textContent = `${option.dataset.label} (${shown})`;
+      const option = mobileStage.querySelector(`option[value="${column.dataset.stage}"]`);
+      if (option && !column.hidden) option.textContent = `${option.dataset.label} (${shown})`;
     }
     const total = root.querySelector('[data-board-total]');
     if (total) {
@@ -153,20 +156,11 @@
     updateSelection();
   }
   quick?.addEventListener('input', filter);
-  const controls = root.querySelector('[data-board-controls]');
-  controls?.querySelector('[data-board-channel-filter]')?.addEventListener('change', () => {
-    // The channel filter applies at once; text typed only to filter titles is not sent as a search.
-    quick.value = root.dataset.boardQuery || '';
-    controls.requestSubmit();
-  });
   const helpToggle = root.querySelector('.board-help-toggle');
   helpToggle?.addEventListener('click', () => {
     const help = document.getElementById('board-help');
     help.hidden = !help.hidden;
     helpToggle.setAttribute('aria-expanded', String(!help.hidden));
-  });
-  document.getElementById('mobile-stage')?.addEventListener('change', event => {
-    if (event.target.value) grid.dataset.mobileStage = event.target.value; else delete grid.dataset.mobileStage;
   });
 
   // ---- Actions ----
@@ -305,6 +299,7 @@
     const group = card.classList.contains('is-selected') ? selected() : [card];
     const box = card.getBoundingClientRect();
     const ghost = card.cloneNode(true);
+    ghost.dataset.boardProperties = root.dataset.boardProperties;
     ghost.classList.add('board-drag-ghost');
     ghost.classList.remove('is-selected');
     ghost.removeAttribute('data-post');
@@ -412,7 +407,16 @@
     const template = document.createElement('template');
     template.innerHTML = data.card.trim();
     const card = template.content.querySelector('.board-card');
-    if (!card) return;
+    if (!card || card.dataset.client !== root.querySelector('.board-views')?.dataset.client || list.closest('section').hidden) return;
+    const category = activeFilters.get('category');
+    const author = activeFilters.get('author');
+    if (category && category !== card.dataset.category) return;
+    if (author && author !== card.dataset.author) return;
+    if (activeFilters.has('only_mine') && card.dataset.author !== root.dataset.boardUser) return;
+    const start = activeFilters.get('date_from');
+    const end = activeFilters.get('date_to');
+    const day = card.querySelector('[data-board-date]')?.dataset.boardDate;
+    if ((start || end) && (!day || (start && day < start) || (end && day > end))) return;
     // Board order (P2-B03): dated cards first by date, then undated ones in creation order.
     const when = card.querySelector('time')?.getAttribute('datetime');
     const before = when
@@ -424,5 +428,5 @@
     card.classList.add('is-new');
     card.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
-  updateSelection();
+  filter();
 })();
