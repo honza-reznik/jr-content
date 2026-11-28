@@ -1,3 +1,4 @@
+from datetime import timedelta
 from urllib.parse import urlencode
 
 import pytest
@@ -16,6 +17,7 @@ from apps.jrc_thumbnails.services import trash_thumbnail
 from apps.jrc_video.carousel import change_items
 from apps.jrc_video.models import ContentItem
 from apps.members.models import WorkspaceMembership
+from apps.members.permissions import can_manage_trash
 from apps.workspaces.models import Workspace
 
 pytestmark = pytest.mark.django_db
@@ -115,7 +117,8 @@ def test_trash_role_matrix_on_http(client, draft, user, django_user_model, role,
 
     action_url = reverse("jrc_production:trash_action") + "?" + urlencode(dialog)
     payload = client.get(reverse("jrc_production:trash"), dialog, HTTP_ACCEPT="application/json").json()
-    assert payload["can_manage"] == can_manage
+    assert payload["can_manage"] is can_manage_trash(WorkspaceMembership.objects.get(user=actor, workspace=post.workspace))
+    assert payload["can_manage_items"] is can_manage
     [record] = payload["items"]
     assert record["id"] == str(item.pk)
     assert record["trashed_by"] == (actor if can_manage else user).display_name
@@ -222,3 +225,32 @@ def test_trash_uses_the_role_in_the_selected_workspace(client, draft, user, djan
     assert client.post(action_url + "?" + urlencode(client_query), {"action": "empty"}).status_code == 200
     assert not Post.all_objects.filter(pk=client_post.pk).exists()
     assert Post.all_objects.filter(pk=viewer_post.pk, trashed_at__isnull=False).exists()
+
+
+@pytest.mark.parametrize(
+    "role,can_keep_schedule",
+    [("owner", True), ("editor", False), ("contributor", False), ("client", False)],
+)
+def test_restoring_planned_output_drops_saved_date_without_schedule_permission(
+    draft, user, django_user_model, role, can_keep_schedule
+):
+    post, output = draft
+    date = timezone.now() + timedelta(days=1)
+    output.scheduled_at = date
+    output.save(update_fields=["scheduled_at"])
+    trash_output(output, user)
+
+    actor = django_user_model.objects.create_user(
+        email=f"trash-restore-{role}@example.invalid", name="Trash restorer", tos_accepted_at=timezone.now()
+    )
+    WorkspaceMembership.objects.create(user=actor, workspace=post.workspace, workspace_role=role)
+    if role == "contributor":
+        post.author = actor
+        post.save(update_fields=["author"])
+
+    from apps.jrc_production.trash import manage_output_trash
+
+    manage_output_trash(output.pk, actor)
+    output.refresh_from_db()
+    assert output.trashed_at is None
+    assert output.scheduled_at == (date if can_keep_schedule else None)

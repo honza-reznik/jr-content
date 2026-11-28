@@ -27,7 +27,7 @@ NOT_A_MEMBER_DELETION = {
 }
 
 # Moving content to Trash already takes it out of the plan. Permanent deletion checks
-# rights on the parent content; a saved date on a trashed output is no longer a schedule.
+# rights on the parent content; restore clears the saved date if the member cannot schedule.
 TRASH_DELETION_PATHS = {
     "jrc_production/trash.py:manage_trash",
     "jrc_production/trash.py:manage_output_trash",

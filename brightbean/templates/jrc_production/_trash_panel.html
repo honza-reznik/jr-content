@@ -8,7 +8,7 @@
     <button type="submit" class="board-secondary">Filter</button>
   </form>
   {% url 'jrc_production:trash_action' as trash_action %}
-  {% if can_manage %}
+  {% if can_manage_items %}
   <div class="board-trash-actions">
     <form method="post" action="{{ trash_action }}?client={{ workspace.pk }}&amp;post={{ trash_post }}&amp;type={{ trash_type }}{% if trash_dialog %}&amp;dialog=1{% endif %}" hx-post="{{ trash_action }}?client={{ workspace.pk }}&amp;post={{ trash_post }}&amp;type={{ trash_type }}{% if trash_dialog %}&amp;dialog=1{% endif %}" hx-target="#trash-panel" hx-swap="outerHTML">
       {% csrf_token %}<input type="hidden" name="action" value="restore_all"><button class="board-secondary">{% if has_read_only_items %}Restore available items{% else %}Restore all{% endif %}</button>

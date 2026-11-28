@@ -157,7 +157,8 @@ def context(request, *, write=False, post_required=True):
     cards.sort(key=lambda row: (row["date"], str(row["id"])), reverse=True)
     return {
         "cards": cards,
-        "can_manage": any(row["can_manage"] for row in cards),
+        "can_manage": can_manage_trash(membership),
+        "can_manage_items": any(row["can_manage"] for row in cards),
         "has_read_only_items": any(not row["can_manage"] for row in cards),
         "workspace": membership.workspace if membership else None,
         "trash_post": post_id,
@@ -182,7 +183,15 @@ def panel(request, *, message="", error="", post_required=True):
             }
             for row in ctx["cards"]
         ]
-        return JsonResponse({"items": items, "can_manage": ctx["can_manage"], "message": message, "error": error})
+        return JsonResponse(
+            {
+                "items": items,
+                "can_manage": ctx["can_manage"],
+                "can_manage_items": ctx["can_manage_items"],
+                "message": message,
+                "error": error,
+            }
+        )
     ctx.update(trash_message=message, trash_error=error)
     fragment = request.headers.get("HX-Request") == "true" or ctx["trash_dialog"]
     return render(request, "jrc_production/_trash_panel.html" if fragment else "jrc_production/trash.html", ctx)

@@ -7,7 +7,14 @@ from django.utils import timezone
 from apps.calendar.models import QueueEntry
 from apps.composer.models import PlatformPost, Post
 from apps.members.access import effective_workspace_membership
-from apps.members.permissions import can_manage_trash, can_move_to_trash, can_view_trash, content_delete_blocker
+from apps.members.permissions import (
+    can_manage_trash,
+    can_move_to_trash,
+    can_schedule,
+    can_view_trash,
+    content_delete_blocker,
+    is_planned,
+)
 
 from .models import VideoDeletionRequest
 from .services import content_membership
@@ -119,7 +126,13 @@ def manage_output_trash(output_id, user, *, permanently=False):
         first_output = not PlatformPost.objects.filter(post=post).exists()
         output.trashed_at = None
         output.trashed_by = None
-        output.save(update_fields=["trashed_at", "trashed_by", "updated_at"])
+        update_fields = ["trashed_at", "trashed_by", "updated_at"]
+        if is_planned(output) and not can_schedule(membership):
+            # The saved date is retained in Trash for owners who can plan, but must not
+            # put the output back into the plan for someone who cannot schedule it.
+            output.scheduled_at = None
+            update_fields.append("scheduled_at")
+        output.save(update_fields=update_fields)
         if first_output:
             from .models import ShotlistItem
             from .shotlist import adopt_unformatted_versions
