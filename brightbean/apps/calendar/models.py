@@ -92,6 +92,18 @@ class Queue(models.Model):
     def __str__(self):
         return f"{self.name} ({self.social_account})"
 
+    @classmethod
+    def default_name(cls, account):
+        suffix = " Queue"
+        label = account.jrc_channel_title or account.account_handle
+        return label[: cls._meta.get_field("name").max_length - len(suffix)].rstrip() + suffix
+
+    @property
+    def display_name(self):
+        account = self.social_account
+        legacy_default = f"{account.account_name or account.account_handle} Queue"
+        return self.default_name(account) if self.name == legacy_default else self.name
+
 
 class QueueEntry(models.Model):
     """A post's position within a queue, with its assigned publish slot."""

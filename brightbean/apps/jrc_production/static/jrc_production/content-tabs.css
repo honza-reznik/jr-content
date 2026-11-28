@@ -13,3 +13,62 @@
 }
 .jrc-tabs-previous { left: 0; background: linear-gradient(to right, #fafaf9 70%, transparent); }
 .jrc-tabs-next { right: 0; background: linear-gradient(to left, #fafaf9 70%, transparent); }
+
+.jrc-content-tabs nav { overflow-x: auto; }
+.jrc-tab-list { display: flex; min-width: max-content; border-bottom: 1px solid #e7e5e4; }
+.jrc-tab {
+    flex: 0 0 auto;
+    padding: .65rem clamp(.55rem, 1vw, .9rem);
+    border-bottom: 2px solid transparent;
+    color: #57534e;
+    font-size: .875rem;
+    font-weight: 500;
+    text-transform: capitalize;
+    white-space: nowrap;
+}
+.jrc-tab:hover { color: #292524; background: #f5f5f4; }
+.jrc-tab[aria-selected=true] { border-color: var(--primary); color: var(--primary-text); }
+.jrc-copy-link:focus-visible, .jrc-tab:focus-visible, .jrc-output-tabs a:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: -2px;
+}
+.jrc-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-bottom: 1rem; }
+.jrc-copy-link {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: .35rem;
+    border: 1px solid #d6d3d1;
+    border-radius: .5rem;
+    background: #fff;
+    color: #44403c;
+    padding: .4rem .65rem;
+    font-size: .8125rem;
+    font-weight: 500;
+    min-height: 36px;
+}
+.jrc-copy-link:hover { background: #fafaf9; }
+.jrc-output-tabs {
+    display: flex;
+    gap: .4rem;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    margin-bottom: 1rem;
+    padding-bottom: .25rem;
+}
+.jrc-output-tabs a {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: .35rem;
+    border: 1px solid #e7e5e4;
+    border-radius: .45rem;
+    color: #44403c;
+    font-size: .8125rem;
+    padding: .45rem .65rem;
+    white-space: nowrap;
+}
+.jrc-output-tabs a:hover { background: #f5f5f4; }
+.jrc-output-tabs a[aria-current=page] { background: var(--primary-soft); border-color: var(--primary); color: var(--primary-text); }
+.jrc-output-qualifier { max-width: 9ch; overflow: hidden; text-overflow: ellipsis; font-size: .75rem; }
+.new-tab-panel:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; }

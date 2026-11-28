@@ -208,7 +208,7 @@ def create_comment(
             post,
             author,
             tab=section_key(comment)[0],
-            **({"action_url": comment_url(comment)} if thumbnail_version else {}),
+            action_url=comment_url(comment),
         )
 
     # Parse @mentions and notify
@@ -432,6 +432,8 @@ def comment_url(comment):
     query = {"tab": section}
     if comment.text_version_id:
         query["version"] = str(comment.text_version_id)
+        if section == "caption":
+            query["output"] = str(comment.text_version.document.platform_post_id)
     if comment.shotlist_version_id:
         query["format"] = comment.shotlist_version.output_format
     if comment.image_version_id:

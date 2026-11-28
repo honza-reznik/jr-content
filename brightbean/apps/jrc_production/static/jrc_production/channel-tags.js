@@ -13,7 +13,7 @@
     const updateTrashCount = (count) => {
         if (trashLabel && Number.isInteger(count)) trashLabel.textContent = `Trash (${count})`;
     };
-    const CHANNEL_TABS = new Set(["video", "content", "thumbnails", "caption", "approval", "publish"]);
+    const CHANNEL_TABS = new Set(["content", "shotlist", "script", "thumbnails", "caption", "approval", "publish"]);
     let busy = false;
 
     function say(text, error) {
@@ -35,6 +35,7 @@
         if (busy) return false;
         const panel = document.querySelector("[data-content-panel] [data-tab]");
         data.set("tab", panel ? panel.dataset.tab : "");
+        data.set("output", panel?.dataset.output || "");
         busy = true;
         box.setAttribute("aria-busy", "true");
         let response = null, result = null;
@@ -98,7 +99,7 @@
         if (await change(data, false)) open();
     }
 
-    function activate(option) {
+    function activate(option, scroll = true) {
         for (const item of options()) {
             const on = item === option;
             item.classList.toggle("is-active", on);
@@ -107,13 +108,13 @@
         const field = input();
         if (option) {
             field.setAttribute("aria-activedescendant", option.id);
-            option.scrollIntoView({block: "nearest"});
+            if (scroll) option.scrollIntoView({block: "nearest"});
         } else {
             field.removeAttribute("aria-activedescendant");
         }
     }
 
-    function filter() {
+    function filter(typed) {
         const field = input(), menu = list();
         if (!field || !menu) return;
         const query = words(field.value).split(/\s+/).filter(Boolean);
@@ -128,7 +129,8 @@
         none.hidden = shown().length > 0;
         none.querySelector("[data-channel-query]").textContent = field.value.trim();
         const active = menu.querySelector(".is-active");
-        activate(active && !active.hidden ? active : shown()[0] || null);
+        if (typed) activate(query.length ? shown()[0] : null);
+        else if (active?.hidden) activate(null);
         position();
     }
 
@@ -146,7 +148,7 @@
         menu.style.bottom = up ? `${innerHeight - rect.top + 4}px` : "auto";
     }
 
-    function open() {
+    function open(typed = false) {
         const field = input(), menu = list();
         if (!field || !menu) return;
         if (document.activeElement !== field) field.focus({preventScroll: true});
@@ -155,16 +157,16 @@
             menu.showPopover?.();
             field.setAttribute("aria-expanded", "true");
         }
-        filter();
+        filter(typed);
     }
 
     function close() {
         const field = input(), menu = list();
         if (!menu || menu.hidden) return;
         if (menu.matches(":popover-open")) menu.hidePopover();
+        activate(null);
         menu.hidden = true;
         field?.setAttribute("aria-expanded", "false");
-        field?.removeAttribute("aria-activedescendant");
     }
 
     // Choosing from the list keeps the focus in the field (the list closes when the focus leaves it).
@@ -176,7 +178,11 @@
         if (event.target.closest("#channel-options, .channel-tag-remove")) return;
         if (event.target.closest("[data-channel-field].is-editable")) open();
     });
-    box.addEventListener("input", (event) => { if (event.target.matches("[data-channel-input]")) open(); });
+    box.addEventListener("pointerover", event => {
+        const option = event.target.closest("#channel-options [role=option]");
+        if (option && event.pointerType === "mouse") activate(option, false);
+    });
+    box.addEventListener("input", (event) => { if (event.target.matches("[data-channel-input]")) open(true); });
     box.addEventListener("keydown", (event) => {
         const field = event.target.closest("[data-channel-input]");
         if (!field) return;
@@ -184,12 +190,12 @@
         const closed = !menu || menu.hidden;
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
-            if (closed) { open(); return; }
+            if (closed) open();
             const items = shown();
             if (!items.length) return;
             const index = items.indexOf(menu.querySelector(".is-active"));
             const step = event.key === "ArrowUp" ? -1 : 1;
-            activate(items[(index + step + items.length) % items.length]);
+            activate(items[index < 0 && step < 0 ? items.length - 1 : (index + step + items.length) % items.length]);
         } else if (event.key === "Home" || event.key === "End") {
             if (closed || field.value) return;
             event.preventDefault();

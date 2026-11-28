@@ -76,7 +76,7 @@ Toolbar: nav arrows + period + Today + view dropdown | right: filter dropdowns.
             {% ui_select model="calendarFilters.status" options=status_choices onchange="reloadCalendar()" placeholder="All Posts" icon="status" %}
 
             <!-- Channels filter (multi-select) -->
-            {% ui_select model="calendarFilters.channels" options=calendar_channels multiple=True onchange="reloadCalendar()" placeholder="Channels" icon="channel" label_field="display_label" icon_field="platform" %}
+            {% ui_select model="calendarFilters.channels" options=calendar_channels multiple=True onchange="reloadCalendar()" placeholder="Channels" icon="channel" label_field="jrc_channel_title" icon_field="platform" %}
 
             <!-- Tags filter -->
             {% ui_select model="calendarFilters.tag" options=all_tags onchange="reloadCalendar()" placeholder="Tags" icon="tag" %}
@@ -140,7 +140,7 @@ Toolbar: nav arrows + period + Today + view dropdown | right: filter dropdowns.
     <!-- Channel colours; production stages remain written on each event. -->
     <div class="px-3 sm:px-4 lg:px-6 pt-4 lg:pt-6" aria-label="Channel colours">
         <div class="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-2 text-[11px]">
-            {% for account in social_accounts %}<span class="rounded px-2 py-1" style="background:{{ account.jrc_accent_color }};color:{{ account.jrc_accent_text_color }}">{% include "jrc_channels/icon.html" with account=account %} {{ account.jrc_channel.display_name|default:account.account_name }}</span>{% endfor %}
+            {% for account in social_accounts %}<span class="rounded px-2 py-1" style="background:{{ account.jrc_accent_color }};color:{{ account.jrc_accent_text_color }}">{% include "jrc_channels/icon.html" with account=account %} {{ account.jrc_channel_name|default:account.jrc_platform_name }}</span>{% endfor %}
         </div>
     </div>
 </div>

@@ -22,8 +22,6 @@
   .new-content .btn-primary:hover { background:var(--primary-hover); color:var(--accent-hover-text); }
   .new-content .btn-link { display:inline-flex; align-items:center; min-height:42px; padding:8px 6px; color:#57534e; font-size:14px; text-decoration:underline; }
   .new-content .error { border:1px solid #fecaca; background:#fef2f2; color:#991b1b; padding:12px; border-radius:8px; margin-bottom:14px; font-size:14px; }
-  .new-content .tabs-preview { display:flex; min-width:max-content; border-bottom:1px solid #e7e5e4; }
-  .new-content .tabs-preview span { padding:12px 14px; font-size:14px; font-weight:500; color:#a8a29e; text-transform:capitalize; }
   @media (max-width:639px) { .new-content .actions > * { flex:1 1 100%; } .new-content .field-title { font-size:19px; } .new-content .field { font-size:16px; } }
 </style>
 {% endblock %}
@@ -34,6 +32,7 @@
     {% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
     <form method="post" action="{% url 'jrc_production:create' %}" class="rounded-2xl border border-stone-200 bg-white p-4 sm:p-6 shadow-sm" style="border-top:5px solid {{ fixed.workspace.accent_color }}" data-new-content>{% csrf_token %}
         <input type="hidden" name="origin" value="page">
+        <input type="hidden" name="creation_tab" value="{{ active_tab }}">
         <p class="text-xs font-semibold uppercase tracking-wide text-stone-400">{{ fixed.workspace.name }} · New content</p>
         <label for="new-content-title" class="sr-only">Content title</label>
         <input id="new-content-title" name="title" class="field field-title mt-2" required maxlength="255" autocomplete="off" placeholder="Content title" value="{{ values.title }}" autofocus>
@@ -49,20 +48,45 @@
                 <p class="help">Optional; a proposal until the content is planned. Time zone {{ fixed.workspace.effective_timezone }}.</p></div>
             <fieldset class="span-2"><legend class="field-label">Channels <span class="font-normal text-stone-500">(optional)</span></legend>
                 <div class="channel-list">
-                    {% for output in fixed.outputs %}<label class="channel-option"><input type="checkbox" name="channels" value="{{ output.value }}" {% if output.value in chosen_channels %}checked{% endif %}>{% include "jrc_channels/icon.html" with account=output.account %} <span>{{ output.account.jrc_channel.display_name|default:output.account.account_name }} · {{ output.name }}</span></label>{% endfor %}
+                    {% for output in fixed.outputs %}<label class="channel-option"><input type="checkbox" name="channels" value="{{ output.value }}" {% if output.value in chosen_channels %}checked{% endif %}>{% include "jrc_channels/icon.html" with account=output.account %} <span>{{ output.group_label }} · {{ output.name }}</span></label>{% endfor %}
                 </div>
                 <p class="help" data-no-channels>{% if not fixed.channels %}This client has no enabled channels yet. You can add them later on the content.{% else %}Leave empty for content without a channel; you can add channels later.{% endif %}</p>
             </fieldset>
-            <div class="span-2"><label class="field-label" for="new-content-description">Description</label>
-                <textarea id="new-content-description" name="description" class="field" maxlength="5000" placeholder="What is the content about?">{{ values.description }}</textarea>
-                <p class="help">Optional; saved as the first version of the Concept.</p></div>
         </div>
+        {% include "jrc_production/_section_tabs.html" %}
+        {% for tab in tabs %}
+        <section class="new-tab-panel pt-4" id="new-tab-{{ tab }}" role="tabpanel" aria-labelledby="content-tab-{{ tab }}" tabindex="0"{% if tab != active_tab %} hidden{% endif %}>
+            {% if tab == "concept" %}
+            <label class="field-label" for="new-content-description">Concept</label>
+            <textarea id="new-content-description" name="description" class="field" maxlength="5000" placeholder="What is the content about?">{{ values.description }}</textarea>
+            {% elif tab == "script" and fixed.can_write_texts %}
+            <label class="field-label" for="new-content-script">Script</label>
+            <textarea id="new-content-script" name="script" class="field" maxlength="50000">{{ values.script }}</textarea>
+            {% elif tab == "shotlist" and fixed.can_write_texts %}
+            <label class="field-label" for="new-content-shotlist">Shotlist</label>
+            <textarea id="new-content-shotlist" name="shotlist" class="field" placeholder="One shot per line">{{ values.shotlist }}</textarea>
+            {% else %}
+            <p class="text-sm text-stone-500">
+                {% if tab == "script" %}The production team can write the script after you create the content.
+                {% elif tab == "shotlist" %}The production team can build the shotlist after you create the content.
+                {% elif tab == "content" %}Create the content and choose an output before uploading media.
+                {% elif tab == "thumbnails" %}Create the content and choose a video output before uploading a thumbnail.
+                {% elif tab == "caption" %}Create the content and choose an output to write its caption.
+                {% elif tab == "approval" %}Create the content before sending it for review.
+                {% elif tab == "discussion" %}Create the content to start a discussion.
+                {% elif tab == "publish" %}Create the content and prepare an output before publishing.
+                {% elif tab == "history" %}History starts when the content is created.{% endif %}
+            </p>
+            {% endif %}
+        </section>
+        {% endfor %}
         <div class="actions">
             <button type="submit" class="btn-primary">Create content</button>
             <a class="btn-link" href="{{ board_url }}">Cancel</a>
         </div>
     </form>
-    <div class="mt-5 overflow-x-auto" aria-hidden="true"><div class="tabs-preview"><span>Concept</span><span>Script</span><span>Shotlist</span><span>Video</span><span>Caption</span><span>Approval</span><span>Comments</span><span>Publish</span><span>History</span></div></div>
-    <p class="mt-3 text-sm text-stone-500">The script, shotlist, video, caption and the other sections open once the content is created.</p>
 </div>
+{% endblock %}
+{% block extra_js %}
+<script src="{% static 'jrc_production/content-tabs.js' %}" nonce="{{ request.csp_nonce }}"></script>
 {% endblock %}

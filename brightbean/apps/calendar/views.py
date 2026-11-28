@@ -553,6 +553,7 @@ def _get_publish_context(workspace, request):
             platform_posts__post__workspace=workspace,
             jrc_channel__is_enabled=True,
         )
+        .select_related("jrc_channel")
         .distinct()
         .order_by("platform", "account_name")
     )
@@ -1775,8 +1776,12 @@ def bulk_platform_action(request, workspace_id):
 def posting_slots(request, workspace_id):
     """Manage posting slots for a workspace's social accounts."""
     workspace = _get_workspace(request, workspace_id)
-    accounts = SocialAccount.objects.for_workspace(workspace.id).filter(
-        connection_status=SocialAccount.ConnectionStatus.CONNECTED,
+    accounts = (
+        SocialAccount.objects.for_workspace(workspace.id)
+        .filter(
+            connection_status=SocialAccount.ConnectionStatus.CONNECTED,
+        )
+        .select_related("jrc_channel")
     )
 
     slots = (
@@ -1972,9 +1977,13 @@ def update_posting_slot(request, workspace_id, slot_id):
 def queue_list(request, workspace_id):
     """List all queues for this workspace."""
     workspace = _get_workspace(request, workspace_id)
-    queues = Queue.objects.for_workspace(workspace.id).select_related("social_account", "category")
-    accounts = SocialAccount.objects.for_workspace(workspace.id).filter(
-        connection_status=SocialAccount.ConnectionStatus.CONNECTED,
+    queues = Queue.objects.for_workspace(workspace.id).select_related("social_account__jrc_channel", "category")
+    accounts = (
+        SocialAccount.objects.for_workspace(workspace.id)
+        .filter(
+            connection_status=SocialAccount.ConnectionStatus.CONNECTED,
+        )
+        .select_related("jrc_channel")
     )
     categories = ContentCategory.objects.for_workspace(workspace.id)
 
@@ -2028,7 +2037,9 @@ def queue_detail(request, workspace_id, queue_id):
     from django.db.models import F
 
     workspace = _get_workspace(request, workspace_id)
-    queue = get_object_or_404(Queue, id=queue_id, workspace=workspace)
+    queue = get_object_or_404(
+        Queue.objects.select_related("social_account__jrc_channel"), id=queue_id, workspace=workspace
+    )
     # Slot datetime is the source of truth for order now (positions can be sparse
     # after gap-fills); show entries chronologically, unslotted ones last.
     entries = (

@@ -48,7 +48,7 @@ document.querySelectorAll("[data-thumbnail-form]").forEach((form) => {
     });
 });
 
-// P2-B29: local drop target and progressive output picker. The server revalidates every file.
+// P2-B29: local drop target. The server revalidates every file.
 document.querySelectorAll("[data-thumbnail-drop]").forEach((form) => {
     const input = form.querySelector("[data-thumbnail-input]");
     const status = form.querySelector("[data-thumbnail-status]");
@@ -71,10 +71,7 @@ document.querySelectorAll("[data-thumbnail-drop]").forEach((form) => {
         input.dispatchEvent(new Event("change", {bubbles: true}));
     });
 });
-document.querySelectorAll("[data-thumbnail-output]").forEach((select) => {
-    select.form.querySelector("[data-thumbnail-output-submit]").hidden = true;
-    select.addEventListener("change", () => select.form.requestSubmit());
-});
+
 document.querySelectorAll("[data-thumbnail-trash]").forEach((form) => {
     form.addEventListener("submit", async (event) => {
         event.preventDefault();

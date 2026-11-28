@@ -163,11 +163,6 @@ def output_options(workspace, taken=()):
         for output_format, name in output_formats.channel_formats(account).items():
             if (account.pk, output_format) in taken:
                 continue
-            platform_name = (
-                channel.display_name or account.account_name
-                if account.platform == "custom"
-                else account.get_platform_display()
-            )
             options.append(
                 {
                     "value": f"{account.pk}:{output_format}",
@@ -175,10 +170,10 @@ def output_options(workspace, taken=()):
                     "output_format": output_format,
                     "format_name": name,
                     "name": name,
-                    "channel_name": channel.display_name or account.account_name,
+                    "channel_name": account.jrc_channel_name or account.jrc_platform_name,
                     # P2-B25: a channel's group is named by platform and name, unmistakably.
                     "group_label": group_labels[account.pk],
-                    "label": f"{platform_name} · {name}",
+                    "label": f"{account.jrc_platform_name} · {name}",
                 }
             )
     return options
@@ -393,12 +388,7 @@ def _channel_labels(channels):
     from collections import Counter
 
     accounts = {channel.social_account_id: channel.social_account for channel in channels}
-    base = {}
-    for channel in channels:
-        account = channel.social_account
-        name = channel.display_name or account.account_name
-        platform = account.get_platform_display()
-        base[account.pk] = name if account.platform == "custom" or name == platform else f"{platform} · {name}"
+    base = {pk: account.jrc_channel_title for pk, account in accounts.items()}
     repeated = Counter(base.values())
     labels = {
         pk: f"{label} · {accounts[pk].account_handle}" if repeated[label] > 1 and accounts[pk].account_handle else label

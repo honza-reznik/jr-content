@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 def reuse_targets(post, source_output):
     """The other outputs of the content a version of ``source_output`` can be used for."""
-    from apps.jrc_production.views import enabled_outputs
+    from apps.jrc_production.detail_navigation import enabled_outputs
 
     return [output for output in enabled_outputs(post) if output.pk != source_output.pk]
 

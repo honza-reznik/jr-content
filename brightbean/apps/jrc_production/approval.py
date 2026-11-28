@@ -8,6 +8,7 @@ from apps.approvals.models import ApprovalAction
 from apps.jrc_texts.services import latest_saved_captions
 from apps.members.permissions import approval_required, client_approval_required, decides_for_client
 
+from .detail_navigation import tab_query
 from .services import can_decide
 
 _STATUS_TEXT = {
@@ -77,7 +78,7 @@ def status_text(post, membership):
     return ""
 
 
-def _caption_summaries(post, outputs):
+def _caption_summaries(post, outputs, return_to):
     saved = latest_saved_captions([v.pk for v in outputs])
     rows = []
     for variant in outputs:
@@ -88,6 +89,7 @@ def _caption_summaries(post, outputs):
                 "label": variant.output_title,
                 "text": text,
                 "number": version.number if version else None,
+                "url": tab_query("caption", output=variant.pk, return_to=return_to),
             }
         )
     return rows
@@ -152,13 +154,13 @@ def _latest_decision(post, can_view_internal_notes):
     }
 
 
-def approval_context(post, membership, outputs, *, can_view_internal_notes):
+def approval_context(post, membership, outputs, *, can_view_internal_notes, return_to=""):
     """Everything the Approval tab shows: summary of what is approved and the allowed decisions."""
     statuses = post_statuses(post)
     decide = can_decide(post, membership, statuses)
     on_behalf = approves_on_behalf(post, membership, statuses)
     return {
-        "approval_captions": _caption_summaries(post, outputs),
+        "approval_captions": _caption_summaries(post, outputs, return_to),
         "approval_videos": _video_summaries(post, outputs),
         "approval_status": status_text(post, membership),
         # P2-B30: an organization owner/admin may approve the client's step for the client, nothing else there.

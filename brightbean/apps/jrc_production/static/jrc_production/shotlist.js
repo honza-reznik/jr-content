@@ -129,15 +129,14 @@
   }
 
   // P2-B14: the format sub-tabs open another format's list without a page load (content-tabs.js);
-  // the address changes in place so a reload or "Copy link" keeps the format.
+  // the panel and its address change together so a reload or "Copy link" keeps the format.
   root.addEventListener('click', async (event) => {
     const link = event.target.closest('[data-shotlist-format]');
     if (!link || !window.jrcTabs || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     if (link.getAttribute('aria-current') === 'page') return;
     const url = new URL(link.getAttribute('href'), window.location.href).href;
-    if (await window.jrcTabs.show(url)) {
-      history.replaceState({ jrcTab: 'shotlist' }, '', url);
+    if (await window.jrcTabs.show(url, {push: true})) {
       document.querySelector(`[data-shotlist-format="${link.dataset.shotlistFormat}"]`)?.focus();
     }
   });

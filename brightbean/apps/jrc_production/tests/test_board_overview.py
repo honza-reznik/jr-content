@@ -95,8 +95,8 @@ def test_compact_card_shows_only_useful_details(http, workspace, organization, u
     )
     assert f"background:{workspace.accent_color}" in first
     # P2-B23 (JRC-75): the logo and the format tags; the channel name only in the tooltip and for screen readers.
-    assert "Ella Instagram" not in re.sub(r"<[^>]+>", "", first) and "No channel" not in first
-    assert 'aria-label="Ella Instagram: Reel"' in first and 'title="Ella Instagram · Reel"' in first
+    assert "Ella" not in re.sub(r"<[^>]+>", "", first) and "No channel" not in first
+    assert 'aria-label="Ella: Reel"' in first and 'title="Ella · Reel"' in first
     assert re.search(r'<span class="board-format" style="background:[^"]+;color:[^"]+">Reel</span>', first)
     assert 'class="board-channel-none"' in second and ">No channel</span>" in second
     assert '3<span class="board-sr"> comments</span>' in first

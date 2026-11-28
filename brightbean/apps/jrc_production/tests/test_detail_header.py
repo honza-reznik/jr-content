@@ -380,14 +380,15 @@ def test_the_field_offers_every_format_the_channel_offers_that_the_content_lacks
     assert sorted(offered(page)) == sorted(expected)
     # The tag shows the channel's logo, name and format, without the editorial status.
     tag = re.search(r'<li class="channel-tag".*?</li>', page, re.S).group(0)
-    assert "Ella Instagram" in tag and "Reel" in tag and "Draft" not in tag
+    assert "Ella" in tag and "Reel" in tag and "Draft" not in tag
+    assert "Ella Instagram" not in tag
     # Grouped by channel, each group with its logo.
-    assert re.search(r'role="group" aria-label="YouTube · Ella YouTube"', page)
+    assert re.search(r'role="group" aria-label="YouTube · Ella"', page)
     added = client.post(channels_url(post), {"action": "add_channel", "channel": f"{youtube.pk}:short_form"})
     assert added.status_code == 200 and added.json()["message"] == "Output added."
     html = added.json()["html"]
     assert f"{youtube.pk}:short_form" not in offered(html) and f"{youtube.pk}:long_form" in offered(html)
-    assert 'Ella YouTube · <span class="channel-tag-format">Shorts</span>' in html
+    assert 'Ella · <span class="channel-tag-format">Shorts</span>' in html
 
 
 def test_the_field_lists_nothing_to_add_when_everything_is_added(client, user, workspace):
@@ -457,11 +458,10 @@ def test_same_handles_fall_back_to_the_channel_id():
     from types import SimpleNamespace
 
     from apps.jrc_production.services import _channel_labels
+    from apps.social_accounts.models import SocialAccount
 
     def channel(pk, platform, name, handle=""):
-        account = SimpleNamespace(
-            pk=pk, platform=platform, account_name=name, account_handle=handle, get_platform_display=lambda: "Instagram"
-        )
+        account = SocialAccount(pk=pk, platform=platform, account_name=name, account_handle=handle)
         return SimpleNamespace(social_account=account, social_account_id=pk, display_name=name)
 
     one, two, three = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
@@ -476,6 +476,13 @@ def test_same_handles_fall_back_to_the_channel_id():
     assert labels[one] == f"Instagram · Ella · @ella · {str(one)[:8]}" and labels[one] != labels[two]
 
 
+def test_direct_instagram_channel_trims_platform_labels_at_both_ends():
+    from apps.social_accounts.models import SocialAccount
+
+    account = SocialAccount(platform="instagram_login", account_name="Instagram (Direct) · Ella · Instagram")
+    assert account.jrc_channel_name == "Ella"
+
+
 def test_a_stage_move_first_runs_the_tab_switch_check():
     """Review P2-B25: the move reloads the page, so it first saves open edits and asks before stopping an
     upload (``jrcAutosave.canLeave``, the check of a tab switch). Behaviour in Chromium: see P2-B25.md, sekce 3."""
@@ -488,3 +495,102 @@ def test_a_stage_move_first_runs_the_tab_switch_check():
     # The check runs before the request, and a declined check counts as cancelled (the Stage reverts).
     assert mover.index("await beforeSend(items, action)") < mover.index("await fetch(url")
     assert "onCancel(items);" in mover
+
+
+@pytest.mark.parametrize("tab", ["caption", "publish", "thumbnails"])
+def test_output_tabs_render_the_linked_output_only(client, user, workspace, post, channel, tab):
+    other = create_manual_channel(workspace, "instagram", "Instagram - Studio - Instagram")
+    first = post.platform_posts.get(social_account=channel)
+    second = post.platform_posts.create(social_account=other)
+    if tab == "thumbnails":
+        video(first, user)
+        video(second, user)
+    client.force_login(user)
+
+    response = client.get(detail(post), {"tab": tab, "output": second.pk}, HTTP_X_JRC_TAB="1")
+    assert response.status_code == 200
+    assert response.context["selected_output"] == second
+    assert len(response.context["output_links"]) == 2
+    assert response.context["output_links"][1]["qualifier"] == "Studio"
+    html = response.content.decode()
+    assert f'data-output="{second.pk}"' in html
+    assert "Instagram · Reel · Studio" in html
+    assert "Instagram - Studio - Instagram" not in html
+    assert html.count("data-copy-tab-link ") == 1
+    if tab == "caption":
+        assert html.count("data-caption-channel ") == 1
+    elif tab == "publish":
+        assert f'id="publish-output-{first.pk}"' not in html
+    else:
+        assert f'id="thumbnail-{first.pk}"' not in html
+
+    fallback = client.get(detail(post), {"tab": tab, "output": uuid.uuid4()})
+    assert fallback.context["selected_output"] == first
+
+    full_page = client.get(detail(post), {"tab": tab, "output": second.pk})
+    for name, query in full_page.context["tab_links"]:
+        if name in {"caption", "publish", "thumbnails"}:
+            assert f"output={second.pk}" in query
+    assert f'action="?tab={tab}&amp;output={second.pk}"'.encode() in full_page.content
+    approval = client.get(detail(post, "approval"))
+    assert f'href="?tab=caption&amp;output={second.pk}"'.encode() in approval.content
+
+
+@pytest.mark.parametrize("tab", ["caption", "publish", "thumbnails"])
+def test_single_output_hides_the_output_tabs(client, user, post, tab):
+    if tab == "thumbnails":
+        video(post.platform_posts.get(), user)
+    client.force_login(user)
+    assert b'class="jrc-output-tabs"' not in client.get(detail(post, tab)).content
+
+
+def test_old_caption_comment_link_selects_its_output_by_version(client, user, workspace, post):
+    other = create_manual_channel(workspace, "youtube", "Studio")
+    variant = post.platform_posts.create(social_account=other)
+    saved, _ = text_services.save_caption(post.pk, variant.pk, user, "Second output")
+    client.force_login(user)
+
+    response = client.get(detail(post), {"tab": "caption", "version": saved.pk})
+    assert response.context["selected_output"] == variant
+    assert b"Second output" in response.content
+
+
+def test_back_keeps_a_same_origin_calendar_view_through_tab_changes(client, user, workspace, post):
+    calendar = reverse("calendar:calendar", args=[workspace.pk]) + "?view=week&date=2026-12-15"
+    client.force_login(user)
+
+    landed = client.get(detail(post), HTTP_REFERER="http://testserver" + calendar)
+    link = dict(landed.context["tab_links"])["caption"]
+    assert landed.context["return_to"] == calendar
+
+    switched = client.get(detail(post) + link)
+    assert switched.context["return_to"] == calendar
+
+    restored = client.get(detail(post, "discussion"), HTTP_REFERER="http://testserver" + detail(post) + link)
+    assert restored.context["return_to"] == calendar
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "//external.example",
+        "https://external.example",
+        "/%2fexternal.example",
+        "/%5cexternal.example",
+        "/board/../accounts/",
+    ],
+)
+def test_back_rejects_an_unsafe_target(client, user, post, target):
+    client.force_login(user)
+    response = client.get(detail(post), {"return": target}, HTTP_REFERER="https://external.example/board/")
+    assert not response.context["return_to"]
+    assert response.context["board_url"].startswith(reverse("jrc_production:board"))
+
+
+@pytest.mark.parametrize("route", ["account_login", "jrc_production:new_content", "jrc_production:board_actions"])
+def test_back_skips_forms_and_login_pages(client, user, post, route):
+    client.force_login(user)
+    source = reverse(route) + f"?next={detail(post)}"
+    response = client.get(detail(post), HTTP_REFERER="http://testserver" + source)
+    assert response.status_code == 200
+    assert not response.context["return_to"]

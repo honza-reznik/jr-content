@@ -33,10 +33,15 @@ class BoardPreset(models.Model):
     filters = models.JSONField(default=dict)
     properties = models.JSONField(default=list)
     is_default = models.BooleanField(default=False)
+    is_builtin = models.BooleanField(default=False)
 
     class Meta:
         ordering = ["name", "id"]
         constraints = [
+            models.CheckConstraint(
+                condition=models.Q(is_builtin=False) | models.Q(owner__isnull=False, is_default=True),
+                name="jrc_board_builtin_personal_default",
+            ),
             models.UniqueConstraint(
                 fields=["workspace"],
                 condition=models.Q(is_default=True, owner__isnull=True),

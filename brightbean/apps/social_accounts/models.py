@@ -1,3 +1,4 @@
+import re
 import uuid
 from typing import Any
 
@@ -262,6 +263,35 @@ class SocialAccount(models.Model):
         ``ui_select`` tag's ``label_field``) still renders the same text.
         """
         return self.account_name or self.account_handle
+
+    @property
+    def jrc_channel_name(self) -> str:
+        """The account part of a JR Content label, without the platform at either edge."""
+        profile = getattr(self, "jrc_channel", None)
+        name = (getattr(profile, "display_name", "") or self.account_name or "").strip()
+        if self.platform == "custom":
+            return name
+        platform = (
+            r"Instagram(?: \(Direct\))?"
+            if self.platform == "instagram_login"
+            else re.escape(self.get_platform_display())
+        )
+        separators = r"[\s·–—:|\-]+"
+        while name:
+            trimmed = re.sub(rf"^{platform}(?:{separators}|$)|(?:{separators}|^){platform}$", "", name, flags=re.I)
+            if trimmed == name:
+                break
+            name = trimmed.strip()
+        return name
+
+    @property
+    def jrc_platform_name(self) -> str:
+        return self.jrc_channel_name if self.platform == "custom" else self.get_platform_display()
+
+    @property
+    def jrc_channel_title(self) -> str:
+        name = self.jrc_channel_name if self.platform != "custom" else ""
+        return f"{self.jrc_platform_name} · {name}" if name else self.jrc_platform_name
 
     def token_expires_within(self, window) -> bool:
         """Whether the recorded expiry falls inside ``window`` from now.

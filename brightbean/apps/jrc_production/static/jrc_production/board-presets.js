@@ -12,6 +12,7 @@
   const dateFrom = advanced.elements.date_from;
   const dateTo = advanced.elements.date_to;
   const { client, view, saveUrl } = views.dataset;
+  const csrfToken = root.querySelector('[name="csrfmiddlewaretoken"]').value;
 
   const activeLink = views.querySelector('[aria-current="page"]');
   const list = activeLink.parentElement;
@@ -36,6 +37,9 @@
 
   const properties = root.querySelector('#board-properties');
   const enabledProperties = () => root.dataset.boardProperties.split(' ').filter(Boolean).join(',');
+  const propertySource = new URLSearchParams(views.dataset.sessionQuery);
+  propertySource.delete('properties');
+  let propertyWrite = Promise.resolve();
   properties.addEventListener('change', () => {
     root.dataset.boardProperties = [...properties.querySelectorAll('input:checked')].map(input => input.value).join(' ');
     const url = new URL(location.href);
@@ -47,6 +51,18 @@
       href.searchParams.set('properties', enabledProperties());
       clearSearch.href = href;
     }
+    const body = new URLSearchParams({
+      action: 'remember_properties',
+      workspace: client,
+      properties: enabledProperties(),
+      source: propertySource.toString(),
+    });
+    propertyWrite = propertyWrite.then(() => fetch(saveUrl, {
+      method: 'POST',
+      body,
+      headers: { 'X-CSRFToken': csrfToken },
+      keepalive: true,
+    })).catch(() => {});
   });
 
   function filterParams(advancedValues, fullSearch = false) {
@@ -120,7 +136,7 @@
       const response = await fetch(saveUrl, {
         method: 'POST',
         body: fields,
-        headers: { 'X-CSRFToken': root.querySelector('[name="csrfmiddlewaretoken"]').value },
+        headers: { 'X-CSRFToken': csrfToken },
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.url) throw new Error(data.error || 'The view could not be saved. Reload the board and try again.');
@@ -166,7 +182,7 @@
         form.reset();
         form.dataset.action = action;
         if (action === 'create') form.elements.name.value = '';
-        form.querySelector('[data-view-scope]').hidden = action === 'rename';
+        form.querySelector('[data-view-scope]').hidden = action === 'rename' || !form.querySelector('[value="shared"]');
         const label = action === 'create' ? 'Save view' : 'Rename view';
         form.querySelector('h2').textContent = label;
         submit.textContent = label;

@@ -14,7 +14,7 @@ from .uploads import can_upload
 
 
 def content_outputs(post, user, membership):
-    from apps.jrc_production.views import enabled_outputs
+    from apps.jrc_production.detail_navigation import enabled_outputs
 
     comments = get_comments_for_post(post, user)
     project = VideoProject.objects.filter(workspace=post.workspace).first()

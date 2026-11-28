@@ -743,24 +743,17 @@ class PlatformPost(models.Model):
         """The platform's word for this output's format, e.g. "Shorts" or "Reel"."""
         return output_formats.format_name(self.social_account.platform, self.output_format)
 
-    def _platform_name(self):
-        account = self.social_account
-        if account.platform == "custom":
-            # A custom channel (e.g. Forendors) is named by its channel, not "Custom channel".
-            profile = getattr(account, "jrc_channel", None)
-            return getattr(profile, "display_name", "") or account.account_name
-        return account.get_platform_display()
-
     @property
     def output_label(self):
         """The output's name shown everywhere outputs are listed, e.g. "YouTube · Shorts"."""
-        return f"{self._platform_name()} · {self.format_name}"
+        return f"{self.social_account.jrc_platform_name} · {self.format_name}"
 
     @property
     def output_title(self):
         """The output's name with its channel, e.g. "YouTube · Shorts · Ella", where channels must be told apart."""
-        name = self.social_account.account_name
-        return self.output_label if not name or name == self._platform_name() else f"{self.output_label} · {name}"
+        account = self.social_account
+        name = account.jrc_channel_name if account.platform != "custom" else ""
+        return f"{self.output_label} · {name}" if name else self.output_label
 
     @property
     def output_sort_key(self):

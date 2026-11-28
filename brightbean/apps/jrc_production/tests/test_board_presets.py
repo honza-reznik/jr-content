@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from django.test import Client
@@ -8,7 +9,7 @@ from django.utils import timezone
 from apps.accounts.models import User
 from apps.composer.models import ContentCategory, Post
 from apps.jrc_channels.services import create_manual_channel
-from apps.jrc_production.board_presets import DEFAULT_PROPERTIES
+from apps.jrc_production.board_presets import BOARD_QUERY_KEY, DEFAULT_PROPERTIES
 from apps.jrc_production.models import BoardPreset
 from apps.jrc_production.services import create_content
 from apps.members.models import WorkspaceMembership
@@ -49,7 +50,8 @@ def test_shared_view_management_for_team_and_client_and_read_only_for_viewer(wor
     owner = board(user, workspace)
     client = board(member(workspace, "client"), workspace)
     editor = board(member(workspace, "editor"), workspace)
-    viewer = board(member(workspace, "viewer"), workspace)
+    viewer_user = member(workspace, "viewer")
+    viewer = board(viewer_user, workspace)
 
     shared = create_preset(client, workspace, "For all", "shared", properties="category,author")
     assert shared.owner_id is None
@@ -59,10 +61,20 @@ def test_shared_view_management_for_team_and_client_and_read_only_for_viewer(wor
     page = viewer.get(BOARD)
     assert page.context["active_preset"] == shared
     assert b'data-board-properties="thumbnail channels"' in page.content
-    assert b'aria-label="Save as new view"' not in page.content
+    assert b'aria-label="Save as new view"' in page.content
+    assert b"Everyone in this client" not in page.content
     assert b'aria-label="View options"' not in page.content
-    for action in ("create", "rename", "update", "default", "delete"):
-        assert change(viewer, shared, action, scope="personal").status_code == 403
+    assert change(viewer, shared, "create", scope="shared").status_code == 403
+    for action in ("rename", "update", "default", "delete"):
+        assert change(viewer, shared, action).status_code == 403
+    personal = create_preset(viewer, workspace, "Mine", "personal")
+    assert personal.owner_id == viewer_user.pk
+    assert change(viewer, personal, "rename", name="My view").status_code == 200
+    assert change(viewer, personal, "update", properties="author").status_code == 200
+    assert change(viewer, personal, "default", enabled="1").status_code == 200
+    assert viewer.get(BOARD).context["active_preset"] == personal
+    assert change(viewer, personal, "delete").status_code == 200
+    assert viewer.get(BOARD).context["active_preset"] == shared
     assert change(client, shared, "delete").status_code == 200
     assert viewer.get(BOARD).context["active_preset"] is None
 
@@ -84,7 +96,13 @@ def test_personal_views_and_defaults_are_private_and_override_shared_default(wor
     assert client.get(BOARD).context["active_preset"] == last
     assert owner.get(BOARD).context["active_preset"] == shared
     assert last not in owner.get(BOARD).context["board_presets"]
-    assert owner.get(BOARD, {"view": last.pk}).status_code == 404
+    unavailable = owner.get(BOARD, {"view": last.pk, "filters": "1", "only_mine": "1", "properties": ""})
+    assert unavailable.status_code == 200
+    assert unavailable.context["active_preset"] == shared
+    assert b"That view is unavailable." in unavailable.content
+    assert str(last.pk) not in owner.session[BOARD_QUERY_KEY]
+    assert "only_mine" not in owner.session[BOARD_QUERY_KEY]
+    assert "properties" not in owner.session[BOARD_QUERY_KEY]
     for action in ("rename", "update", "default", "delete"):
         assert change(owner, last, action).status_code == 404
 
@@ -103,7 +121,9 @@ def test_views_and_filter_ids_are_scoped_to_the_workspace(workspace, organizatio
     foreign_channel = create_manual_channel(other, "instagram", "Other channel")
     foreign_category = ContentCategory.objects.create(workspace=other, name="Other category")
     for field, value in {"channel": foreign_channel.pk, "category": foreign_category.pk}.items():
-        assert http.get(BOARD, {field: value}).status_code == 400
+        invalid = http.get(BOARD, {field: value})
+        assert invalid.status_code == 400
+        assert invalid["Content-Type"].startswith("text/plain")
         assert change(http, preset, "update", properties="", **{field: value}).status_code == 400
     assert change(http, preset, "update", properties="channels,unknown").status_code == 400
     assert (
@@ -111,7 +131,10 @@ def test_views_and_filter_ids_are_scoped_to_the_workspace(workspace, organizatio
     )
 
     assert http.get(BOARD, {"client": other.pk}).context["board_presets"] == []
-    assert http.get(BOARD, {"view": preset.pk}).status_code == 404
+    unavailable = http.get(BOARD, {"view": preset.pk})
+    assert unavailable.status_code == 200
+    assert unavailable.context["board_view_key"] == "board"
+    assert unavailable.context["board_view_unavailable"]
     assert change(http, preset, "delete").status_code == 409
     assert http.post(SAVE, {"workspace": other.pk, "action": "delete", "id": preset.pk}).status_code == 404
     assert BoardPreset.objects.filter(pk=preset.pk).exists()
@@ -184,3 +207,95 @@ def test_removed_filter_option_does_not_break_a_saved_view(workspace, user):
     response = http.get(BOARD, {"view": preset.pk})
     assert response.status_code == 200
     assert response.context["board_filter_form"].cleaned_data["category"] == ""
+
+
+def test_board_can_be_the_personal_default_even_with_a_shared_default(workspace, user):
+    owner = board(user, workspace)
+    viewer_user = member(workspace, "viewer")
+    viewer = board(viewer_user, workspace)
+    shared = create_preset(owner, workspace, "Shared default", "shared")
+    personal = create_preset(viewer, workspace, "Personal default", "personal")
+    assert change(owner, shared, "default", enabled="1").status_code == 200
+    assert change(viewer, personal, "default", enabled="1").status_code == 200
+
+    def set_board(enabled):
+        return viewer.post(SAVE, {"workspace": workspace.pk, "id": "board", "action": "default", "enabled": enabled})
+
+    assert set_board("1").status_code == 200
+    assert set_board("1").status_code == 200
+    page = board(viewer_user, workspace).get(BOARD)
+    assert page.context["board_view_key"] == "board"
+    assert page.context["board_presets"] == [personal, shared]
+    assert b"Remove personal default" in page.content
+    assert owner.get(BOARD).context["active_preset"] == shared
+    assert change(viewer, personal, "default", enabled="1").status_code == 200
+    assert not BoardPreset.objects.filter(workspace=workspace, owner=viewer_user, is_builtin=True).exists()
+    assert set_board("1").status_code == 200
+    assert set_board("0").status_code == 200
+    assert viewer.get(BOARD).context["active_preset"] == shared
+
+
+def test_stage_options_follow_board_columns_when_approvals_are_disabled(workspace, user):
+    workspace.approval_workflow_mode = "optional"
+    workspace.save(update_fields=["approval_workflow_mode"])
+    http = board(user, workspace)
+    channel = create_manual_channel(workspace, "instagram", "Local channel")
+    post = create_content(workspace, "Previously approved", user, social_account_ids=[channel.pk])
+    post.platform_posts.update(status="approved")
+    preset = create_preset(http, workspace, "Pending review", "personal", stage="review")
+    assert http.get(BOARD, {"view": preset.pk}).context["selected_stage"] == "review"
+
+    workspace.approval_workflow_mode = "none"
+    workspace.save(update_fields=["approval_workflow_mode"])
+    page = http.get(BOARD, {"view": preset.pk})
+    columns = {column["value"]: column["cards"] for column in page.context["columns"]}
+    stages = dict(page.context["board_filter_form"].fields["stage"].choices)
+    assert set(columns) == stages.keys() - {""}
+    assert not {"review", "approved"}.intersection(columns)
+    assert page.context["selected_stage"] == ""
+    assert [card["post"] for card in columns["editing"]] == [post]
+    assert change(http, preset, "update", properties="", stage="review").status_code == 400
+
+
+def test_session_recovers_removed_filters_and_keeps_valid_overrides(workspace, user):
+    http = board(user, workspace)
+    category = ContentCategory.objects.create(workspace=workspace, name="Removed")
+    channel = create_manual_channel(workspace, "instagram", "Removed")
+    preset = create_preset(http, workspace, "Filter changes", "personal", stage="idea")
+    response = http.get(BOARD, {"view": preset.pk, "category": category.pk, "channel": channel.pk, "only_mine": "1"})
+    assert response.status_code == 200
+    category.delete()
+    channel.delete()
+
+    stored = http.session[BOARD_QUERY_KEY]
+    response = http.get(f"{BOARD}?{stored}")
+    assert response.status_code == 200
+    assert response.context["board_view_key"] == str(preset.pk)
+    assert response.context["selected_stage"] == "idea"
+    assert response.context["board_filter_form"].cleaned_data["only_mine"]
+    query = parse_qs(http.session[BOARD_QUERY_KEY])
+    assert "category" not in query and "channel" not in query
+    assert query["only_mine"] == ["1"]
+
+
+def test_session_properties_survive_a_move_without_javascript(workspace, user):
+    http = board(user, workspace)
+    post = create_content(workspace, "Move this card", user)
+    preset = create_preset(http, workspace, "Filtered", "personal", properties="thumbnail", only_mine="1")
+    assert http.get(BOARD, {"view": preset.pk}).status_code == 200
+    source = http.session[BOARD_QUERY_KEY]
+    properties = {"workspace": workspace.pk, "action": "remember_properties", "source": source, "properties": ""}
+    assert http.post(SAVE, properties).status_code == 204
+    assert http.post(SAVE, {**properties, "properties": "invalid"}).status_code == 400
+    response = http.post(
+        reverse("jrc_production:move", kwargs={"workspace_id": workspace.pk, "post_id": post.pk}),
+        {"stage": "script", "expected_stage": "idea"},
+        follow=True,
+    )
+    assert response.context["board_view_key"] == str(preset.pk)
+    assert response.context["board_filter_form"].cleaned_data["only_mine"]
+    assert response.context["visible_properties"] == ""
+    assert parse_qs(urlsplit(response.redirect_chain[0][0]).query)["view"] == [str(preset.pk)]
+    assert http.get(BOARD, {"view": "board"}).status_code == 200
+    assert http.post(SAVE, properties).status_code == 204
+    assert "properties" not in http.session[BOARD_QUERY_KEY]
