@@ -7,14 +7,29 @@
     <select name="type" id="trash-type"><option value="">All types</option>{% for value,label in trash_types %}<option value="{{ value }}" {% if trash_type == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
     <button type="submit" class="board-secondary">Filter</button>
   </form>
-  {% if can_empty %}<form method="post" action="{% url 'jrc_production:trash_action' %}?client={{ workspace.pk }}&amp;post={{ trash_post }}&amp;type={{ trash_type }}{% if trash_dialog %}&amp;dialog=1{% endif %}" hx-post="{% url 'jrc_production:trash_action' %}?client={{ workspace.pk }}&amp;post={{ trash_post }}&amp;type={{ trash_type }}{% if trash_dialog %}&amp;dialog=1{% endif %}" hx-target="#trash-panel" hx-swap="outerHTML" hx-confirm="Permanently delete all items you may delete in this view? This cannot be undone.">
-    {% csrf_token %}<input type="hidden" name="action" value="empty"><button value="empty" class="board-secondary">Empty trash</button>
-  </form>{% endif %}
+  {% url 'jrc_production:trash_action' as trash_action %}
+  {% if can_manage_items %}
+  <div class="board-trash-actions">
+    <form method="post" action="{{ trash_action }}?client={{ workspace.pk }}&amp;post={{ trash_post }}&amp;type={{ trash_type }}{% if trash_dialog %}&amp;dialog=1{% endif %}" hx-post="{{ trash_action }}?client={{ workspace.pk }}&amp;post={{ trash_post }}&amp;type={{ trash_type }}{% if trash_dialog %}&amp;dialog=1{% endif %}" hx-target="#trash-panel" hx-swap="outerHTML">
+      {% csrf_token %}<input type="hidden" name="action" value="restore_all"><button class="board-secondary">{% if has_read_only_items %}Restore available items{% else %}Restore all{% endif %}</button>
+    </form>
+    <form method="post" action="{{ trash_action }}?client={{ workspace.pk }}&amp;post={{ trash_post }}&amp;type={{ trash_type }}{% if trash_dialog %}&amp;dialog=1{% endif %}" hx-post="{{ trash_action }}?client={{ workspace.pk }}&amp;post={{ trash_post }}&amp;type={{ trash_type }}{% if trash_dialog %}&amp;dialog=1{% endif %}" hx-target="#trash-panel" hx-swap="outerHTML" hx-confirm="Permanently delete {% if has_read_only_items %}the items you can manage{% else %}all items{% endif %} in this view? This cannot be undone.">
+      {% csrf_token %}<input type="hidden" name="action" value="empty"><button value="empty" class="board-secondary">{% if has_read_only_items %}Delete available items{% else %}Empty trash{% endif %}</button>
+    </form>
+  </div>
+  {% endif %}
   {% if trash_message %}<p role="status">{{ trash_message }}</p>{% endif %}
   {% if trash_error %}<p role="alert">{{ trash_error }}</p>{% endif %}
   <ul class="board-trash-list">
     {% for card in cards %}<li data-post="{{ card.post.pk }}" data-trash-type="{{ card.type }}">
-      <div class="board-trash-title"><strong>{{ card.title|default:"Untitled content" }}</strong><span>{{ card.label }} · {{ card.post.workspace.name }} · {{ card.date|date:"M j, Y H:i" }}</span></div>
+      <div class="board-trash-title">
+        <strong>{{ card.title|default:"Untitled content" }}</strong>
+        <span>{{ card.label }} · {{ card.post.workspace.name }}</span>
+        <div class="board-trash-meta">
+          <span>Deleted by {{ card.actor.display_name|default:"—" }}</span>
+          <time datetime="{{ card.date|date:'c' }}">{{ card.date|date:"M j, Y H:i" }}</time>
+        </div>
+      </div>
       {% if card.can_manage %}
       <form method="post" action="{% url 'jrc_production:trash_action' %}?client={{ workspace.pk }}&amp;post={{ trash_post }}&amp;type={{ trash_type }}{% if trash_dialog %}&amp;dialog=1{% endif %}" hx-post="{% url 'jrc_production:trash_action' %}?client={{ workspace.pk }}&amp;post={{ trash_post }}&amp;type={{ trash_type }}{% if trash_dialog %}&amp;dialog=1{% endif %}" hx-target="#trash-panel" hx-swap="outerHTML">
         {% csrf_token %}<input type="hidden" name="type" value="{{ card.type }}"><input type="hidden" name="id" value="{{ card.id }}">
@@ -24,7 +39,7 @@
         {% csrf_token %}<input type="hidden" name="type" value="{{ card.type }}"><input type="hidden" name="id" value="{{ card.id }}">
         <input type="hidden" name="action" value="purge"><button value="purge" class="board-secondary">Delete permanently</button>
       </form>
-      {% else %}<span>Ask someone with editing permissions to restore or delete this item.</span>{% endif %}
+      {% endif %}
     </li>{% empty %}<li>Trash is empty.</li>{% endfor %}
   </ul>
 </section>

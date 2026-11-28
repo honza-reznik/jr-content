@@ -4,6 +4,7 @@
 import json
 import pathlib
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from queue import Queue
 from threading import Event
 from time import monotonic
@@ -12,6 +13,7 @@ import pytest
 from django.core.cache import cache
 from django.db import connection, connections
 from django.test import Client, override_settings
+from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.api.routers import content as content_routes
@@ -677,6 +679,39 @@ def test_api_hides_content_and_outputs_in_trash(workspace, user, content, channe
     trash_content(content, user)
     assert api(key, "get", str(content.pk)).status_code == 404
     assert api(key, "get", f"{content.pk}/script").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "role, grants, status",
+    [
+        ("client", ["move_to_trash"], 200),
+        ("client", ["approve_posts"], 403),
+        ("editor", ["create_posts", "edit_others_posts"], 200),
+        ("viewer", ["move_to_trash", "create_posts", "edit_others_posts"], 403),
+    ],
+)
+def test_output_trash_requires_both_the_role_and_key_grant(workspace, content, role, grants, status):
+    actor = User.objects.create_user(email="rest-trash@example.invalid")
+    WorkspaceMembership.objects.create(workspace=workspace, user=actor, workspace_role=role)
+    OrgMembership.objects.create(user=actor, organization=workspace.organization)
+    key = make_key(workspace, actor, permissions=grants)
+    output = content.platform_posts.get()
+
+    response = api(key, "delete", f"{content.pk}/channels/{output.pk}")
+    assert response.status_code == status
+    output.refresh_from_db()
+    assert output.trashed_by == (actor if status == 200 else None)
+
+
+def test_output_trash_key_cannot_take_a_planned_output_out_of_the_schedule(workspace, user, content, org_owner):
+    output = content.platform_posts.get()
+    output.scheduled_at = timezone.now() + timedelta(days=1)
+    output.save(update_fields=["scheduled_at"])
+    key = make_key(workspace, user, permissions=["create_posts", "move_to_trash"])
+    response = api(key, "delete", f"{content.pk}/channels/{output.pk}")
+    assert response.status_code == 403
+    assert "Only someone who can schedule content" in response.json()["detail"]
+    assert PlatformPost.objects.filter(pk=output.pk).exists()
 
 
 def test_channel_api_respects_key_and_issuer_permissions(key, workspace, user, channel):

@@ -19,7 +19,7 @@
   .ovc-actions { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-top:12px; }
   .ovc-open { display:inline-flex; align-items:center; min-height:40px; padding:8px 16px; border-radius:8px; background:var(--primary); color:var(--accent-text); font-weight:600; font-size:14px; text-decoration:none; }
   .ovc-open:hover { background:var(--primary-text); }
-  .ovc-open:focus-visible, .ovc-back:focus-visible { outline:2px solid var(--primary-text); outline-offset:2px; }
+  .ovc-open:focus-visible, .ovc-back:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
   .ovc-readonly { font-size:12px; color:#78716c; line-height:1.45; }
   .ovc section { margin-top:14px; padding:14px 16px; border:1px solid #e7e5e4; border-radius:12px; background:white; }
   .ovc h2 { margin:0 0 8px; font-size:15px; font-weight:700; color:#1c1917; }
@@ -49,7 +49,7 @@
     <dl class="ovc-facts">
       <div><dt>Stage:</dt> <dd><span class="ovc-stage">{{ stage_label }}</span></dd></div>
       <div><dt>Channels:</dt> <dd>{% for variant in variants %}{% include "jrc_channels/icon.html" with account=variant.social_account %} {{ variant.output_title }} ({{ variant.get_status_display }}){% if not forloop.last %}, {% endif %}{% empty %}No channel{% endfor %}</dd></div>
-      {% if post.scheduled_at %}<div><dt>Planned:</dt> <dd>{{ post.scheduled_at|date:"M j, Y H:i T" }}</dd></div>{% elif post.proposed_publish_at %}<div><dt>Proposed:</dt> <dd>{{ post.proposed_publish_at|date:"M j, Y H:i T" }}</dd></div>{% endif %}
+      {% with timing=post.publication_timing %}{% if timing.at %}<div><dt>{% if timing.proposed %}Proposed{% else %}Planned{% endif %}:</dt> <dd>{{ timing.at|date:"M j, Y H:i T" }}</dd></div>{% endif %}{% endwith %}
       {% if post.category %}<div><dt>Category:</dt> <dd>{{ post.category.name }}</dd></div>{% endif %}
       <div><dt>Created:</dt> <dd>{{ post.created_at|date:"M j, Y" }}{% if post.author %} by {{ post.author.name|default:post.author.email }}{% endif %}</dd></div>
     </dl>

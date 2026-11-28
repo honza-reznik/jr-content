@@ -9,6 +9,10 @@
 (function () {
     const box = document.querySelector("[data-channel-tags]");
     if (!box) return;
+    const trashLabel = document.querySelector("[data-trash-label]");
+    const updateTrashCount = (count) => {
+        if (trashLabel && Number.isInteger(count)) trashLabel.textContent = `Trash (${count})`;
+    };
     const CHANNEL_TABS = new Set(["video", "content", "thumbnails", "caption", "approval", "publish"]);
     let busy = false;
 
@@ -52,6 +56,7 @@
         close();
         box.innerHTML = result.html;
         window.htmx?.process(box);
+        updateTrashCount(result.trash_count);
         say(result.message || result.error || "", !response.ok);
         if (response.ok && panel && CHANNEL_TABS.has(panel.dataset.tab) && window.jrcTabs) window.jrcTabs.reload();
         if (response.ok && removing) box.querySelector("[data-channel-input], .channel-tag-remove button")?.focus();
@@ -207,16 +212,18 @@
 
     // "Add channel" in a tab that needs a channel first opens the field's list right here.
     document.addEventListener("click", (event) => {
-        if (event.target.closest("[data-open-trash]")) {
-            event.preventDefault();
-            document.getElementById("content-trash-dialog")?.showModal();
-            return;
-        }
         const link = event.target.closest("[data-open-channels]");
         if (!link || !input()) return;
         event.preventDefault();
         box.scrollIntoView({block: "center", behavior: "smooth"});
         open();
+    });
+
+    document.body.addEventListener("htmx:afterSwap", (event) => {
+        if (event.detail.target.id === "trash-dialog-body") {
+            const dialog = document.getElementById("content-trash-dialog");
+            if (dialog && !dialog.open) dialog.showModal();
+        }
     });
 
     document.body.addEventListener("jrc:trash-changed", async (event) => {
@@ -226,6 +233,7 @@
             const result = await response.json();
             box.innerHTML = result.html;
             window.htmx?.process(box);
+            updateTrashCount(result.trash_count);
             // A text version changes the Trash count, but its editor already has the fresh
             // snapshot. Reloading that panel here would race Undo and discard its new state.
             if (event.detail?.type !== "version") window.jrcTabs?.reload();

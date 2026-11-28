@@ -252,6 +252,7 @@ ORG_WRITE_ROUTES = {
 READ_ONLY_ROUTES = {
     "dashboard",  # picks the workspace to open; only clears a stale pointer
     "accounts:settings",  # personal account; org role is displayed only
+    "accounts:security",  # changes only the signed-in user's security settings and credentials
     "workspaces:list",
     "organizations:cross_workspace_calendar",
     "organizations:switch",  # target is the posted organization, checked itself

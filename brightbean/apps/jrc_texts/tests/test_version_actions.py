@@ -32,7 +32,7 @@ def test_actions_respect_text_edit_roles(versions, role, allowed, action):
     post, first, _ = versions
     member = User.objects.create_user(email=f"{role}@example.invalid")
     WorkspaceMembership.objects.create(user=member, workspace=post.workspace, workspace_role=role)
-    if allowed:
+    if allowed or (role == "client" and action == "trash"):
         services.version_action(first.pk, member, action)
     else:
         with pytest.raises(PermissionDenied):
@@ -192,15 +192,16 @@ def test_comments_follow_version_trash_and_restore_but_purge_is_permanent(versio
 
 @pytest.mark.parametrize("role", ["client", "viewer"])
 @pytest.mark.parametrize("action", ["rename", "duplicate", "latest", "trash", "restore"])
-def test_readers_cannot_change_versions_at_http_boundary(client, versions, user, role, action):
+def test_text_version_permissions_at_http_boundary(client, versions, user, role, action):
     post, first, _ = versions
+    if action == "restore":
+        services.version_action(first.pk, user, "trash")
     WorkspaceMembership.objects.filter(user=user, workspace=post.workspace).update(workspace_role=role)
     client.force_login(user)
     endpoint = reverse("jrc_texts:version_action", args=[post.workspace_id, post.pk, first.pk])
-    assert (
-        client.post(endpoint, {"action": action, "name": "Forbidden"}, content_type="application/json").status_code
-        == 403
-    )
+    response = client.post(endpoint, {"action": action, "name": "Probe"}, content_type="application/json")
+    allowed = role == "client" and action in {"trash", "restore"}
+    assert response.status_code == (200 if allowed else 403)
 
 
 def test_explicit_ui_copy_is_amended_by_its_next_autosave(versions, user):

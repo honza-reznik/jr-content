@@ -19,7 +19,10 @@ class FreeFrameError(Exception):
 
 
 class FreeFrameClient:
-    def __init__(self):
+    _timeout = (3, 15)
+
+    def __init__(self, *, timeout=_timeout):
+        self._timeout = timeout
         self.base_url = settings.JRC_FF_API_URL.rstrip("/")
         self.token = None
         self.key = (
@@ -95,7 +98,7 @@ class FreeFrameClient:
                 self.base_url + path,
                 json=payload,
                 headers={"Authorization": f"Bearer {self.token}"} if self.token else {},
-                timeout=(3, 15),
+                timeout=self._timeout,
                 allow_redirects=False,
                 # The internal API must never use a host HTTP proxy.
                 proxies={"http": "", "https": ""},

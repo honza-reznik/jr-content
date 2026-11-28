@@ -24,9 +24,11 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from apps.approvals import comments as comment_services
 from apps.approvals.edits import review_return_hint, review_return_notice
 from apps.approvals.models import ApprovalAction, PostComment
+from apps.calendar.drag import change_output_proposal, drop_refusal
 from apps.composer.managers import with_content_item_counts
 from apps.composer.models import PlatformPost, Post
 from apps.composer.output_formats import OutputFormat
+from apps.composer.services import can_change_proposal
 from apps.jrc_texts import services as text_services
 from apps.jrc_texts.editor_colors import HIGHLIGHT_COLORS, TEXT_COLORS
 from apps.jrc_texts.models import TextDocument, TextVersion, TextVersionEvent, TextVersionNameChange
@@ -36,10 +38,11 @@ from apps.members.access import accessible_workspaces, effective_memberships, ef
 from apps.members.models import WorkspaceMembership
 from apps.members.permissions import (
     can_comment,
-    can_delete_content,
     can_moderate_comments,
+    can_move_to_trash,
     can_publish_directly,
     can_schedule,
+    can_view_trash,
 )
 from apps.social_accounts.models import SocialAccount
 from apps.workspaces.models import Workspace
@@ -59,7 +62,6 @@ from .models import (
 from .services import (
     add_content_channel,
     addable_outputs,
-    can_change_proposal,
     can_create_content,
     can_manage_channels,
     can_rename_content,
@@ -79,7 +81,7 @@ from .services import (
     request_content_changes,
     set_publication_date,
 )
-from .trash import can_view_trash
+from .trash import can_trash_content
 from .trash_views import content_trash_count
 
 BOARD_QUERY_KEY = "jrc_board_query"
@@ -195,11 +197,11 @@ def _board_card(post, membership, comment_count=0):
 
     stage = pipeline_stage(post)
     variants = post.platform_posts.all()
-    planned = post.scheduled_at
+    timing = post.publication_timing
     # P2-B25: one rule for the stages a card offers and the detail's Stage field.
     moves = stage_moves(post, membership)
     can_approve = can_approve_now(post, membership, moves)
-    can_trash = can_delete_content(membership, post, list(variants)) and not any(
+    can_trash = can_trash_content(membership, post, list(variants)) and not any(
         pp.status == "publishing" for pp in variants
     )
     return {
@@ -215,8 +217,8 @@ def _board_card(post, membership, comment_count=0):
         # Ready needs a date; offered from Approved, and from a draft where approval is not required (P1-B27).
         "can_plan": PipelineStage.READY in moves,
         "client_review": any(pp.status == "pending_client" for pp in variants),
-        "date": planned or post.proposed_publish_at,
-        "date_label": "Planned" if planned else "Proposed",
+        "date": timing.at,
+        "date_label": "Proposed" if timing.proposed else "Planned",
         "comment_count": comment_count,
         "content_item_count": sum(v.content_item_count for v in variants),
         "channels": _card_channels(variants),
@@ -800,7 +802,7 @@ def content_detail(request, workspace_id, post_id):
     date_form = None
     date_target = ""
     date_error = ""
-    if request.method == "POST" and request.POST.get("action") == "set_date":
+    if request.method == "POST" and request.POST.get("action") in {"set_date", "change_proposed_output_date"}:
         if not can_schedule(membership):
             raise PermissionDenied("You cannot schedule content.")
         active_tab = "publish"
@@ -814,11 +816,20 @@ def content_detail(request, workspace_id, post_id):
             valid = date_form.is_valid()
         if valid:
             try:
-                set_publication_date(post, variant.pk, request.user, date_form.cleaned_data["scheduled_at"])
+                value = date_form.cleaned_data["scheduled_at"]
+                if request.POST["action"] == "change_proposed_output_date":
+                    change_output_proposal(variant, membership, value)
+                else:
+                    set_publication_date(post, variant.pk, request.user, value)
             except ValidationError as exc:
                 date_error = " ".join(exc.messages)
             else:
-                messages.success(request, "Publication date saved. Publish this channel manually at the planned time.")
+                messages.success(
+                    request,
+                    "Proposed date saved."
+                    if request.POST["action"] == "change_proposed_output_date"
+                    else "Publication date saved. Publish this channel manually at the planned time.",
+                )
                 return redirect(f"{request.path}?tab=publish")
     elif request.method == "POST" and request.POST.get("action") in {"add_channel", "remove_channel"}:
         try:
@@ -832,6 +843,8 @@ def content_detail(request, workspace_id, post_id):
         except ValidationError as exc:
             channel_error = " ".join(exc.messages)
         except PermissionDenied as exc:
+            if request.POST["action"] == "remove_channel" and not can_move_to_trash(post, membership):
+                raise
             # P1-B37: the deletion rule explains itself (planned content needs the planning right).
             channel_error = str(exc) or "You cannot change channels for this content."
         else:
@@ -1152,7 +1165,9 @@ def content_detail(request, workspace_id, post_id):
             document = TextDocument.objects.filter(platform_post=variant, kind=TextDocument.Kind.CAPTION).first()
             latest_caption = document.versions.filter(state="final").order_by("-number").first() if document else None
             caption = latest_caption.text if latest_caption else (variant.effective_caption or "")
-            scheduled_at = variant.scheduled_at
+            timing = variant.publication_timing
+            proposed_date = timing.proposed
+            scheduled_at = timing.at
             if scheduled_at:
                 scheduled_at = timezone.localtime(scheduled_at, ZoneInfo(workspace.effective_timezone or "UTC"))
             video_final = bool(
@@ -1176,7 +1191,13 @@ def content_detail(request, workspace_id, post_id):
                     "caption": caption,
                     "scheduled_at": scheduled_at,
                     "scheduled_label": (scheduled_at.strftime("%b %-d, %Y · %-I:%M %p %Z") if scheduled_at else ""),
-                    "can_schedule": may_schedule and not schedule_blocker,
+                    "can_schedule": (
+                        drop_refusal(variant, membership, date_only=True) is None
+                        if proposed_date
+                        else may_schedule and not schedule_blocker
+                    ),
+                    "proposed_date": proposed_date,
+                    "can_commit_proposed_date": proposed_date and may_schedule and not schedule_blocker,
                     "schedule_blocker": schedule_blocker if may_schedule and publication is None else "",
                     "date_open": date_target == str(variant.pk),
                     "date_error": date_error if date_target == str(variant.pk) else "",
@@ -1266,8 +1287,9 @@ def content_detail(request, workspace_id, post_id):
             "publish_channels": publish_channels,
             "can_publish": can_publish,
             "board_url": _board_url(request),
-            # P2-B03: Delete moved here from the old composer; the one deletion rule decides (P1-B37).
-            "can_delete": can_delete_content(membership, post, list(post.platform_posts.all())),
+            "can_delete": can_trash_content(membership, post, list(post.platform_posts.all())),
+            "can_view_trash": can_view_trash(membership),
+            "trash_count": content_trash_count(post, membership) if not fragment else 0,
             **_channel_tags_context(post, membership),
         },
     )
@@ -1282,7 +1304,7 @@ def content_detail(request, workspace_id, post_id):
 def _channel_tags_context(post, membership):
     """The channel tags in the detail header (P2-B08); the same rules as the services that change them."""
     return {
-        "trash_count": content_trash_count(post, membership),
+        "can_trash_outputs": can_move_to_trash(post, membership),
         "can_manage_channels": can_manage_channels(post, membership),
         # ``_lock_channel_content``: channels change only while every copy is still in Editing.
         "channels_locked": post.platform_posts.exclude(status=PlatformPost.Status.DRAFT).exists(),
@@ -1315,9 +1337,13 @@ def channels(request, workspace_id, post_id):
     if membership is None:
         raise Http404
     post = get_object_or_404(Post.objects.filter(workspace=workspace), pk=post_id)
-    if request.method == "POST" and not can_manage_channels(post, membership):
-        return JsonResponse({"error": "You cannot change channels for this content."}, status=403)
     action = request.POST.get("action")
+    if request.method == "POST":
+        allowed = (
+            can_move_to_trash(post, membership) if action == "remove_channel" else can_manage_channels(post, membership)
+        )
+        if not allowed:
+            return JsonResponse({"error": "You cannot change channels for this content."}, status=403)
     status, message = 200, ""
     try:
         if request.method == "GET":
@@ -1353,7 +1379,9 @@ def channels(request, workspace_id, post_id):
         request=request,
     )
     key = "message" if status == 200 else "error"
-    return JsonResponse({"html": html, key: message}, status=status)
+    return JsonResponse(
+        {"html": html, "trash_count": content_trash_count(post, membership), key: message}, status=status
+    )
 
 
 @login_required

@@ -14,7 +14,7 @@
   .board-controls { display:flex; align-items:center; gap:8px; margin-left:auto; min-width:0; }
   .board-sr { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
   .content-board-page input, .content-board-page select { background:white; border:1px solid #d6d3d1; border-radius:7px; padding:6px 10px; min-height:36px; max-width:100%; font-size:13px; color:#292524; }
-  .content-board-page input:focus { outline:2px solid var(--primary-text); outline-offset:0; border-color:var(--primary-text); }
+  .content-board-page input:focus { outline:2px solid var(--primary); outline-offset:0; border-color:var(--primary); }
   .content-board-page button, .board-link { min-height:36px; display:inline-flex; align-items:center; justify-content:center; gap:4px; padding:6px 12px; border-radius:7px; font-weight:600; font-size:13px; cursor:pointer; white-space:nowrap; text-decoration:none; }
   .board-primary { background:var(--primary); color:var(--accent-text); border:0; }
   .board-primary:hover { background:var(--primary-hover); color:var(--accent-hover-text); }
@@ -25,11 +25,11 @@
   .board-search { display:flex; align-items:center; gap:6px; }
   .board-search input { width:220px; }
   .board-help-toggle { width:36px; padding:0 !important; border:1px solid #d6d3d1 !important; background:white; border-radius:50% !important; color:#57534e; }
-  .board-help-toggle[aria-expanded=true] { border-color:var(--primary-text) !important; color:var(--primary-text); }
+  .board-help-toggle[aria-expanded=true] { border-color:var(--primary) !important; color:var(--primary-text); }
   .board-help { color:#57534e; font-size:12px; margin:0 0 8px; line-height:1.5; background:#fafaf9; border:1px solid #e7e5e4; border-radius:8px; padding:8px 12px; }
   .board-note { color:#57534e; font-size:12px; margin:0 0 8px; line-height:1.5; }
   .board-note a { color:var(--primary-text); text-decoration:underline; font-weight:600; }
-  .content-board-page button:focus-visible, .board-link:focus-visible, #card-action-menu :focus-visible, .board-column-add:focus-visible { outline:2px solid var(--primary-text); outline-offset:2px; }
+  .content-board-page button:focus-visible, .board-link:focus-visible, #card-action-menu :focus-visible, .board-column-add:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
   .board-waiting { display:flex; align-items:center; gap:8px; border:1px solid #f0d9a8; background:#fffaf0; border-radius:8px; padding:4px 10px; margin-bottom:8px; min-width:0; }
   .board-waiting h2 { flex:none; font-size:12px; font-weight:700; margin:0; }
   .board-waiting ul { display:flex; gap:12px; list-style:none; margin:0; padding:0; overflow-x:auto; min-width:0; }
@@ -42,7 +42,7 @@
   .board-column[data-stage="review"] { border-top-color:#d6a04e; }
   .board-column[data-stage="approved"] { border-top-color:#76a796; }
   .board-column[data-stage="ready"] { border-top-color:#809dbc; }
-  .board-column[data-stage="published"] { border-top-color:var(--primary-text); }
+  .board-column[data-stage="published"] { border-top-color:var(--primary); }
   .board-column h2 { position:sticky; top:0; z-index:2; display:flex; gap:4px; align-items:center; margin:0 -6px 4px; padding:7px 6px 5px 8px; font-size:12px; font-weight:700; line-height:1.3; background:inherit; }
   .board-column h2 .stage-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .board-column.is-empty h2 { color:#a8a29e; }
@@ -52,7 +52,7 @@
   .board-empty { font-size:11px; color:#a8a29e; text-align:center; margin:10px 0; }
   .board-card { position:relative; background:white; border:1px solid #e7e5e4; border-radius:7px; padding:5px 8px 6px; margin-bottom:5px; box-shadow:0 1px 2px #00000005; cursor:pointer; -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
   .board-card:hover { border-color:#a8a29e; box-shadow:0 1px 4px #0000000f; }
-  .board-card:has(.board-card-link:focus-visible) { outline:2px solid var(--primary-text); outline-offset:1px; }
+  .board-card:has(.board-card-link:focus-visible) { outline:2px solid var(--primary); outline-offset:1px; }
   .board-card h3 { margin:0; font-size:12.5px; line-height:1.3; font-weight:600; overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; line-clamp:2; overflow:hidden; }
   .board-card-link { color:inherit; text-decoration:none; -webkit-user-drag:none; }
   .board-card-link:focus-visible { outline:none; }
@@ -152,5 +152,6 @@
 {% endblock %}
 {% block extra_js %}
 <script src="{% static 'jrc_production/stage-move.js' %}" defer nonce="{{ request.csp_nonce }}"></script>
+<script src="{% static 'jrc_ui/card-selection.js' %}" defer nonce="{{ request.csp_nonce }}"></script>
 <script src="{% static 'jrc_production/board.js' %}" defer nonce="{{ request.csp_nonce }}"></script>
 {% endblock %}

@@ -6,7 +6,7 @@ content, and deleting a planned copy also the right to take it out of the plan (
 The test reads the whole application code (``apps/``, no tests or migrations) and finds every
 function that deletes a post or channel copy: a call of ``remove_platform_posts`` (the composer and
 calendar helper) or ``.delete()`` on a receiver named like a post or copy. Each such function must
-call ``content_delete_blocker`` itself, or be listed below with the reason it does not have to.
+call the applicable permission check itself, or be listed below with the reason it does not have to.
 """
 
 import ast
@@ -24,6 +24,13 @@ NOT_A_MEMBER_DELETION = {
     "social_accounts/youtube_compliance.py:check_connection": (
         "YouTube API compliance: removes published copies whose video is gone from YouTube"
     ),
+}
+
+# Moving content to Trash already takes it out of the plan. Permanent deletion checks
+# rights on the parent content; restore clears the saved date if the member cannot schedule.
+TRASH_DELETION_PATHS = {
+    "jrc_production/trash.py:manage_trash",
+    "jrc_production/trash.py:manage_output_trash",
 }
 
 
@@ -59,10 +66,11 @@ def test_every_deletion_path_applies_the_rule():
     unrouted = [
         key
         for key, function in find_deleters().items()
-        if key not in NOT_A_MEMBER_DELETION and not _calls(function, "content_delete_blocker")
+        if key not in NOT_A_MEMBER_DELETION
+        and not _calls(function, "can_manage_trash" if key in TRASH_DELETION_PATHS else "content_delete_blocker")
     ]
     assert not unrouted, (
-        "These functions delete content or channel copies without content_delete_blocker "
+        "These functions delete content or channel copies without content_delete_blocker or can_manage_trash "
         "(apps.members.permissions), or list them in NOT_A_MEMBER_DELETION with the reason:\n" + "\n".join(unrouted)
     )
 
@@ -89,7 +97,8 @@ def test_the_guard_sees_the_known_deletion_paths():
     # Calendar deletion is reversible and must use the same authorization service as the board.
     tree = next(tree for rel, tree in _source_files() if rel == "calendar/views.py")
     functions = dict(_functions(tree))
-    assert _calls(functions["bulk_platform_action"], "trash_output")
+    assert _calls(functions["bulk_platform_action"], "_calendar_output_action")
+    assert _calls(functions["_calendar_output_action"], "trash_output")
 
 
 def test_deselection_helper_is_only_called_after_the_rule():

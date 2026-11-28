@@ -2,6 +2,7 @@ import uuid
 
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.db import models
+from django.utils.crypto import salted_hmac
 
 from apps.common.encryption import EncryptedJSONField, EncryptedTextField
 
@@ -40,6 +41,8 @@ class User(AbstractBaseUser, PermissionsMixin):
     totp_enabled_at = models.DateTimeField(blank=True, null=True)
     # Last accepted TOTP time step; codes for this step or earlier are refused (no replay).
     totp_last_counter = models.BigIntegerField(blank=True, null=True)
+    # Rotated on 2FA setup so every older sign-in fails Django's session auth check.
+    session_auth_version = models.UUIDField(null=True, editable=False)
 
     # Workspace persistence
     last_workspace_id = models.UUIDField(blank=True, null=True)
@@ -66,6 +69,17 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     def __str__(self):
         return self.email
+
+    def _get_session_auth_hash(self, secret=None):
+        if self.session_auth_version is None:
+            # Keep existing sessions valid until the user turns 2FA on.
+            return super()._get_session_auth_hash(secret=secret)
+        return salted_hmac(
+            "apps.accounts.User.session_auth",
+            f"{self.password}:{self.session_auth_version}",
+            secret=secret,
+            algorithm="sha256",
+        ).hexdigest()
 
     @property
     def display_name(self):

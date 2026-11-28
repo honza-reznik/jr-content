@@ -685,10 +685,11 @@ def test_copy_trash_restore_permissions(client, post, variant, workspace, user, 
     copied = client.post(url("copy", post, variant, thumbnail), {"target": str(other.pk)})
     assert copied.status_code == (302 if allowed else 403)
     result = client.post(url("trash", post, variant, thumbnail))
-    assert result.status_code == (302 if allowed else 403)
+    can_trash = allowed or role == "client"
+    assert result.status_code == (302 if can_trash else 403)
     thumbnail.refresh_from_db()
-    assert (thumbnail.trashed_at is not None) == allowed
-    if allowed:
+    assert (thumbnail.trashed_at is not None) == can_trash
+    if can_trash:
         services.manage_trash(thumbnail.pk, user)
         thumbnail.refresh_from_db()
         assert thumbnail.trashed_at is None

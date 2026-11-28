@@ -80,15 +80,13 @@
   // ---- Selection: Shift = range, Cmd/Ctrl = add or remove, a held finger on touch (JRC-4, JRC-5) ----
   const bar = root.querySelector('.board-bulk');
   const selectable = card => card.dataset.selectable === '1';
-  const selected = () => cards().filter(card => card.classList.contains('is-selected'));
-  let anchor = null, touchSelecting = false;
+  let touchSelecting = false;
   function mark(card, on) {
     card.classList.toggle('is-selected', on);
     // Keep the state on the focusable link, so navigating cards announces their selection too.
     if (selectable(card)) card.querySelector('.board-card-link').setAttribute('aria-describedby', on ? 'board-card-selected' : 'board-card-unselected');
   }
-  function updateSelection() {
-    const chosen = selected();
+  function showSelection(chosen) {
     if (bar) {
       bar.hidden = !chosen.length;
       bar.querySelector('#selection-count').textContent = `${chosen.length} selected`;
@@ -100,17 +98,11 @@
       offer('[data-bulk-trash]', card => card.dataset.canTrash === '1');
     }
     root.classList.toggle('is-selecting', chosen.length > 0);
-    if (!chosen.length) { anchor = null; touchSelecting = false; }
+    if (!chosen.length) touchSelecting = false;
   }
-  function clearSelection() { selected().forEach(card => mark(card, false)); updateSelection(); }
-  function toggle(card) { mark(card, !card.classList.contains('is-selected')); anchor = card; updateSelection(); }
-  function selectRange(card) {
-    const order = cards().filter(other => selectable(other) && !other.hidden && other.getClientRects().length);
-    if (!anchor || !order.includes(anchor)) { mark(card, true); anchor = card; updateSelection(); return; }
-    const [start, end] = [order.indexOf(anchor), order.indexOf(card)].sort((a, b) => a - b);
-    order.slice(start, end + 1).forEach(other => mark(other, true));
-    updateSelection();
-  }
+  const {
+    selected, update: updateSelection, add: addSelection, toggle, range: selectRange, clear: clearSelection,
+  } = window.jrcCardSelection({ cards, selectable, mark, onChange: showSelection });
   document.getElementById('clear-selection')?.addEventListener('click', clearSelection);
 
   // A gesture that dragged or held a card must not also open it.
@@ -359,9 +351,8 @@
       if (!press || press.card !== card) return;
       press.held = true;
       if (selectable(card)) {
-        if (!card.classList.contains('is-selected')) { mark(card, true); anchor = card; }
         touchSelecting = true;
-        updateSelection();
+        addSelection(card);
         suppressClick = true;
         navigator.vibrate?.(12);
       }

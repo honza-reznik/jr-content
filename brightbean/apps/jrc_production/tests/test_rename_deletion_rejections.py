@@ -297,10 +297,14 @@ def test_fragment_and_script_requests_keep_the_plain_answer(make):
 
 
 def test_forbidden_and_missing_pages_stay_in_the_layout(make):
-    workspace, post, _, _, client = make(role="client", own=False)
-    forbidden = client.post(reverse("composer:post_delete", args=[workspace.pk, post.pk]), **HTML)
+    workspace, post, _, _, client = make(role="viewer", own=False)
+    url = reverse("composer:post_delete", args=[workspace.pk, post.pk])
+    forbidden = client.post(url, **HTML)
     assert forbidden.status_code == 403
     assert b"<html" in forbidden.content.lower()
+    fragment = client.post(url, HTTP_HX_REQUEST="true", **HTML)
+    assert fragment.status_code == 403
+    assert "error" in fragment.json()
     missing = client.get(f"/jrc/workspace/{workspace.pk}/content/{uuid.uuid4()}/", **HTML)
     assert missing.status_code == 404
     assert b"<html" in missing.content.lower()

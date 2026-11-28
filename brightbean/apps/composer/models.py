@@ -12,6 +12,8 @@ Models:
 """
 
 import uuid
+from datetime import datetime
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from django.conf import settings
@@ -24,6 +26,11 @@ from apps.common.validators import validate_hex_color
 from . import output_formats
 from .managers import ActivePlatformPostManager, ActivePostManager
 from .output_formats import OutputFormat, OutputFormatField
+
+
+class PublicationTiming(NamedTuple):
+    at: datetime | None
+    proposed: bool
 
 
 class ContentCategory(models.Model):
@@ -268,6 +275,9 @@ class Post(models.Model):
     # is actually scheduled.
     proposed_publish_at = models.DateTimeField(blank=True, null=True)
     trashed_at = models.DateTimeField(blank=True, null=True, db_index=True)
+    trashed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
 
     # Metadata
     created_at = models.DateTimeField(auto_now_add=True)
@@ -301,6 +311,19 @@ class Post(models.Model):
     def get_status_display(self):
         """Human label mirroring the old Django-generated method."""
         return dict(PlatformPost.Status.choices).get(self.status, self.status)
+
+    @property
+    def publication_timing(self):
+        """The earliest dated active output, or the content date for a channel-less idea."""
+        outputs = list(self.platform_posts.all())
+        if not outputs:
+            return PublicationTiming(self.scheduled_at or self.proposed_publish_at, not self.scheduled_at)
+        timings = (output.publication_timing for output in outputs)
+        return min(
+            (timing for timing in timings if timing.at is not None),
+            key=lambda timing: (timing.at, timing.proposed),
+            default=PublicationTiming(None, False),
+        )
 
     @property
     def status_color(self):
@@ -361,6 +384,9 @@ class PlatformPost(models.Model):
         return video
 
     trashed_at = models.DateTimeField(blank=True, null=True, db_index=True)
+    trashed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
     youtube_video_checked_at = models.DateTimeField(null=True, blank=True, db_index=True)
 
     """A per-platform variant of a Post.
@@ -395,6 +421,7 @@ class PlatformPost(models.Model):
         "retry_count",
         "next_retry_at",
         "publish_error",
+        "proposed_publish_at",
     )
 
     # Statuses that must never be removed by *accidental* deletion paths
@@ -404,9 +431,8 @@ class PlatformPost(models.Model):
     # user's call and intentionally bypasses this.
     PROTECTED_STATUSES = (Status.PUBLISHED, Status.PUBLISHING)
 
-    # Statuses whose scheduled time may be changed by a calendar drag-and-drop.
-    # A dropped draft/failed chip becomes ``scheduled`` (an implicit
-    # (re)schedule / retry); the others just move in time, keeping their status.
+    # Statuses whose date may be changed by a calendar drag-and-drop.
+    # Calendar moves keep the status; explicit scheduling and retry may change it.
     # ``published`` and ``publishing`` are excluded — the post is done or in
     # flight and must not be dragged. Shared by the calendar chip templates and
     # the reschedule endpoint so both agree on what's draggable.
@@ -529,6 +555,9 @@ class PlatformPost(models.Model):
     publish_error = models.TextField(blank=True, default="")
     published_at = models.DateTimeField(blank=True, null=True)
 
+    # A calendar date for this output before its publication is scheduled.
+    proposed_publish_at = models.DateTimeField(blank=True, null=True)
+
     # First-comment outcome. Kept in dedicated columns rather than in
     # ``platform_extra``: that field is an *input* channel — the publish engine
     # merges it into ``PublishContent.extra``, which providers forward into
@@ -606,6 +635,20 @@ class PlatformPost(models.Model):
         return self.status in self.RESCHEDULABLE_STATUSES
 
     @property
+    def publication_timing(self):
+        """The date shown for this output, including dates inherited from its content."""
+        # Keep the priority in step with calendar.drag.output_date_expression.
+        if self.scheduled_at:
+            return PublicationTiming(self.scheduled_at, False)
+        if self.proposed_publish_at:
+            return PublicationTiming(self.proposed_publish_at, True)
+        if self.post.scheduled_at:
+            has_schedule = self.status == self.Status.SCHEDULED or self.status in self.PROTECTED_STATUSES
+            return PublicationTiming(self.post.scheduled_at, not has_schedule)
+        proposal = self.post.proposed_publish_at if self.status not in self.PROTECTED_STATUSES else None
+        return PublicationTiming(proposal, bool(proposal))
+
+    @property
     def is_bulk_selectable(self):
         """Whether this row can be the target of a bulk draft/publish/delete.
 
@@ -634,6 +677,7 @@ class PlatformPost(models.Model):
         if new_status == "published":
             self.published_at = timezone.now()
         if new_status == "scheduled":
+            self.proposed_publish_at = None
             # A deliberate re-schedule is a fresh start, so the old attempt's
             # backoff must not carry over: a spent retry_count would otherwise
             # fail the post on its first attempt instead of giving it the full

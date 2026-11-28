@@ -402,13 +402,10 @@ def test_the_field_lists_nothing_to_add_when_everything_is_added(client, user, w
 @pytest.mark.parametrize("role", ROLES)
 def test_the_field_follows_the_channel_rule_for_each_role(client, user, workspace, post, role):
     person = user if role == "owner" else member(workspace, role)
-    from apps.jrc_production.services import can_manage_channels
-
-    allowed = can_manage_channels(post, membership(workspace, person))
     client.force_login(person)
     page = client.get(detail(post)).content.decode()
-    assert ('role="combobox"' in page) is allowed
-    assert ("channel-tag-remove" in page) is allowed
+    assert ('role="combobox"' in page) == (role in {"owner", "manager", "editor"})
+    assert ("channel-tag-remove" in page) == (role in {"owner", "manager", "editor", "client"})
 
 
 def test_a_locked_content_shows_its_tags_without_the_field(client, user, post):

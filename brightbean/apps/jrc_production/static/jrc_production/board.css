@@ -6,14 +6,14 @@
 .content-board-page[data-trash-page] button { min-height:44px; border:1px solid #d6d3d1; border-radius:7px; background:white; padding:8px 14px; font-size:13px; font-weight:600; }
 .content-board-page[data-trash-page] > button { align-self:flex-start; }
 /* Selection (P2-B23): the accent outline, no checkbox. */
-.board-card.is-selected { border-color:var(--primary-text); box-shadow:0 0 0 2px var(--primary-text); background:var(--primary-soft, #fafaf9); }
+.board-card.is-selected { border-color:var(--primary); box-shadow:0 0 0 2px var(--primary); background:var(--primary-soft, #fafaf9); }
 .board-card.is-dragging { opacity:.4; }
 .board-card.is-new { animation:board-new 1.6s ease-out; }
-@keyframes board-new { from { box-shadow:0 0 0 3px var(--primary-text); } to { box-shadow:0 1px 2px #00000005; } }
-.board-drag-ghost { position:fixed !important; left:0; top:0; z-index:1200; margin:0 !important; pointer-events:none; opacity:.95; box-shadow:0 12px 30px #1714124d !important; border-color:var(--primary-text) !important; cursor:grabbing; }
+@keyframes board-new { from { box-shadow:0 0 0 3px var(--primary); } to { box-shadow:0 1px 2px #00000005; } }
+.board-drag-ghost { position:fixed !important; left:0; top:0; z-index:1200; margin:0 !important; pointer-events:none; opacity:.95; box-shadow:0 12px 30px #1714124d !important; border-color:var(--primary) !important; cursor:grabbing; }
 .board-drag-count { position:absolute; top:-8px; right:-8px; min-width:22px; height:22px; padding:0 6px; border-radius:11px; background:var(--primary-text); color:white; font-size:12px; font-weight:700; display:grid; place-items:center; }
 body.board-is-dragging, body.board-is-dragging * { cursor:grabbing !important; -webkit-user-select:none; user-select:none; }
-.board-column.is-drop-target { outline:3px solid var(--primary-text); outline-offset:-3px; }
+.board-column.is-drop-target { outline:3px solid var(--primary); outline-offset:-3px; }
 .board-column.is-drop-refused { outline-style:dashed; outline-color:#a8a29e; }
 /* Action bar: only while something is selected; at the bottom on every screen (JRC-4). */
 .board-bulk { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); z-index:45; display:flex; align-items:center; gap:6px; max-width:calc(100vw - 24px); padding:8px 10px 8px 16px; background:#292524; color:white; border-radius:12px; box-shadow:0 10px 30px #17141259; }
@@ -44,11 +44,14 @@ body.board-is-dragging, body.board-is-dragging * { cursor:grabbing !important; -
 /* Results of a batch action list one item per line in the shared notice. */
 .jrc-toast p { white-space:pre-line; }
 .jrc-toast p:empty { display:none; }
-.board-undo { margin:6px 0 0 10px; min-height:32px; padding:4px 14px; border-radius:7px; border:1px solid var(--primary-text); color:var(--primary-text); background:white; font-weight:700; cursor:pointer; }
+.board-undo { margin:6px 0 0 10px; min-height:32px; padding:4px 14px; border-radius:7px; border:1px solid var(--primary); color:var(--primary-text); background:white; font-weight:700; cursor:pointer; }
 .board-undo:hover { background:var(--primary-soft, #fafaf9); }
-.board-undo:focus-visible { outline:2px solid var(--primary-text); outline-offset:2px; }
+.board-undo:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
 @media(max-width:767px) {
   .board-bulk { left:8px; right:8px; bottom:8px; transform:none; max-width:none; flex-wrap:wrap; padding:8px; }
   .board-bulk #selection-count { flex:1 1 100%; margin:0 0 2px 4px; }
   .content-board-page .board-bulk button { flex:1 1 0; min-height:44px; }
 }
+
+.board-trash-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+.board-trash-meta { display:flex; flex-wrap:wrap; gap:4px 12px; color:#57534e; font-size:0.875rem; }

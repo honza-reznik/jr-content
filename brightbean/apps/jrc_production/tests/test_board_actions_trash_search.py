@@ -201,7 +201,9 @@ def test_trash_uses_deletion_rights(content, workspace, user, client, actor_role
         copy.save()
     role(workspace, user, actor_role)
     response = batch(client, user, [content], "trash")
-    allowed = actor_role in ({"owner", "manager"} if planned else {"owner", "manager", "editor", "contributor"})
+    allowed = actor_role in ({"owner", "manager"} if planned else set(ROLES) - {"viewer"})
+    if actor_role == "viewer":
+        assert response.status_code == 403
     assert response.json()["results"][0]["ok"] is allowed
     assert Post.objects.filter(pk=content.pk).exists() is not allowed
     assert Post.all_objects.filter(pk=content.pk).exists()
@@ -252,9 +254,10 @@ def test_restore_and_purge_rights(content, workspace, user, client, action, acto
     role(workspace, user, actor_role)
     response = batch(client, user, [content], action)
     result = response.json()["results"][0]
-    assert result["ok"] is (actor_role in {"owner", "manager", "editor", "contributor"})
-    if actor_role in {"client", "viewer"}:
-        assert result["message"] == "Content not found or no longer available."
+    assert result["ok"] is (actor_role != "viewer")
+    if actor_role == "viewer":
+        assert response.status_code == 403
+        assert result["message"] == "You can view Trash but cannot change it."
 
 
 def test_publishing_refuses_trash_and_cannot_be_restored_to_plan(content, user):
@@ -509,7 +512,7 @@ def test_board_only_offers_available_bulk_actions(content, workspace, user, clie
     assert ('data-selectable="1"' in html) is bool(card["moves"] or card["can_approve"] or card["can_trash"])
 
 
-def test_client_selects_only_content_they_can_act_on(content, workspace, user, client):
+def test_client_can_select_draft_for_trash_and_content_waiting_for_their_approval(content, workspace, user, client):
     other = create_content(
         workspace, "Client can approve this", user, social_account_ids=[content.platform_posts.get().social_account_id]
     )
@@ -521,10 +524,10 @@ def test_client_selects_only_content_they_can_act_on(content, workspace, user, c
     client.force_login(make_user(workspace, "board-client@example.invalid", "client"))
     response = client.get(reverse("jrc_production:board"), {"client": workspace.pk})
     html = response.content.decode()
-    inactive_card = html.split(f'data-post="{content.pk}"', 1)[1].split("</article>", 1)[0]
-    assert 'data-selectable="0"' in inactive_card
+    draft_card = html.split(f'data-post="{content.pk}"', 1)[1].split("</article>", 1)[0]
+    assert 'data-selectable="1"' in draft_card and 'data-can-trash="1"' in draft_card
+    assert 'data-can-approve="0"' in draft_card
     active_card = html.split(f'data-post="{other.pk}"', 1)[1].split("</article>", 1)[0]
     assert 'data-selectable="1"' in active_card
-    # Only Approve applies: the bar shows Move for other stages or approval requests, Trash for deletable cards.
     assert 'data-moves="approved"' in active_card and 'data-can-approve="1"' in active_card
-    assert 'data-can-trash="0"' in active_card
+    assert 'data-can-trash="1"' in active_card

@@ -268,7 +268,7 @@ def _expected_drop(mode, role, status):
 
 @pytest.mark.parametrize("role", ROLES)
 @pytest.mark.parametrize("mode", ["none", "required_internal"])
-def test_calendar_drop_and_draggable_chip_follow_one_rule(setup, mode, role):
+def test_calendar_date_only_chip_and_legacy_reschedule_keep_their_permissions(setup, mode, role):
     workspace, account, actor, client = setup(mode, role)
     day = timezone.localdate() + timedelta(days=3)
     when = timezone.make_aware(datetime.combine(day, datetime.min.time().replace(hour=10)))
@@ -286,7 +286,7 @@ def test_calendar_drop_and_draggable_chip_follow_one_rule(setup, mode, role):
     for status, copy in copies.items():
         expected = _expected_drop(mode, role, status)
         if html:
-            assert (f'data-platform-post-id="{copy.pk}"' in html) == (expected == 204), (status, "chip")
+            assert (f'data-platform-post-id="{copy.pk}"' in html) == (role in PLANNERS), (status, "chip")
         target = (day + timedelta(days=1)).isoformat() + "T15:00:00"
         response = client.post(
             f"/workspace/{workspace.pk}/calendar/reschedule/",

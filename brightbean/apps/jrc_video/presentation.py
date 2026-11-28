@@ -4,7 +4,7 @@ from django.urls import reverse
 
 from apps.approvals.comments import get_comments_for_post, section_key
 from apps.jrc_production.services import is_client
-from apps.members.permissions import can_comment, can_moderate_comments, can_publish_directly
+from apps.members.permissions import can_comment, can_moderate_comments, can_move_to_trash, can_publish_directly
 
 from .carousel import allows_carousel, items, ready
 from .downloads import can_download_final, channel_caption
@@ -34,6 +34,7 @@ def content_outputs(post, user, membership):
             "items": [],
             "allows_images": allows_carousel(output),
             "can_edit": can_upload(post, membership),
+            "can_trash": can_move_to_trash(post, membership),
             "can_final": can_mark_final(post, membership),
             "can_comment": can_comment(membership),
             "can_resolve": can_moderate_comments(membership),

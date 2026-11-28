@@ -1,0 +1,51 @@
+{% load calendar_drag jrc_thumbnails tz %}
+{% with membership=calendar_membership|default:"" %}
+{% with movable=pp|can_drop:membership trashable=pp|can_trash_output:membership title=pp.post.title|default:pp.post.caption_snippet|default:"Untitled content" count=pp.content_item_count %}
+<div class="post-chip calendar-output calendar-output--{{ chip_layout }} pipeline-stage-{{ pp.pipeline_stage }}{% if movable and chip_layout != 'agenda' %} is-draggable{% endif %}"
+     style="{% if pp.social_account %}background:{{ pp.social_account.jrc_accent_color }};color:{{ pp.social_account.jrc_accent_text_color }}{% endif %}"
+     {% if pp.social_account_id %}data-calendar-output="{{ pp.id }}" data-can-date="{% if movable %}1{% endif %}"
+     data-can-trash="{% if trashable %}1{% endif %}"
+     data-can-draft="{{ pp|can_draft_output:membership|yesno:'1,0' }}" data-can-publish="{{ pp|can_publish_output:membership|yesno:'1,0' }}"
+     data-output-timezone="{{ display_timezone }}" data-output-date="{{ pp.effective_at|timezone:display_timezone|date:'Y-m-d\TH:i' }}"{% endif %}
+     {% if movable and chip_layout != 'agenda' %}draggable="true" data-platform-post-id="{{ pp.id }}"{% endif %}>
+    <a href="{% url 'jrc_production:content_detail' workspace_id=workspace.id post_id=pp.post_id %}"
+       class="calendar-output-link" draggable="false"
+       title="{{ title }}{% if pp.social_account %} · {{ pp.output_label }}{% endif %} · {{ pp.pipeline_stage_label }}"
+       {% if pp.social_account_id %}aria-haspopup="menu"{% endif %}>
+        <span class="calendar-output-meta">
+            {% if pp.social_account %}
+            <span class="calendar-output-icon pi-{{ pp.social_account.platform }}">{% include "jrc_channels/icon.html" with account=pp.social_account calendar_icon=True %}</span>
+            {% else %}<span>No channel</span>{% endif %}
+            {% thumbnail_preview pp.post pp as thumbnail_url %}
+            {% with first_media=pp.post.media_attachments.all.0 %}
+            {% if thumbnail_url %}
+            <img src="{{ thumbnail_url }}" alt="" class="calendar-output-thumb" draggable="false" data-calendar-thumbnail>
+            {% elif chip_layout != 'agenda' and first_media and first_media.media_asset.thumbnail %}
+            <img src="{{ first_media.media_asset.thumbnail.url }}" alt="" class="calendar-output-thumb" draggable="false">
+            {% elif chip_layout != 'agenda' and first_media and not first_media.media_asset.is_video %}
+            <img src="{{ first_media.media_asset.file.url }}" alt="" class="calendar-output-thumb" draggable="false">
+            {% elif chip_layout != 'agenda' and first_media and first_media.media_asset.is_video %}
+            <video src="{{ first_media.media_asset.file.url }}#t=0.5" class="calendar-output-thumb" muted preload="metadata"></video>
+            {% endif %}
+            {% endwith %}
+            {% if pp.social_account %}<span class="calendar-format-label">{{ pp.format_name }}</span>{% endif %}
+            {% if count %}<span class="calendar-item-count" data-calendar-item-count title="{{ count }} item{{ count|pluralize }}" aria-label="{{ count }} item{{ count|pluralize }}"><svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" aria-hidden="true"><rect x="4" y="1.5" width="6.5" height="6.5" rx="1"/><path d="M2 4v5a1 1 0 0 0 1 1h5"/></svg>{{ count }}</span>{% endif %}
+            {% if chip_layout == 'agenda' %}<time>{{ pp.effective_at|timezone:display_timezone|date:"H:i" }}</time>{% endif %}
+        </span>
+        <span class="calendar-output-title">{{ title }}</span>
+        <span class="calendar-stage-label">{{ pp.pipeline_stage_label }}</span>
+        {% if chip_layout != 'month' and chip_layout != 'agenda' and pp.takes_calendar_slot %}
+        <span class="calendar-post-slot-check" title="Scheduled in a channel slot">
+            <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
+        </span>
+        {% endif %}
+        {% if chip_layout == 'month' and pp.post.recurrence_rule %}
+        <svg class="calendar-output-recurrence w-3 h-3 text-current opacity-50 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+        {% endif %}
+    </a>
+    {% if pp.social_account_id %}
+    <button type="button" class="calendar-output-menu-button" data-output-menu aria-label="Actions for {{ title }} · {{ pp.output_label }}" aria-haspopup="menu" aria-expanded="false">⋯</button>
+    {% endif %}
+</div>
+{% endwith %}
+{% endwith %}

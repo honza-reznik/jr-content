@@ -70,6 +70,7 @@ from .models import (
 from .services import (
     ChannelRemovalError,
     account_copy,
+    can_change_proposal,
     channel_removal_blocker,
     children_are_locked,
     lock_copies,
@@ -81,6 +82,7 @@ from .services import (
     remove_platform_posts,
     require_publishable,
     require_release_allowed,
+    set_post_proposal,
     sync_post_scheduled_at,
     usable_media_types,
 )
@@ -1160,7 +1162,7 @@ def _combine_schedule_dt(workspace, sched_date, sched_time):
     return datetime.combine(sched_date, sched_time).replace(tzinfo=tz)
 
 
-def _capture_proposed_publish_at(post, post_id, workspace, form, *, clear_when_blank=True):
+def _capture_proposed_publish_at(post, workspace, form, *, clear_when_blank=True):
     """Set ``post.proposed_publish_at`` from the composer's Schedule Post panel.
 
     Used by the draft-stage save actions (save draft, submit/resubmit for
@@ -1178,10 +1180,7 @@ def _capture_proposed_publish_at(post, post_id, workspace, form, *, clear_when_b
     approval with an untouched/absent panel can't silently wipe a proposal an
     agent set via the REST/MCP API.
     """
-    already_scheduled = post.scheduled_at is not None or (
-        bool(post_id) and post.platform_posts.filter(status__in=["scheduled", "publishing", "published"]).exists()
-    )
-    if already_scheduled:
+    if not can_change_proposal(post):
         return
     proposed = _combine_schedule_dt(
         workspace,
@@ -1190,7 +1189,7 @@ def _capture_proposed_publish_at(post, post_id, workspace, form, *, clear_when_b
     )
     if proposed is None and not clear_when_blank:
         return
-    post.proposed_publish_at = proposed
+    set_post_proposal(post, proposed)
 
 
 def _without_returned(post, ids, returned):
@@ -1397,7 +1396,7 @@ def save_post(request, workspace_id, post_id=None):
         return _post_saved_response(request, post, workspace, returned)
     elif action == "submit_for_approval":
         # Save post first so it has a PK, then delegate to approval service
-        _capture_proposed_publish_at(post, post_id, workspace, form, clear_when_blank=False)
+        _capture_proposed_publish_at(post, workspace, form, clear_when_blank=False)
         post.save()
         # Sync platform posts before submitting
         _sync_platform_posts(request, post, workspace, initial_status="draft")
@@ -1410,7 +1409,7 @@ def save_post(request, workspace_id, post_id=None):
         return _post_saved_response(request, post, workspace, returned)
     elif action == "resubmit_for_approval":
         # Resubmit after changes requested or rejection
-        _capture_proposed_publish_at(post, post_id, workspace, form, clear_when_blank=False)
+        _capture_proposed_publish_at(post, workspace, form, clear_when_blank=False)
         post.save()
         _sync_platform_posts(request, post, workspace, initial_status="draft")
         returned = return_edited_to_review(post, _orig_content)
@@ -1423,7 +1422,7 @@ def save_post(request, workspace_id, post_id=None):
     elif action == "save_draft":
         # The Schedule Post panel doubles as the proposed-time picker for a
         # draft; capture it (or clear it when blank) before the save below.
-        _capture_proposed_publish_at(post, post_id, workspace, form)
+        _capture_proposed_publish_at(post, workspace, form)
     # Fall through (save_draft / unknown action): persist below; existing
     # children are left as-is, new children default to draft via initial_status.
 
@@ -2813,6 +2812,14 @@ def deletion_response(request, workspace, message, *, leave_page):
     return HttpResponse(status=204, headers=headers)
 
 
+def _deletion_forbidden(request, message):
+    from apps.jrc_ui.middleware import RejectedPageMiddleware
+
+    if RejectedPageMiddleware.is_page_navigation(request):
+        raise PermissionDenied(message)
+    return JsonResponse({"error": message}, status=403)
+
+
 @login_required
 @require_POST
 @transaction.atomic
@@ -2821,27 +2828,22 @@ def post_delete(request, workspace_id, post_id):
 
     When an ``account`` query parameter is provided, only the PlatformPost for
     that social account is removed, preserving the parent even without channels.
-    Without the parameter the entire Post (and all
-    its PlatformPosts) is deleted.
+    Without the parameter the entire Post is moved to Trash.
     """
     workspace = _get_workspace(request, workspace_id)
     post = get_object_or_404(Post, id=post_id, workspace=workspace)
-    # P1-B37: content first, then its copies (the publisher's lock order); the rule below and the
-    # delete see the state as it is, and a cascade delete cannot lock copies before their content.
-    lock_copies([post.pk])
-
     account_id = request.GET.get("account") or request.POST.get("account")
-    # JR Content (P2-B14): a channel may carry several outputs; ``?account=`` removes all of them.
-    copies = list(post.platform_posts.filter(social_account_id=account_id)) if account_id else []
-    if account_id and not copies:
-        raise Http404
-    if not account_id:
-        copies = list(post.platform_posts.all())
-    # P1-B37: one deletion rule; planned content only by someone who may take it out of the plan.
-    blocker = content_delete_blocker(getattr(request, "workspace_membership", None), post, copies)
-    if blocker:
-        return JsonResponse({"error": blocker}, status=403)
     if account_id:
+        # Lock content first, then its copies, in the same order as the publisher (P1-B37).
+        lock_copies([post.pk])
+        # A channel may carry several outputs; this request removes all of them (P2-B14).
+        copies = list(post.platform_posts.filter(social_account_id=account_id))
+        if not copies:
+            raise Http404
+        # This legacy path removes an unused channel without putting it in Trash.
+        blocker = content_delete_blocker(request.workspace_membership, post, copies)
+        if blocker:
+            return _deletion_forbidden(request, blocker)
         try:
             with transaction.atomic():
                 remove_platform_posts(PlatformPost.objects.filter(pk__in=[pp.pk for pp in copies], post=post))
@@ -2869,7 +2871,7 @@ def post_delete(request, workspace_id, post_id):
         try:
             trash_content(post, request.user)
         except PermissionDenied as exc:
-            return JsonResponse({"error": str(exc)}, status=403)
+            return _deletion_forbidden(request, str(exc))
         except ValidationError as exc:
             return JsonResponse({"error": " ".join(exc.messages)}, status=409)
         message = "Content moved to Trash. You can restore it from the content board."

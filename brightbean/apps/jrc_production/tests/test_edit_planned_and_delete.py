@@ -500,6 +500,20 @@ def test_bulk_delete_of_unplanned_own_content_stays_with_edit_rights(make, role)
     assert not PlatformPost.objects.filter(pk=copy.pk).exists()
 
 
+@pytest.mark.parametrize("role, expected", [("client", 200), ("viewer", 403)])
+def test_calendar_api_trash_is_available_to_client_and_read_only_for_viewer(make, role, expected):
+    workspace, account, _, actor, client = make("none", role)
+    author = User.objects.create_user(email="calendar-trash-author@example.invalid")
+    _, (output,) = _content(workspace, [account], author, status="draft")
+    response = client.post(
+        f"/workspace/{workspace.pk}/calendar/bulk-action/",
+        {"action": "delete", "platform_post_ids": [str(output.pk)]},
+    )
+    assert response.status_code == expected
+    output.refresh_from_db()
+    assert output.trashed_by == (actor if expected == 200 else None)
+
+
 @pytest.mark.parametrize("role", TEAM)
 @pytest.mark.parametrize("scope", ["post", "channel"])
 def test_composer_delete_of_planned_content(make, role, scope):

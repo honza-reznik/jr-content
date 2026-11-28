@@ -12,14 +12,14 @@ already-approved posts get "Put on hold"; held posts show their state.
             <span class="text-[0.6875rem] font-semibold px-2.5 py-0.5 rounded-full bg-stone-100 text-stone-600">{{ pp.output_label }}</span>
             {% endfor %}
             {% if post.client_pending %}{% status_badge 'pending_client' %}{% elif post.client_on_hold %}{% status_badge 'on_hold' %}{% elif post.client_approved %}{% status_badge 'approved' %}{% endif %}
-            {% if post.scheduled_at %}
+            {% with timing=post.publication_timing %}{% if timing.at and not timing.proposed %}
             <span class="text-[0.6875rem] text-stone-400 ml-auto inline-flex items-center gap-1">
                 <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-                {% timezone workspace.effective_timezone|default:"UTC" %}{{ post.scheduled_at|date:"M j, Y \a\t g:i A" }}{% endtimezone %}
+                {% timezone workspace.effective_timezone|default:"UTC" %}{{ timing.at|date:"M j, Y \a\t g:i A" }}{% endtimezone %}
             </span>
-            {% elif post.proposed_publish_at %}
-            <span class="text-[0.6875rem] text-stone-400 ml-auto">Proposed {% timezone workspace.effective_timezone|default:"UTC" %}{{ post.proposed_publish_at|date:"M j, Y" }}{% endtimezone %}</span>
-            {% endif %}
+            {% elif timing.at %}
+            <span class="text-[0.6875rem] text-stone-400 ml-auto">Proposed {% timezone workspace.effective_timezone|default:"UTC" %}{{ timing.at|date:"M j, Y \a\t g:i A" }}{% endtimezone %}</span>
+            {% endif %}{% endwith %}
         </div>
 
         <p class="text-[0.9375rem] leading-relaxed text-stone-800" :class="open ? '' : 'line-clamp-3'">{{ post.caption }}</p>

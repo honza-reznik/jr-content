@@ -727,6 +727,9 @@ class TestProposedPublishAt:
 
     def test_patch_sets_proposed(self, client_with_token, social_account):
         pid = self._create_draft(client_with_token, social_account).json()["id"]
+        output = PlatformPost.objects.get(post_id=pid)
+        output.proposed_publish_at = timezone.now() + timedelta(days=1)
+        output.save(update_fields=["proposed_publish_at"])
         r = client_with_token.patch(
             f"/api/v1/posts/{pid}",
             data=json.dumps({"proposed_publish_at": self._WHEN}),
@@ -734,6 +737,27 @@ class TestProposedPublishAt:
         )
         assert r.status_code == 200, r.content
         assert r.json()["proposed_publish_at"] == self._WHEN
+        output.refresh_from_db()
+        assert output.proposed_publish_at is None
+
+    def test_patch_cannot_clear_a_trashed_proposal_outside_the_key_scope(self, client_with_token, social_account):
+        pid = self._create_draft(client_with_token, social_account).json()["id"]
+        other_account = type(social_account).objects.create(
+            workspace=social_account.workspace, platform="linkedin_personal", account_platform_id="li-other"
+        )
+        old = timezone.now() + timedelta(days=1)
+        output = PlatformPost.all_objects.create(
+            post_id=pid, social_account=other_account, proposed_publish_at=old, trashed_at=timezone.now()
+        )
+        r = client_with_token.patch(
+            f"/api/v1/posts/{pid}",
+            data=json.dumps({"proposed_publish_at": self._WHEN}),
+            content_type="application/json",
+        )
+        assert r.status_code == 404, r.content
+        assert Post.objects.get(pk=pid).proposed_publish_at is None
+        output.refresh_from_db()
+        assert output.proposed_publish_at == old
 
     def test_schedule_route_clears_proposed(self, client_with_token, social_account):
         pid = self._create_draft(client_with_token, social_account, proposed_publish_at=self._WHEN).json()["id"]

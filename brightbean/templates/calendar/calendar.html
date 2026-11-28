@@ -39,6 +39,8 @@
 {% block content_container_classes %}relative flex flex-col shrink-0 min-w-0{% endblock %}
 {% block extra_head %}
 <link rel="stylesheet" href="{% static 'calendar/layout.css' %}">
+<script src="{% static 'jrc_ui/card-selection.js' %}" defer nonce="{{ request.csp_nonce }}"></script>
+<script src="{% static 'calendar/output-actions.js' %}" defer nonce="{{ request.csp_nonce }}"></script>
 <style>
     /* Calendar-specific styles */
     .cal-day {
@@ -330,17 +332,13 @@
        flicker under the cursor as it crosses cells. */
     body.cal-dragging .cal-add-btn { display: none !important; }
 
-    /* Bulk-selection checkbox (chips + list rows). Hover-reveal on chips; always
-       shown once checked or when a selection is active. */
+    /* Bulk-selection checkboxes are used in the Publish list. */
     .cal-select-box {
         width: 15px; height: 15px; flex-shrink: 0; border: 1.5px solid #A8A29E;
         border-radius: 4px; background: #fff; cursor: pointer; color: #fff;
         display: inline-flex; align-items: center; justify-content: center;
         opacity: 0; transition: opacity 120ms ease, background 120ms ease;
     }
-    .post-chip:hover .cal-select-box,
-    .cal-select-box.is-checked,
-    body.has-selection .cal-select-box { opacity: 1; }
     .cal-select-box.is-checked { background: var(--primary); border-color: var(--primary); }
     .cal-select-box:hover { border-color: var(--primary); }
     /* In list rows the checkbox is always visible (there's room). */
@@ -382,45 +380,42 @@
 {# Toast host — outside #tab-content so an approval action's list refresh doesn't tear down the toast #}
 {% include "approvals/partials/_toasts.html" %}
 
-{% comment %}Floating bulk-selection bar — outside the swapped regions so the
-selection survives grid reloads / tab switches. Shown when ≥1 chip/row is
-ticked (see the `sel` Alpine store).{% endcomment %}
+{% comment %}Floating action bar for the Publish list checkboxes.{% endcomment %}
 <div x-data="bulkBar()">
     {# Floating action bar #}
     <div x-cloak x-show="$store.sel.count > 0"
-         x-effect="document.body.classList.toggle('has-selection', $store.sel.count > 0)"
          class="fixed bottom-6 left-1/2 -translate-x-1/2 z-[60] flex items-center gap-1 bg-stone-900 text-white rounded-full shadow-2xl pl-4 pr-2 py-2">
         <span class="text-sm font-medium whitespace-nowrap" x-text="$store.sel.count + ' selected'"></span>
         <span class="w-px h-5 bg-white/20 mx-1.5"></span>
         <button @click="ask('draft')" :disabled="busy" class="px-3 py-1.5 text-xs font-semibold rounded-full hover:bg-white/10 transition-colors disabled:opacity-50">Draft</button>
         {% if can_schedule %}<button @click="ask('publish')" :disabled="busy" class="px-3 py-1.5 text-xs font-semibold rounded-full bg-emerald-500 hover:bg-emerald-600 transition-colors disabled:opacity-50">Publish</button>{% endif %}
-        <button @click="ask('delete')" :disabled="busy" class="px-3 py-1.5 text-xs font-semibold rounded-full text-red-300 hover:bg-red-500/20 transition-colors disabled:opacity-50">Delete</button>
+        {% if can_move_to_trash %}<button @click="ask('trash')" :disabled="busy" class="px-3 py-1.5 text-xs font-semibold rounded-full text-red-300 hover:bg-red-500/20 transition-colors disabled:opacity-50">Move to Trash</button>{% endif %}
         <button @click="$store.sel.clear()" class="w-7 h-7 rounded-full hover:bg-white/10 flex items-center justify-center transition-colors" title="Clear selection">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
     </div>
 
-    {% comment %}Confirmation dialog for impactful actions (publish / delete).
+    {% comment %}Confirmation dialog for impactful actions (publish / trash).
     Draft is reversible so it runs without a prompt.{% endcomment %}
     <div x-cloak x-show="confirmAction" @keydown.escape.window="confirmAction = null"
          class="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 px-4" @click.self="confirmAction = null">
         <div class="bg-white rounded-2xl shadow-2xl p-6 w-full max-w-xs text-center">
             <div class="w-11 h-11 mx-auto rounded-full flex items-center justify-center mb-3"
-                 :class="confirmAction === 'delete' ? 'bg-red-50 text-red-500' : 'bg-emerald-50 text-emerald-600'">
-                <svg x-show="confirmAction === 'delete'" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                 :class="confirmAction === 'trash' ? 'bg-red-50 text-red-500' : 'bg-emerald-50 text-emerald-600'">
+                <svg x-show="confirmAction === 'trash'" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
                 <svg x-show="confirmAction === 'publish'" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M5 10l7-7m0 0l7 7m-7-7v18"/></svg>
             </div>
-            <h3 class="text-base font-bold text-stone-900" x-text="confirmAction === 'delete' ? 'Move outputs to Trash?' : 'Publish now?'"></h3>
+            <h3 class="text-base font-bold text-stone-900" x-text="confirmAction === 'trash' ? 'Move outputs to Trash?' : 'Publish now?'"></h3>
             <p class="text-sm text-stone-500 mt-1 leading-relaxed"
-               x-text="confirmAction === 'delete'
+               x-text="confirmAction === 'trash'
                    ? ('Move ' + $store.sel.count + ' selected output' + ($store.sel.count === 1 ? '' : 's') + ' to Trash. Other outputs stay here. Saved work and dates can be restored; cancelled publications do not restart.')
                    : ('Publish ' + $store.sel.count + ' selected post' + ($store.sel.count === 1 ? '' : 's') + ' now — they go out on their platforms shortly.')"></p>
             <div class="flex gap-2 mt-5">
                 <button @click="confirmAction = null" class="flex-1 px-4 py-2 text-sm font-semibold rounded-full border border-stone-200 text-stone-600 hover:bg-stone-50 transition-colors">Cancel</button>
                 <button @click="exec(confirmAction)" :disabled="busy"
-                        :class="confirmAction === 'delete' ? 'bg-red-500 hover:bg-red-600' : 'bg-emerald-500 hover:bg-emerald-600'"
+                        :class="confirmAction === 'trash' ? 'bg-red-500 hover:bg-red-600' : 'bg-emerald-500 hover:bg-emerald-600'"
                         class="flex-1 px-4 py-2 text-sm font-semibold rounded-full text-white transition-colors disabled:opacity-50"
-                        x-text="confirmAction === 'delete' ? 'Move to Trash' : 'Publish'"></button>
+                        x-text="confirmAction === 'trash' ? 'Move to Trash' : 'Publish'"></button>
             </div>
         </div>
     </div>
@@ -457,11 +452,11 @@ document.addEventListener('alpine:init', () => {
 function bulkBar() {
     return {
         busy: false,
-        confirmAction: null, // 'publish' | 'delete' pending confirmation, else null
-        // Draft is reversible → run straight away. Publish/Delete open the dialog.
+        confirmAction: null, // 'publish' | 'trash' pending confirmation, else null
+        // Draft is reversible → run straight away. Publish/Trash open the dialog.
         ask(action) {
             if (!Alpine.store('sel').count || this.busy) return;
-            if (action === 'publish' || action === 'delete') { this.confirmAction = action; return; }
+            if (action === 'publish' || action === 'trash') { this.confirmAction = action; return; }
             this.exec(action);
         },
         exec(action) {
@@ -488,9 +483,7 @@ function bulkBar() {
                 }
                 store.clear();
                 res.clone().json().then((data) => { if (data && data.message) bbSuccessToast(data.message); }).catch(() => {});
-                // Refresh whichever view is mounted: the calendar shell reloads
-                // its grid on `calendarRefresh` (from body); publishList reloads
-                // the active tab on the `post-deleted` window event.
+                // Refresh whichever view is mounted.
                 if (window.htmx) htmx.trigger(document.body, 'calendarRefresh');
                 window.dispatchEvent(new CustomEvent('post-deleted'));
             }).catch(() => { this.busy = false; });
@@ -498,150 +491,71 @@ function bulkBar() {
     };
 }
 function calendarApp() {
+    let pendingUrl, refreshInFlight;
     return {
-        activeView: '{{ view_type }}',
-        draggedPlatformPostId: null,
-        calendarFilters: {
-            status: '{{ active_filters.statuses.0|default:"" }}',
-            channels: [],
-            tag: '{{ active_filters.tags.0|default:"" }}',
-            tz: '{{ display_timezone|default:"UTC" }}',
+        activeView: 'month',
+        calendarFilters: { status: '', channels: [], tag: '', tz: '' },
+
+        init() {
+            const { calendarView, calendarQuery, calendarTz } = this.$root.dataset;
+            const params = new URLSearchParams(calendarQuery);
+            this.activeView = calendarView;
+            this.calendarFilters = {
+                status: params.get('status') || '',
+                channels: params.getAll('channel'),
+                tag: params.get('tag') || '',
+                tz: calendarTz,
+            };
+            this.$nextTick(() => {
+                if (this.$root.isConnected) {
+                    this.disposeActions = window.jrcCalendarActions(this.$root, {
+                        refresh: () => this.reloadCalendar(),
+                    });
+                }
+            });
+        },
+
+        destroy() {
+            this.disposeActions?.();
         },
 
         reloadCalendar() {
-            // The selection bar acts on ids, not on what's rendered, so a
-            // filter change would otherwise leave rows ticked that the new grid
-            // doesn't show — and Delete would hit them.
-            Alpine.store('sel').clear();
-            const params = new URLSearchParams();
+            const root = this.$root;
+            const { calendarGridUrl, calendarQuery, calendarDay } = root.dataset;
+            const params = new URLSearchParams(calendarQuery);
+            params.delete('_switch_mode');
             params.set('mode', 'calendar');
             params.set('view', this.activeView);
-            params.set('date', '{{ target_date|date:"Y-m-d" }}');
-            if (this.calendarFilters.status) params.set('status', this.calendarFilters.status);
-            this.calendarFilters.channels.forEach(c => params.append('channel', c));
-            if (this.calendarFilters.tag) params.set('tag', this.calendarFilters.tag);
-            if (this.calendarFilters.tz) params.set('tz', this.calendarFilters.tz);
-            {% if show_holidays %}params.set('holidays', '1');{% endif %}
-            const url = '{% url "calendar:calendar" workspace_id=workspace.id %}?' + params.toString();
-            htmx.ajax('GET', url, {target: '#calendar-content', swap: 'innerHTML'});
+            params.set('date', calendarDay);
+            for (const key of ['status', 'tag', 'tz']) {
+                const value = this.calendarFilters[key];
+                if (value) {
+                    if (value !== params.get(key)) params.set(key, value);
+                } else params.delete(key);
+            }
+            params.delete('channel');
+            this.calendarFilters.channels.forEach(channel => params.append('channel', channel));
+            pendingUrl = calendarGridUrl + '?' + params;
+            if (!refreshInFlight) {
+                refreshInFlight = Promise.resolve().then(async () => {
+                    // Apply the latest filters after any reload already in flight.
+                    while (pendingUrl && root.isConnected) {
+                        const url = pendingUrl;
+                        pendingUrl = null;
+                        try {
+                            await htmx.ajax('GET', url, {
+                                source: root, target: root.querySelector('#calendar-content'), swap: 'innerHTML',
+                            });
+                        } catch {
+                            if (!pendingUrl && root.isConnected) {
+                                window.jrcUI.toast({ tone: 'error', title: 'Could not refresh the calendar' });
+                            }
+                        }
+                    }
+                }).finally(() => { refreshInFlight = null; });
+            }
+            return refreshInFlight;
         },
-
-        init() {
-            // SortableJS drag-and-drop. Wire on first load and re-wire after
-            // every HTMX swap of the calendar grid (nav, view change, filters).
-            this.$nextTick(() => this.initCalendarDnD());
-            document.body.addEventListener('htmx:afterSettle', (e) => {
-                const t = e.detail && e.detail.target;
-                if (t && (t.id === 'calendar-content' || (t.querySelector && t.querySelector('.cal-drop')))) {
-                    this.$nextTick(() => this.initCalendarDnD());
-                }
-            });
-            // A drag on an <a> chip would otherwise fire a trailing click and
-            // navigate to the editor. Swallow that click while a drag is in
-            // flight; genuine clicks (no drag) still open the post.
-            document.body.addEventListener('click', (e) => {
-                if (this._draggingChip && e.target.closest('.post-chip.is-draggable')) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                }
-            }, true);
-        },
-
-        // Sortable instances bound to cells an HTMX swap threw away. They hold
-        // listeners and detached DOM, so they're destroyed before rewiring
-        // rather than left to accumulate across every filter/nav reload.
-        _sortables: [],
-
-        initCalendarDnD() {
-            if (typeof Sortable === 'undefined') return;
-            this._sortables = this._sortables.filter((s) => {
-                if (s.el && s.el.isConnected) return true;
-                s.destroy();
-                return false;
-            });
-            document.querySelectorAll('#calendar-content .cal-drop').forEach((cell) => {
-                if (Sortable.get(cell)) return; // already wired this cell
-                this._sortables.push(Sortable.create(cell, {
-                    group: 'calendar',
-                    draggable: '.post-chip.is-draggable',
-                    animation: 150,
-                    ghostClass: 'chip-ghost',
-                    // Native HTML5 drag: the browser renders a drag image that
-                    // reliably follows the cursor (a forceFallback clone did
-                    // not — it appeared stuck near the origin). We set that image
-                    // explicitly to the chip and clear the drag data so an <a>
-                    // chip never drags its URL instead of itself.
-                    setData: (dataTransfer, dragEl) => {
-                        try { dataTransfer.setDragImage(dragEl, 20, 12); } catch (e) {}
-                        dataTransfer.setData('text/plain', '');
-                    },
-                    // Touch: short hold before a drag begins so it doesn't
-                    // hijack a scroll. Desktop mouse is unaffected (immediate).
-                    delay: 150,
-                    delayOnTouchOnly: true,
-                    onStart: () => {
-                        this._draggingChip = true;
-                        // Suppress the per-cell "+" add buttons while dragging.
-                        document.body.classList.add('cal-dragging');
-                    },
-                    onMove: (evt) => {
-                        // Highlight only the day cell currently under the drag.
-                        document.querySelectorAll('.cal-drop.cal-drop-active').forEach(c => c.classList.remove('cal-drop-active'));
-                        if (evt.to) evt.to.classList.add('cal-drop-active');
-                        return true;
-                    },
-                    onEnd: (evt) => {
-                        document.body.classList.remove('cal-dragging');
-                        document.querySelectorAll('.cal-drop.cal-drop-active').forEach(c => c.classList.remove('cal-drop-active'));
-                        setTimeout(() => { this._draggingChip = false; }, 60);
-                        if (evt.to === evt.from) return; // dropped back in place
-                        const ppId = evt.item.getAttribute('data-platform-post-id');
-                        const date = evt.to.getAttribute('data-date');
-                        const time = evt.to.getAttribute('data-time') || '09:00';
-                        if (!ppId || !date) return;
-                        this.rescheduleChip(ppId, date + 'T' + time + ':00');
-                    },
-                }));
-            });
-        },
-
-        rescheduleChip(platformPostId, newDatetime) {
-            // newDatetime is the target cell's workspace-tz wall date/time (see
-            // _cell_compose_params); reschedule_post interprets the naive value
-            // in the workspace timezone, so the drop lands on the right instant.
-            const csrfToken =
-                (document.querySelector('[name=csrfmiddlewaretoken]') || {}).value ||
-                (document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/) || [])[1] ||
-                '';
-            fetch('{% url "calendar:reschedule" workspace_id=workspace.id %}', {
-                method: 'POST',
-                headers: {
-                    'X-CSRFToken': csrfToken,
-                    'X-Requested-With': 'XMLHttpRequest',
-                    'Content-Type': 'application/x-www-form-urlencoded',
-                },
-                body: new URLSearchParams({
-                    platform_post_id: platformPostId,
-                    new_datetime: newDatetime,
-                }),
-            }).then((res) => {
-                if (!res.ok) {
-                    // Snap the grid back to the server truth, and say why — a
-                    // drop rejected by the publish gate would otherwise look
-                    // like the chip just sprang back for no reason.
-                    this.reloadCalendar();
-                    bbFailureToast(res, 'Could not reschedule that post.');
-                    return;
-                }
-                // Re-render on success too. SortableJS drops the chip at the
-                // cursor's index, so the target cell is left out of time order
-                // and — in month view, which renders only the first three posts
-                // plus a "+N more" count — one chip over the cap it was
-                // rendered with. It's a partial swap of #calendar-content, not
-                // a page load.
-                this.reloadCalendar();
-            }).catch(() => this.reloadCalendar());
-        }
     };
 }
 

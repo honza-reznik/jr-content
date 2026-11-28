@@ -92,13 +92,13 @@ def overview_board(request):
     columns = {value: {"value": value, "label": label, "cards": []} for value, label in PipelineStage.choices}
     for post in posts:
         stage = pipeline_stage(post)
-        planned = post.scheduled_at
+        timing = post.publication_timing
         columns[stage]["cards"].append(
             {
                 "post": post,
                 "stage": stage,
-                "date": planned or post.proposed_publish_at,
-                "date_label": "Planned" if planned else "Proposed",
+                "date": timing.at,
+                "date_label": "Proposed" if timing.proposed else "Planned",
                 "client_review": any(pp.status == "pending_client" for pp in post.platform_posts.all()),
                 # P2-B14 outputs: each channel once with its outputs' formats, as on the board.
                 "channels": _card_channels(post.platform_posts.all()),

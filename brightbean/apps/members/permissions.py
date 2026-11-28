@@ -62,33 +62,60 @@ def can_unschedule(membership, post):
     return True
 
 
-def content_delete_blocker(membership, post, copies):
+def can_view_trash(membership):
+    return bool(membership and membership.user.is_active and not membership.workspace.is_archived)
+
+
+def _can_change_trash(membership, post, *, moving=False):
+    if not can_view_trash(membership) or membership.workspace_role == "viewer":
+        return False
+    if post is not None and membership.workspace.pk != post.workspace_id:
+        return False
+    permissions = membership.effective_permissions
+    move_grant = permissions.get("move_to_trash", False)
+    if membership.workspace_role == "client":
+        return bool(move_grant)
+    return (permissions.get("create_posts", False) or (moving and move_grant)) and (
+        post is None or post.author_id == membership.user_id or permissions.get("edit_others_posts", False)
+    )
+
+
+def can_manage_trash(membership, post=None):
+    """Whether a member can restore or purge this post or items belonging to it."""
+    return _can_change_trash(membership, post)
+
+
+def can_move_to_trash(post, membership):
+    """With no post, check if the workspace offers the action before an item is selected."""
+    return _can_change_trash(membership, post, moving=True)
+
+
+def content_delete_blocker(membership, post, copies, *, move_to_trash=False):
     """Why this member may not delete ``copies`` (channel copies of ``post``, or all of them with the content), or "".
 
-    The one rule for every deletion path (P1-B37): the composer's Delete (whole content or one
-    channel), the channels deselected when the composer saves, the calendar's bulk Delete, and
-    removing a channel on the JR detail and through REST. Deleting changes content, so it needs the
-    right to edit it (own content with ``create_posts``, anybody else's with ``edit_others_posts``,
-    ``require_authored_content``); deleting a planned copy (``is_planned``) also takes it out of the
-    plan, so that needs ``can_unschedule`` as well, exactly as moving it back to Draft does.
+    A reversible move uses the Trash permission. Legacy composer channel removal
+    still requires the right to edit the content. Both take a planned copy out of
+    the plan, which requires ``can_unschedule``, just like moving it back to Draft.
     """
     if not membership:
         return "You cannot delete this content."
-    user = getattr(membership, "user", None)
-    try:
-        require_authored_content(membership.effective_permissions, getattr(user, "pk", None), post.author_id)
-    except PermissionDenied:
-        return "You cannot delete this content."
+    if move_to_trash:
+        if not can_move_to_trash(post, membership):
+            return "You cannot delete this content."
+    else:
+        if membership.workspace_role in {"client", "viewer"}:
+            return "You cannot delete this content."
+        user = getattr(membership, "user", None)
+        try:
+            require_authored_content(membership.effective_permissions, getattr(user, "pk", None), post.author_id)
+        except PermissionDenied:
+            return "You cannot delete this content."
     if any(is_planned(pp) for pp in copies) and not can_unschedule(membership, post):
         return (
             "This content is planned. Only someone who can schedule content may delete it, because deleting "
             "takes it out of the plan."
         )
     return ""
-
-
-def can_delete_content(membership, post, copies):
-    return not content_delete_blocker(membership, post, copies)
 
 
 # REST ``/cancel`` and MCP ``cancel_post`` refusal (P1-B37): name both rights ``can_unschedule`` needs.

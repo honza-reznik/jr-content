@@ -38,3 +38,58 @@
 /* P2-B14: the output format in calendar chips ("Shorts · Title"). */
 .calendar-format-label { font-weight: 600; flex: none; }
 .post-chip > .calendar-format-label { max-width: 4.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.calendar-output { container-type: inline-size; min-width: 0; }
+.calendar-output-link { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; color: inherit; text-decoration: none; }
+.calendar-output-link:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; border-radius: 4px; }
+.calendar-output-meta { display: flex; align-items: center; gap: 4px; min-width: 0; white-space: nowrap; }
+.calendar-output-meta .calendar-format-label { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.calendar-output-icon { display: grid; place-items: center; flex: none; width: 16px; height: 16px; border-radius: 4px; color: white; }
+.calendar-output-thumb { flex: none; width: 16px; height: 16px; border-radius: 3px; object-fit: cover; }
+.calendar-output-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.calendar-item-count { display: inline-flex; align-items: center; gap: 2px; flex: none; font-size: 10px; line-height: 16px; white-space: nowrap; }
+.calendar-item-count svg { flex: none; }
+.calendar-output--month .calendar-output-link,
+.calendar-output--week .calendar-output-link { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 1px 3px; }
+.calendar-output--month .calendar-output-meta,
+.calendar-output--week .calendar-output-meta { grid-area: 1 / 1; }
+.calendar-output--month .calendar-stage-label,
+.calendar-output--week .calendar-stage-label { grid-area: 1 / 2; overflow: hidden; text-overflow: ellipsis; max-width: 36px; }
+.calendar-output--month .calendar-output-title,
+.calendar-output--week .calendar-output-title { grid-area: 2 / 1 / 3 / -1; }
+.calendar-output--week .calendar-output-link:has(.calendar-post-slot-check) .calendar-output-title,
+.calendar-output--month .calendar-output-link:has(.calendar-output-recurrence) .calendar-output-title { grid-column: 1; }
+.calendar-output--week .calendar-post-slot-check,
+.calendar-output--month .calendar-output-recurrence { grid-area: 2 / 2; justify-self: end; }
+@container (max-width: 140px) {
+    .calendar-output--month .calendar-output-meta,
+    .calendar-output--week .calendar-output-meta { grid-column: 1 / -1; }
+    .calendar-output--month .calendar-output-title,
+    .calendar-output--week .calendar-output-title { grid-column: 1; }
+    .calendar-output--month .calendar-stage-label,
+    .calendar-output--week .calendar-stage-label { grid-area: 2 / 2; }
+    .calendar-output--week .calendar-post-slot-check,
+    .calendar-output--month .calendar-output-recurrence { grid-area: 1 / 2; }
+}
+.calendar-output--agenda time { flex: none; font-variant-numeric: tabular-nums; }
+.calendar-output.is-selected { outline: 2px solid var(--primary); outline-offset: 1px; }
+.calendar-output-menu-button { flex: none; display: grid; place-items: center; width: 23px; min-height: 26px; border-radius: 5px; color: inherit; cursor: pointer; font-size: 16px; line-height: 1; }
+.calendar-output-menu-button:hover, .calendar-output-menu-button[aria-expanded=true] { background: #ffffff45; }
+.calendar-output-menu-button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.calendar-output-menu { position: fixed; z-index: 100; min-width: 165px; padding: 5px; border: 1px solid #e7e5e4; border-radius: 10px; background: white; box-shadow: 0 10px 30px #17141226; }
+.calendar-output-menu [role=menuitem] { display: block; width: 100%; min-height: 36px; padding: 8px 12px; border-radius: 6px; color: #292524; text-align: left; text-decoration: none; font-size: 13px; cursor: pointer; }
+.calendar-output-menu [role=menuitem]:hover, .calendar-output-menu [role=menuitem]:focus-visible { background: var(--primary-soft); color: var(--primary-text); }
+.calendar-output-menu[hidden], .calendar-output-menu [hidden], .calendar-bulk[hidden], .calendar-bulk [hidden] { display: none; }
+.calendar-bulk { position: fixed; z-index: 60; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: 6px; width: max-content; max-width: calc(100vw - 16px); padding: 8px 10px; border-radius: 12px; background: #292524; color: white; box-shadow: 0 10px 30px #17141259; font-size: 13px; font-weight: 600; }
+.calendar-bulk span { padding-inline: 6px; white-space: nowrap; }
+.calendar-bulk button { min-height: 36px; padding-inline: 10px; border: 1px solid #ffffff40; border-radius: 7px; cursor: pointer; }
+.calendar-bulk button:hover, .calendar-bulk button:focus-visible { background: #ffffff33; }
+.calendar-date-dialog label { display: block; margin: 8px 0; font-size: 13px; }
+@media (max-width: 767px) {
+    .calendar-output--agenda { -webkit-touch-callout: none; user-select: none; }
+    .calendar-output--agenda .calendar-output-link { flex-wrap: wrap; padding-block: 3px; }
+    .calendar-output--agenda .calendar-output-title { flex: 1 0 100%; order: 1; }
+    .calendar-output--agenda .calendar-stage-label { margin-left: auto; }
+    .calendar-output--agenda .calendar-output-menu-button { width: 40px; min-height: 44px; }
+    .calendar-bulk button { min-height: 44px; }
+}

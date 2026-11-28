@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+{% comment %}JR Content: přidáno 2026-11-27 (blok P2-B41), AGPL-3.0.{% endcomment %}
+<html>
+<head><meta charset="UTF-8"></head>
+<body style="margin:0; padding:0; font-family: system-ui, -apple-system, sans-serif; background: #FAFAF9;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="padding: 40px 20px;">
+        <tr>
+            <td align="center">
+                <table width="100%" cellpadding="0" cellspacing="0" style="max-width: 520px; background: #FFFFFF; border-radius: 12px; border: 1px solid #E7E5E4; overflow: hidden;">
+                    <tr>
+                        <td style="padding: 32px 32px 0 32px;">
+                            <p style="font-size: 15px; font-weight: 700; color: #1C1917; margin: 0;">
+                                Two-factor authentication was {{ state }}
+                            </p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <td style="padding: 24px 32px 32px 32px;">
+                            <p style="font-size: 15px; color: #44403C; line-height: 1.6; margin: 0 0 16px 0;">Hi {{ name }},</p>
+                            <p style="font-size: 15px; color: #44403C; line-height: 1.6; margin: 0 0 16px 0;">
+                                Two-factor authentication on your JR Content account was <strong>{{ state }}</strong>.
+                            </p>
+                            <table cellpadding="0" cellspacing="0" style="font-size: 14px; color: #44403C; margin: 0 0 16px 0;">
+                                <tr><td style="padding: 2px 16px 2px 0; color: #A8A29E;">When</td><td>{{ when }}</td></tr>
+                                {% if by_owner %}
+                                <tr><td colspan="2" style="padding: 2px 0;">Changed by an owner of your organization.</td></tr>
+                                {% else %}
+                                <tr><td style="padding: 2px 16px 2px 0; color: #A8A29E;">Device</td><td>{{ device }}</td></tr>
+                                {% endif %}
+                            </table>
+                            <p style="font-size: 15px; color: #44403C; line-height: 1.6; margin: 0 0 16px 0;">
+                                {% if enabled %}Other devices were signed out. You stayed signed in on the device where you made this change. The next sign-in will require your second factor.{% else %}Your second factor is no longer required at sign-in. You can turn it on again in Settings &gt; Security.{% endif %}
+                            </p>
+                            <p style="font-size: 15px; color: #44403C; line-height: 1.6; margin: 0;">
+                                <strong>If this was not you{% if by_owner %} and you did not request the change{% endif %}</strong>,
+                                {% if reset_url %}<a href="{{ reset_url }}" style="color: #44403C;">reset your password</a>{% else %}reset your password{% endif %}
+                                right away. Check
+                                {% if security_url %}<a href="{{ security_url }}" style="color: #44403C;">Settings &gt; Security</a>{% else %}Settings &gt; Security{% endif %}
+                                and tell your team admin.
+                            </p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <td style="padding: 16px 32px; border-top: 1px solid #E7E5E4;">
+                            <p style="font-size: 12px; color: #A8A29E; margin: 0;">You are receiving this security message because of a change to your JR Content account.</p>
+                        </td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+    </table>
+</body>
+</html>

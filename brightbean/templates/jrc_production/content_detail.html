@@ -14,10 +14,15 @@
 {% endblock %}
 {% block page_header %}{% endblock %}
 {% block content %}
-<dialog id="content-trash-dialog" aria-labelledby="content-trash-title" style="width:min(760px,calc(100% - 24px));max-height:85vh;padding:24px;border:1px solid #d6d3d1;border-radius:16px">
-    <form method="dialog"><button class="detail-button" style="float:right">Close</button></form>
-    <h2 id="content-trash-title">Trash</h2><div id="trash-dialog-body"></div>
+{% if can_view_trash %}
+<dialog id="content-trash-dialog" aria-labelledby="content-trash-title" class="content-trash-dialog">
+    <div class="content-trash-heading">
+        <h2 id="content-trash-title" class="text-lg font-semibold">Trash</h2>
+        <form method="dialog"><button class="detail-button">Close</button></form>
+    </div>
+    <div id="trash-dialog-body"></div>
 </dialog>
+{% endif %}
 <div class="mx-auto w-full max-w-5xl pb-8">
     <a href="{{ board_url }}" class="inline-flex items-center gap-2 text-sm font-medium text-stone-500 hover:text-stone-800 mb-5" data-back-to-board>
         <span aria-hidden="true">←</span> Content board
@@ -51,22 +56,29 @@
             <div class="min-w-0"><p class="text-xs text-stone-400" id="content-channels-label">Channels</p>
                 <div id="content-channels" data-channel-tags data-url="{% url 'jrc_production:channels' workspace_id=workspace.id post_id=post.id %}">{% include "jrc_production/_channel_tags.html" %}</div>
             </div>
-            <div>{% timezone workspace.effective_timezone %}
+            <div>{% with timing=post.publication_timing %}{% timezone workspace.effective_timezone %}
                 {% if can_edit_proposal %}
                 <form data-proposal-form action="{% url 'jrc_production:proposed_date' workspace_id=workspace.id post_id=post.id %}">{% csrf_token %}
                     <label for="content-proposed-date" class="block text-xs text-stone-500">Proposed publish date</label>
-                    <input id="content-proposed-date" name="proposed_publish_at" type="datetime-local" value="{{ post.proposed_publish_at|date:'Y-m-d\TH:i' }}" class="content-field">
+                    <input id="content-proposed-date" name="proposed_publish_at" type="datetime-local" value="{{ timing.at|date:'Y-m-d\TH:i' }}" class="content-field">
                     <p class="mt-1 text-xs text-stone-500">{{ workspace.effective_timezone }} · Proposal only</p>
                     <div class="proposal-actions"><button class="detail-button" type="submit">Save date</button><button class="detail-button" type="button" data-clear-proposal>Clear</button></div>
                 </form>
-                {% else %}<p class="text-xs text-stone-400">Publish date</p><p class="mt-1 text-sm font-medium text-stone-700">{% if post.scheduled_at %}{{ post.scheduled_at|date:"M j, Y · g:i A" }}{% elif post.proposed_publish_at %}Proposed · {{ post.proposed_publish_at|date:"M j, Y · g:i A" }}{% else %}Not set{% endif %}</p>{% endif %}
-            {% endtimezone %}</div>
+                {% else %}<p class="text-xs text-stone-400">Publish date</p><p class="mt-1 text-sm font-medium text-stone-700">{% if timing.at %}{% if timing.proposed %}Proposed · {% endif %}{{ timing.at|date:"M j, Y · g:i A" }}{% else %}Not set{% endif %}</p>{% endif %}
+            {% endtimezone %}{% endwith %}</div>
             {# P2-B25 (JRC-48): Stage in place of Category; a change is a move like a drag on the board (stage-move.js). #}
             <div class="min-w-0" data-stage-field data-url="{% url 'jrc_production:board_actions' %}" data-post="{{ post.id }}" data-stage="{{ pipeline_stage }}" data-can-approve="{{ can_approve_stage|yesno:'1,0' }}" data-moves="{{ stage_moves|join:' ' }}" data-title="{{ post.title|default:'Untitled content' }}">
                 {% if stage_moves %}<label for="content-stage" class="block text-xs text-stone-400">Stage</label>
                 <select id="content-stage" class="content-field">{% for value, label in stage_choices %}<option value="{{ value }}" {% if value == pipeline_stage %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
                 <p role="status" aria-live="polite" class="stage-status" data-stage-status></p>
                 {% else %}<p class="text-xs text-stone-400">Stage</p><p class="mt-1 text-sm font-medium text-stone-700" data-stage-label>{{ pipeline_stage_label }}</p>{% endif %}
+                {% if can_view_trash %}
+                {% url 'jrc_production:trash' as trash_url %}
+                <a class="content-trash-link" href="{{ trash_url }}?client={{ workspace.pk }}&amp;post={{ post.pk }}" data-open-trash aria-haspopup="dialog" hx-get="{{ trash_url }}?client={{ workspace.pk }}&amp;post={{ post.pk }}&amp;dialog=1" hx-target="#trash-dialog-body">
+                    <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg>
+                    <span data-trash-label aria-live="polite">Trash ({{ trash_count }})</span>
+                </a>
+                {% endif %}
             </div>
         </div>
     </header>

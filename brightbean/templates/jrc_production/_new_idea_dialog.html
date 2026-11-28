@@ -15,7 +15,7 @@ Obsah vzniká vždy v aktuálním workspace (``new_ctx.fixed``). Expects ``new_c
   .jrc-new-dialog label.new-label, .jrc-new-dialog legend { display:block; font-size:12px; font-weight:600; color:#57534e; margin-bottom:6px; }
   .jrc-new-dialog input[type=text], .jrc-new-dialog input[type=datetime-local], .jrc-new-dialog select, .jrc-new-dialog textarea { width:100%; border:1px solid #d6d3d1; border-radius:8px; padding:8px 11px; font-size:14px; background:white; color:#292524; min-height:40px; }
   .jrc-new-dialog textarea { min-height:120px; resize:vertical; line-height:1.5; }
-  .jrc-new-dialog input:focus, .jrc-new-dialog select:focus, .jrc-new-dialog textarea:focus { outline:2px solid var(--primary-text); border-color:var(--primary-text); }
+  .jrc-new-dialog input:focus, .jrc-new-dialog select:focus, .jrc-new-dialog textarea:focus { outline:2px solid var(--primary); border-color:var(--primary); }
   .jrc-new-dialog .new-help { margin:5px 0 0; font-size:12px; color:#78716c; line-height:1.45; }
   .jrc-new-dialog .new-row { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
   .jrc-new-dialog .new-row .jrc-select { width:100%; }
@@ -24,15 +24,15 @@ Obsah vzniká vždy v aktuálním workspace (``new_ctx.fixed``). Expects ``new_c
   .jrc-new-dialog .new-channel-name { display:inline-flex; align-items:center; gap:6px; min-width:140px; font-size:13px; font-weight:600; color:#44403c; overflow-wrap:anywhere; }
   .jrc-new-dialog .new-formats { display:flex; flex-wrap:wrap; gap:6px; }
   .jrc-new-dialog .new-format { display:inline-flex; align-items:center; gap:6px; min-height:32px; padding:3px 10px; border:1px solid #e7e5e4; border-radius:16px; font-size:12px; cursor:pointer; }
-  .jrc-new-dialog .new-format:has(input:checked) { border-color:var(--primary-text); background:var(--primary-soft); color:var(--primary-text); font-weight:600; }
-  .jrc-new-dialog .new-format:has(input:focus-visible) { outline:2px solid var(--primary-text); outline-offset:1px; }
+  .jrc-new-dialog .new-format:has(input:checked) { border-color:var(--primary); background:var(--primary-soft); color:var(--primary-text); font-weight:600; }
+  .jrc-new-dialog .new-format:has(input:focus-visible) { outline:2px solid var(--primary); outline-offset:1px; }
   .jrc-new-dialog .new-format input { width:15px; height:15px; flex:none; }
   .jrc-new-dialog .new-tabs { display:flex; gap:2px; border-bottom:1px solid #e7e5e4; margin:4px 0 0; overflow-x:auto; }
   .jrc-new-dialog .new-tab { position:relative; min-height:40px; padding:8px 14px; font-size:14px; font-weight:500; color:#57534e; border-bottom:2px solid transparent; margin-bottom:-1px; white-space:nowrap; }
   .jrc-new-dialog .new-tab:hover { color:#292524; }
-  .jrc-new-dialog .new-tab[aria-expanded=true] { color:var(--primary-text); border-bottom-color:var(--primary-text); font-weight:600; }
+  .jrc-new-dialog .new-tab[aria-expanded=true] { color:var(--primary-text); border-bottom-color:var(--primary); font-weight:600; }
   .jrc-new-dialog .new-tab[data-filled]::after { content:""; display:inline-block; width:6px; height:6px; margin-left:6px; border-radius:50%; background:var(--primary-text); vertical-align:middle; }
-  .jrc-new-dialog .new-tab:focus-visible { outline:2px solid var(--primary-text); outline-offset:-2px; }
+  .jrc-new-dialog .new-tab:focus-visible { outline:2px solid var(--primary); outline-offset:-2px; }
   .jrc-new-dialog .new-tab-arrow { display:inline-block; margin-left:4px; font-size:11px; color:#a8a29e; }
   .jrc-new-dialog .new-panel { padding-top:10px; }
   .jrc-new-dialog .new-error { margin:0 0 12px; padding:10px 12px; border:1px solid #fecaca; background:#fef2f2; color:#991b1b; border-radius:8px; font-size:13px; }
@@ -42,7 +42,7 @@ Obsah vzniká vždy v aktuálním workspace (``new_ctx.fixed``). Expects ``new_c
   .jrc-new-dialog .new-submit:hover { background:var(--primary-hover); color:var(--accent-hover-text); }
   .jrc-new-dialog .new-submit:disabled { opacity:.6; cursor:wait; }
   .jrc-new-dialog .new-cancel { border:1px solid #d6d3d1; color:#44403c; background:white; }
-  .jrc-new-dialog .new-actions button:focus-visible, .jrc-new-dialog .new-close:focus-visible { outline:2px solid var(--primary-text); outline-offset:2px; }
+  .jrc-new-dialog .new-actions button:focus-visible, .jrc-new-dialog .new-close:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
   @media (max-width:639px) {
     .jrc-new-dialog { width:100vw; max-width:100vw; max-height:100dvh; margin:auto 0 0; border-radius:14px 14px 0 0; }
     .jrc-new-dialog input[type=text], .jrc-new-dialog input[type=datetime-local], .jrc-new-dialog select, .jrc-new-dialog textarea { font-size:16px; }
