@@ -88,7 +88,7 @@ def outputs(workspace, user):
         ("admin", True, True),
         ("manager", True, True),
         ("editor", False, True),
-        ("client", False, False),
+        ("client", False, True),
         ("viewer", False, False),
     ],
 )
@@ -381,7 +381,13 @@ def test_migration_refuses_to_drop_saved_output_dates(outputs):
     _, reel, _ = outputs
     reel.proposed_publish_at = datetime(2035, 5, 10, tzinfo=ZoneInfo("UTC"))
     reel.save(update_fields=["proposed_publish_at"])
-    with pytest.raises(IrreversibleError, match="discard proposed dates"):
-        MigrationExecutor(connection).migrate([("composer", "0026_platformpost_trashed_at")])
+    try:
+        with pytest.raises(IrreversibleError, match="discard proposed dates"):
+            MigrationExecutor(connection).migrate([("composer", "0026_platformpost_trashed_at")])
+    finally:
+        # Unapplying back to 0026 first reverts every later composer migration (e.g. P2-B38's
+        # 0028_add_trash_actor) before 0027 refuses; re-apply the whole graph for the next tests.
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
     reel.refresh_from_db()
     assert reel.proposed_publish_at == datetime(2035, 5, 10, tzinfo=ZoneInfo("UTC"))

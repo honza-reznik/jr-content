@@ -55,7 +55,7 @@ def output_date_expression():
 def output_trash_refusal(output, membership):
     if output.status in PlatformPost.PROTECTED_STATUSES:
         return "A published or publishing output cannot be moved to Trash."
-    return content_delete_blocker(membership, output.post, [output])
+    return content_delete_blocker(membership, output.post, [output], move_to_trash=True)
 
 
 def may_edit_bulk_output(output, membership):

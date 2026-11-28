@@ -1457,7 +1457,10 @@ def _calendar_output_action(request, workspace, action):
             outputs = list(queryset.select_related("post", "social_account__jrc_channel").order_by("post_id", "pk"))
             if action == "delete":
                 # Compatibility for callers of the previous List action, which skipped ineligible rows.
-                outputs = [pp for pp in outputs if pp.is_bulk_selectable and may_edit_bulk_output(pp, membership)]
+                # P2-B38: the Trash right (``can_move_to_trash``), not edit rights, decides who may move.
+                if not can_move_to_trash(None, membership):
+                    raise PermissionDenied("You cannot move outputs to Trash.")
+                outputs = [pp for pp in outputs if pp.is_bulk_selectable and can_move_to_trash(pp.post, membership)]
             elif len(outputs) != len(ids):
                 return JsonResponse(
                     {"error": "Some outputs are no longer available. Refresh and try again."}, status=404
