@@ -125,7 +125,7 @@
         const choice = row.alternative;
         if (!choice) continue;
         const ui = window.jrcUI;
-        const explanation = `${choice.explanation || row.message} Move it to ${choice.label} instead?`;
+        const explanation = `${choice.explanation} Do you want to move it to ${choice.label} instead?`;
         const accepted = await ui.confirm(explanation, {
           title: `Not changed: ${row.title}`,
           confirmLabel: `Yes, move to ${choice.label}`,
@@ -133,7 +133,7 @@
           danger: false,
         });
         if (!accepted) continue;
-        const item = { ...items.find(item => item.id === row.id), moves: [choice.stage], canApprove: choice.canApprove };
+        const item = { ...items.find(item => item.id === row.id), moves: [choice.stage] };
         const params = NEEDS_WINDOW.has(choice.stage)
           ? await new Promise(resolve => {
             if (busy || !dialog) resolve(null);

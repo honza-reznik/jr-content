@@ -291,8 +291,8 @@ def version_action(request, workspace_id, post_id, version_id):
         result = _snapshot(post, request.user, membership, kind=document.kind, platform_post=document.platform_post)
         result["notice"] = review_return_notice(returned, "caption")
         result["acted_version"] = str(version.pk)
-        if action == "trash":
-            result["undo"] = trash_ticket("version", post.pk, version, request.user)["token"]
+        if action == "trash" and (ticket := trash_ticket("version", post, version, membership)):
+            result["undo"] = ticket["token"]
         return JsonResponse(result)
     except services.ConflictError as exc:
         return JsonResponse({"error": str(exc)}, status=409)

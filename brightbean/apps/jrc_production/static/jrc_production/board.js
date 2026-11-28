@@ -125,7 +125,12 @@
   let suppressClick = false, lastPointer = 'mouse';
   grid.addEventListener('click', event => {
     const card = event.target.closest('.board-card');
-    if (suppressClick) { suppressClick = false; if (card) { event.preventDefault(); event.stopImmediatePropagation(); } return; }
+    if (suppressClick) {
+      suppressClick = false;
+      event.preventDefault();
+      if (card) event.stopImmediatePropagation();
+      return;
+    }
     if (!card) return;
     const modifier = event.shiftKey || event.metaKey || event.ctrlKey;
     const tapToSelect = touchSelecting && lastPointer !== 'mouse';
@@ -188,15 +193,16 @@
     if (rows.some(row => !row.ok)) report(rows.filter(row => !row.ok));
     if (!moved.length) return;
     removeCards(moved.map(entry => entry.id));
+    const reversible = moved.filter(entry => entry.token);
     ui.toast({
       title: `${plural(moved.length, 'item')} moved to Trash`,
       tone: 'success',
-      actions: [{ label: 'Undo', async run() {
-        const back = await send(moved, 'restore');
+      actions: reversible.length ? [{ label: 'Undo', async run() {
+        const back = await send(reversible, 'restore');
         if (!back) throw new Error('Wait for the current action to finish and try again.');
         const restored = back.filter(row => row.ok).length;
         if (restored) reloadWith(back, `${plural(restored, 'item')} restored from Trash`); else report(back);
-      } }],
+      } }] : [],
     });
   }
 

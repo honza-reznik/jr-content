@@ -23,7 +23,7 @@ from apps.jrc_ui.undo import undo_token
 from apps.members.access import effective_workspace_membership
 from apps.members.decorators import require_permission
 from apps.members.models import WorkspaceMembership
-from apps.members.permissions import can_move_to_trash, can_schedule, can_unschedule, is_planned
+from apps.members.permissions import can_manage_trash, can_move_to_trash, can_schedule, can_unschedule, is_planned
 from apps.social_accounts.models import SocialAccount
 from apps.workspaces.models import Workspace
 
@@ -1517,12 +1517,14 @@ def _calendar_output_action(request, workspace, action):
         message = " ".join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
         if action in {"trash", "delete"}:
             message = f"Nothing was moved to Trash. {message}"
-        return JsonResponse({"error": message}, status=403)
+        status = 409 if action == "undo_date" and isinstance(exc, ValidationError) else 403
+        return JsonResponse({"error": message}, status=status)
 
     result = {"action": action, "ids": [str(output.pk) for output in outputs], "count": len(outputs)}
     if action in {"trash", "delete"}:
         count = len(outputs)
         result["message"] = "Output moved to Trash." if count == 1 else f"{count} outputs moved to Trash."
+        result["undo_ids"] = [str(output.pk) for output in outputs if can_manage_trash(membership, output.post)]
     return JsonResponse(result)
 
 

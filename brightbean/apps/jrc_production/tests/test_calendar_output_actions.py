@@ -412,10 +412,10 @@ def test_undo_calendar_move_restores_the_inherited_date_and_rejects_a_stale_move
         assert output.proposed_publish_at is None
         assert output.publication_timing.at == old
         assert output.status == "draft"
-    assert client.post(url, undo).status_code == 403
+    assert client.post(url, undo).status_code == 409
 
     stale = client.post(url, move).json()["undo"]
     assert client.post(url, {**move, "new_datetime": "2035-05-11T09:00:00+00:00"}).status_code == 200
     response = client.post(url, {**undo, "token": stale})
-    assert response.status_code == 403
+    assert response.status_code == 409
     assert "changed since this move" in response.json()["error"]

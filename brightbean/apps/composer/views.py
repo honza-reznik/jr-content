@@ -2877,7 +2877,8 @@ def post_delete(request, workspace_id, post_id):
         except ValidationError as exc:
             return JsonResponse({"error": " ".join(exc.messages)}, status=409)
         message = "Content moved to Trash. You can restore it from the content board."
-        notice = trash_message(message, trash_ticket("content", post.pk, post, request.user))
+        membership = effective_workspace_membership(request.user, workspace)
+        notice = trash_message(message, trash_ticket("content", post, post, membership))
 
     return deletion_response(request, workspace, message, leave_page=not account_id, notice=notice)
 

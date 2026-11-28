@@ -36,7 +36,7 @@ def detail(post):
 @_secure
 @require_POST
 def action(request, workspace_id, post_id, platform_post_id):
-    _, _, post = _context(request, workspace_id, post_id)
+    _, membership, post = _context(request, workspace_id, post_id)
     output = get_object_or_404(post.platform_posts, pk=platform_post_id)
     notice = ""
     operation = request.POST.get("action")
@@ -59,7 +59,7 @@ def action(request, workspace_id, post_id, platform_post_id):
             with transaction.atomic():
                 carousel.change_items(post, output, request.user, trash_id=item_id)
                 item = ContentItem.objects.get(pk=item_id, platform_post=output, trashed_at__isnull=False)
-                ticket = trash_ticket("item", post.pk, item, request.user)
+                ticket = trash_ticket("item", post, item, membership)
             if async_trash:
                 return JsonResponse({"message": "Item moved to Trash.", "undo": ticket})
             messages.success(request, trash_message("Item moved to Trash.", ticket))

@@ -121,18 +121,22 @@ TRASH_TYPES = {
 }
 
 
-def trash_ticket(kind, post_id, item, user):
+def trash_ticket(kind, post, item, membership):
+    if not can_manage_trash(membership, post):
+        return None
     return {
         "url": reverse("jrc_production:trash_undo"),
         "token": undo_token(
             "trash",
-            user,
-            {"kind": kind, "post": str(post_id), "id": str(item.pk), "date": item.trashed_at.isoformat()},
+            membership.user,
+            {"kind": kind, "post": str(post.pk), "id": str(item.pk), "date": item.trashed_at.isoformat()},
         ),
     }
 
 
 def trash_message(text, ticket):
+    if ticket is None:
+        return text
     return format_html(
         '{} <button type="button" class="jrc-toast-action" data-jrc-trash-undo data-url="{}" data-token="{}">'
         '<span aria-hidden="true" class="jrc-undo-icon">↶</span> Undo</button>',

@@ -841,7 +841,7 @@ def content_detail(request, workspace_id, post_id):
             else:
                 variant = get_object_or_404(PlatformPost, pk=request.POST.get("platform_post"), post=post)
                 output = remove_content_channel(post, variant.pk, request.user)
-                notice = trash_message("Output moved to Trash.", trash_ticket("output", post.pk, output, request.user))
+                notice = trash_message("Output moved to Trash.", trash_ticket("output", post, output, membership))
         except ValidationError as exc:
             channel_error = " ".join(exc.messages)
         except PermissionDenied as exc:
@@ -1364,7 +1364,7 @@ def channels(request, workspace_id, post_id):
                 raise ValidationError("This channel is no longer part of the content. Reload the page.")
             output = remove_content_channel(post, variant.pk, request.user)
             message = "Output moved to Trash."
-            undo = trash_ticket("output", post.pk, output, request.user)
+            undo = trash_ticket("output", post, output, membership)
         else:
             return HttpResponseBadRequest("Unknown action.")
     except ValidationError as exc:

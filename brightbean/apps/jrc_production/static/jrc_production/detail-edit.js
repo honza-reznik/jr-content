@@ -32,8 +32,7 @@ async function submit(form) {
     return data;
 }
 const statusLine = document.querySelector("[data-detail-status]");
-// A status message describes the last save, not the page: it follows the common lifetime of
-// messages (jrcUI: 60 s, errors until closed) and goes away when another tab is opened (N-K20-p026rg1-03).
+// A tab change clears save confirmations. Errors stay visible until dismissed.
 function setStatus(text, error = false) {
     window.jrcUI.message(statusLine, text, error ? "error" : "success");
 }

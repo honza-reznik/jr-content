@@ -283,7 +283,7 @@
   function finalNotice(panel, text) {
     var box = panel.querySelector("[data-video-final-notice]");
     if (!box) return;
-    window.jrcUI.message(box, text);
+    box.textContent = text;
     show(box, !!text);
   }
 

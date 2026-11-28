@@ -101,12 +101,12 @@ export function mountCaptions() {
         if (next.notice) notify(next.notice)
         if (action !== 'trash' && !next.notice) notify(action === 'rename' ? 'Name saved.' : 'New latest version created.', 'success')
         if (action === 'trash') {
-          window.jrcUI.toast({ title: `${versionLabel(version)} moved to Trash`, tone: 'success', actions: [{ label: 'Undo', run: async () => {
+          window.jrcUI.toast({ title: `${versionLabel(version)} moved to Trash`, tone: 'success', actions: next.undo ? [{ label: 'Undo', run: async () => {
             const restored = await window.jrcAutosave.postJSON(`${card.dataset.versionBase}versions/${version.id}/action/`, { action: 'restore', token: next.undo }, card)
             if (!destroyed && !busy && !selected && !saver?.dirty()) show(restored)
             window.jrcUI.toast({ title: 'Version restored from Trash', tone: 'success' })
             document.body.dispatchEvent(new CustomEvent('jrc:trash-changed', { bubbles: true, detail: { type: 'version' } }))
-          } }] })
+          } }] : [] })
           document.body.dispatchEvent(new CustomEvent('jrc:trash-changed', { bubbles: true, detail: { type: 'version' } }))
         }
       } catch (err) { notify(err.message, 'error') }

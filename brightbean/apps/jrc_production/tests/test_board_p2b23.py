@@ -419,3 +419,87 @@ def test_scheduled_refusal_offers_editing_only_to_a_planner(workspace, user, cha
     assert post.platform_posts.get().scheduled_at == due
     assert batch(client, user, [post], "move", stage="editing")[0]["ok"]
     assert post.platform_posts.get().scheduled_at is None
+
+
+@pytest.mark.parametrize("dates,undo", [("shared", True), ("different", False), ("inherited", True)])
+def test_undo_to_ready_requires_one_shared_publication_time(workspace, user, channel, client, dates, undo):
+    workspace.approval_workflow_mode = "none"
+    workspace.save(update_fields=["approval_workflow_mode"])
+    other = create_manual_channel(workspace, "custom", "Second channel")
+    due = timezone.now() + timedelta(days=2)
+    post = create_content(
+        workspace, "Planned clip", user, stage="ready", publish_at=due, social_account_ids=[channel.pk, other.pk]
+    )
+    if dates == "different":
+        post.platform_posts.filter(social_account=other).update(scheduled_at=due + timedelta(hours=1))
+    if dates == "inherited":
+        post.platform_posts.update(scheduled_at=None)
+    row = batch(client, user, [post], "move", stage="editing")[0]
+    assert row["ok"]
+    assert ("undo" in row) is undo
+    if undo:
+        restored = batch(client, user, [post], "undo_move", items=[{"id": row["id"], "token": row["undo"]}])[0]
+        assert restored["ok"]
+        assert list(post.platform_posts.values_list("status", "scheduled_at")) == [("scheduled", due)] * 2
+
+
+@pytest.mark.parametrize(
+    "status,target",
+    [("draft", "review"), ("pending_review", "approved"), ("approved", "ready"), ("scheduled", "editing")],
+)
+def test_stage_move_only_offers_undo_for_an_allowed_return(workspace, user, channel, client, status, target):
+    workspace.approval_workflow_mode = "required_internal"
+    workspace.save(update_fields=["approval_workflow_mode"])
+    post = create_content(workspace, "Clip", user, social_account_ids=[channel.pk])
+    due = timezone.now() + timedelta(days=2)
+    post.platform_posts.update(status=status, scheduled_at=due if status == "scheduled" else None)
+    row = batch(client, user, [post], "move", stage=target, scheduled_at=due.strftime("%Y-%m-%dT%H:%M"))[0]
+    assert row["ok"], row
+    assert row["changed"] and "undo" not in row
+
+
+@pytest.mark.parametrize(
+    "mode,status,role,target,alternative,explanation",
+    [
+        ("none", "draft", "owner", "published", "ready", "Publish tab"),
+        ("required_internal", "draft", "owner", "published", "review", "Review before publication"),
+        ("required_internal", "pending_review", "owner", "published", None, ""),
+        ("none", "draft", "owner", "review", "ready", "without approvals"),
+        ("none", "draft", "owner", "approved", "ready", "without approvals"),
+        ("required_internal", "draft", "owner", "approved", "review", "go through Review"),
+        ("required_internal", "draft", "owner", "ready", "review", "needs approval"),
+        ("required_internal", "pending_review", "owner", "ready", None, ""),
+        ("required_internal", "pending_review", "owner", "script", None, ""),
+        ("required_internal_and_client", "pending_client", "owner", "script", None, ""),
+        ("required_internal_and_client", "on_hold", "owner", "script", None, ""),
+        ("required_internal", "draft", "viewer", "ready", None, ""),
+        ("required_internal", "draft", "contributor", "review", None, ""),
+        ("required_internal", "no_channel", "owner", "published", None, ""),
+        ("required_internal", "approved", "owner", "review", "editing", "already approved"),
+        ("required_internal", "changes_requested", "owner", "script", "editing", "Changes were requested"),
+        ("required_internal", "rejected", "owner", "script", "editing", "rejected during review"),
+        ("required_internal", "failed", "owner", "editing", None, ""),
+        ("required_internal", "publishing", "owner", "editing", None, ""),
+        ("required_internal", "published", "owner", "editing", None, ""),
+        ("required_internal", "draft", "owner", "invalid", None, ""),
+    ],
+)
+def test_refusal_alternative_is_allowed_and_explains_why(
+    workspace, user, channel, mode, status, role, target, alternative, explanation
+):
+    from apps.jrc_production.services import move_alternative
+
+    workspace.approval_workflow_mode = mode
+    workspace.save(update_fields=["approval_workflow_mode"])
+    post = create_content(workspace, "Clip", user, social_account_ids=[] if status == "no_channel" else [channel.pk])
+    post.platform_posts.update(status=status)
+    actor = user if role == "owner" else person(workspace, role, f"{role}@example.invalid")
+    membership = content_membership(workspace, actor)
+    assert move_refusal(post, membership, target)
+    result = move_alternative(post, membership, target)
+    if alternative is None:
+        assert result is None
+    else:
+        assert result["stage"] == alternative
+        assert explanation in result["explanation"]
+        assert move_refusal(post, membership, alternative) == ""

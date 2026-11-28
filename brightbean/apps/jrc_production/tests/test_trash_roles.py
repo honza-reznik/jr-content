@@ -1,7 +1,9 @@
 from datetime import timedelta
+from unittest.mock import patch
 from urllib.parse import urlencode
 
 import pytest
+from django.contrib.messages import get_messages
 from django.core.exceptions import PermissionDenied
 from django.urls import reverse
 from django.utils import timezone
@@ -16,7 +18,7 @@ from apps.jrc_thumbnails.models import ChannelThumbnail
 from apps.jrc_thumbnails.services import trash_thumbnail
 from apps.jrc_video.carousel import change_items
 from apps.jrc_video.models import ContentItem
-from apps.members.models import WorkspaceMembership
+from apps.members.models import CustomRole, WorkspaceMembership
 from apps.members.permissions import can_manage_trash
 from apps.workspaces.models import Workspace
 
@@ -37,7 +39,11 @@ def draft(workspace, user):
 def move_request(client, kind, post, output, user):
     args = [post.workspace_id, post.pk]
     if kind == "content":
-        return post, client.post(reverse("composer:post_delete", args=args)), lambda: trash_content(post, user)
+        return (
+            post,
+            client.post(reverse("composer:post_delete", args=args), {"landing": "board"}),
+            lambda: trash_content(post, user),
+        )
     if kind == "output":
         response = client.post(
             reverse("jrc_production:channels", args=args), {"action": "remove_channel", "platform_post": output.pk}
@@ -55,7 +61,9 @@ def move_request(client, kind, post, output, user):
     if kind == "item":
         item = ContentItem.objects.create(platform_post=output, kind="image", position=1)
         response = client.post(
-            reverse("jrc_video:items_action", args=[*args, output.pk]), {"action": "trash", "item": item.pk}
+            reverse("jrc_video:items_action", args=[*args, output.pk]),
+            {"action": "trash", "item": item.pk},
+            HTTP_ACCEPT="application/json",
         )
         return item, response, lambda: change_items(post, output, user, trash_id=item.pk)
     thumbnail = ChannelThumbnail.objects.create(
@@ -270,3 +278,105 @@ def test_detail_trash_undo_is_tied_to_one_removal(client, draft, user):
     assert not post.platform_posts.exists()
     assert client.post(second["url"], {"token": second["token"]}, content_type="application/json").status_code == 200
     assert post.platform_posts.get().pk == output.pk
+
+
+@pytest.mark.parametrize("kind", ["version", "item", "thumbnail"])
+def test_trash_undo_restores_detail_item(client, draft, user, kind):
+    post, output = draft
+    client.force_login(user)
+    item, response, _ = move_request(client, kind, post, output, user)
+    item.refresh_from_db()
+    assert item.trashed_at is not None
+    if kind == "thumbnail":
+        message = next(
+            str(message) for message in get_messages(response.wsgi_request) if "moved to Trash" in message.message
+        )
+        token = message.split('data-token="', 1)[1].split('"', 1)[0]
+    elif kind == "item":
+        token = response.json()["undo"]["token"]
+    else:
+        token = response.json()["undo"]
+    undo_url = reverse("jrc_production:trash_undo")
+    if kind == "version":
+        undo_url = reverse("jrc_texts:version_action", args=[post.workspace_id, post.pk, item.pk])
+    result = client.post(undo_url, {"action": "restore", "token": token}, content_type="application/json")
+    assert result.status_code == 200, result.content
+    item.refresh_from_db()
+    assert item.trashed_at is None
+
+
+@pytest.mark.parametrize("case,status", [("other_user", 409), ("expired", 409), ("now_viewer", 403)])
+def test_trash_undo_checks_token_and_current_permissions(client, draft, user, django_user_model, case, status):
+    post, output = draft
+    actor = django_user_model.objects.create_user(email="executor@example.invalid", tos_accepted_at=timezone.now())
+    membership = WorkspaceMembership.objects.create(workspace=post.workspace, user=actor, workspace_role="editor")
+    client.force_login(actor)
+    now = timezone.now().timestamp()
+    with patch("django.core.signing.time.time", return_value=now):
+        _, response, _ = move_request(client, "output", post, output, actor)
+    ticket = response.json()["undo"]
+    if case == "other_user":
+        client.force_login(user)
+    if case == "now_viewer":
+        membership.workspace_role = "viewer"
+        membership.save(update_fields=["workspace_role"])
+    with patch("django.core.signing.time.time", return_value=now + (301 if case == "expired" else 0)):
+        response = client.post(ticket["url"], {"token": ticket["token"]}, content_type="application/json")
+    assert response.status_code == status
+    output.refresh_from_db()
+    assert output.trashed_at is not None
+
+
+@pytest.fixture
+def move_only_client(client, draft, django_user_model):
+    post, _ = draft
+    actor = django_user_model.objects.create_user(email="can-move-only@example.invalid", tos_accepted_at=timezone.now())
+    role = CustomRole.objects.create(
+        organization=post.workspace.organization,
+        name="Move to Trash only",
+        permissions={"move_to_trash": True, "edit_others_posts": True},
+    )
+    WorkspaceMembership.objects.create(workspace=post.workspace, user=actor, workspace_role="editor", custom_role=role)
+    client.force_login(actor)
+    return client
+
+
+@pytest.mark.parametrize("kind", ["content", "output", "version", "item", "thumbnail"])
+def test_only_members_who_can_restore_are_offered_undo(move_only_client, draft, user, kind):
+    post, output = draft
+    item, response, _ = move_request(move_only_client, kind, post, output, user)
+    assert response.status_code in {200, 204, 302}
+    if kind in {"content", "thumbnail"}:
+        messages = [str(message) for message in get_messages(response.wsgi_request)]
+        assert any("moved to Trash" in message for message in messages)
+        assert all("data-jrc-trash-undo" not in message for message in messages)
+    else:
+        assert not response.json().get("undo")
+    item.refresh_from_db()
+    assert item.trashed_at is not None
+
+
+@pytest.mark.parametrize("surface", ["board", "calendar"])
+def test_bulk_trash_offers_undo_only_for_restorable_items(move_only_client, draft, surface):
+    post, output = draft
+    if surface == "board":
+        result = move_only_client.post(
+            reverse("jrc_production:board_actions"),
+            {"action": "trash", "items": [{"id": str(post.pk), "expected_stage": "idea"}]},
+            content_type="application/json",
+        )
+        assert result.status_code == 200
+        [row] = result.json()["results"]
+        assert row["ok"] and "trash_undo" not in row
+        item = post
+    else:
+        result = move_only_client.post(
+            reverse("calendar:bulk_platform_action", args=[post.workspace_id]),
+            {"action": "trash", "platform_post_ids": [output.pk]},
+        )
+        assert result.status_code == 200
+        assert result.json()["ids"] == [str(output.pk)]
+        assert result.json()["undo_ids"] == []
+        item = output
+    item.refresh_from_db()
+    assert item.trashed_at is not None

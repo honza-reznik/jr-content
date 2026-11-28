@@ -708,35 +708,36 @@ def move_alternative(post, membership, target):
     if not facts.children or statuses & _WENT_OUT or "on_hold" in statuses:
         return None
     if target == PipelineStage.PUBLISHED:
-        choices = (ready, approved, review)
+        choices = (
+            (ready, "Publication can be planned first and marked as published on the Publish tab."),
+            (review, "It can go through Review before publication."),
+        )
+    elif target in {review, approved} and not review_available(post.workspace):
+        choices = ((ready, "This client works without approvals. You can plan the publication directly."),)
     elif target == approved:
-        choices = (review,) if review_available(post.workspace) else (ready,)
-    elif target == ready:
-        choices = (approved, review) if can_schedule(membership) else ()
-    elif target == review and not review_available(post.workspace):
-        choices = (ready,)
-    elif target == review and statuses & {"approved", "scheduled"}:
-        choices = (editing,)
-    elif target in ProductionStage.values and statuses & _BACK_TO_EDITING:
-        if facts.planned_locked:
-            return None
-        choices = (editing,)
-    elif target in ProductionStage.values and statuses & _IN_REVIEW:
-        choices = (approved,)
+        choices = ((review, "It needs to go through Review before it can be approved."),)
+    elif target == ready and can_schedule(membership):
+        choices = ((review, "It needs approval before it can be planned."),)
+    elif (target == review and statuses & {"approved", "scheduled"}) or (
+        target in ProductionStage.values and statuses & _BACK_TO_EDITING
+    ):
+        if any(is_planned(copy) for copy in facts.children):
+            explanation = "This content is already planned for publication. Moving to Editing removes the current publication schedule."
+        elif "changes_requested" in statuses:
+            explanation = "Changes were requested during review. Editing is where work resumes."
+        elif "rejected" in statuses:
+            explanation = "This content was rejected during review. Editing is where work resumes."
+        else:
+            explanation = "This content is already approved. To work on it again, it first returns to Editing."
+        choices = ((editing, explanation),)
     else:
         choices = ()
-    for stage in choices:
+    for stage, explanation in choices:
         if stage != target and stage != facts.stage and facts.allowed(stage):
             return {
                 "stage": stage,
                 "label": stage.label,
-                "canApprove": stage == approved,
-                "explanation": (
-                    "It is already planned for publication and needs to return to Editing first. "
-                    "Moving to Editing removes the current publication schedule."
-                )
-                if stage == editing and any(is_planned(copy) for copy in facts.children)
-                else "",
+                "explanation": explanation,
             }
     return None
 

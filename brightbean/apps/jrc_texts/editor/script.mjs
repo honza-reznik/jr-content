@@ -89,7 +89,7 @@ function mount(panel) {
   }
 
   function message(text, tone = 'info') {
-    window.jrcUI.message($('message'), text, tone)
+    window.jrcUI.toast({ title: text, tone })
   }
   function notice(text) {
     $('lock').textContent = text || ''
@@ -164,12 +164,12 @@ function mount(panel) {
       selected = null
       showText(result)
       if (action === 'trash') {
-        window.jrcUI.toast({ title: `${versionLabel(version)} moved to Trash`, tone: 'success', actions: [{ label: 'Undo', run: async () => {
+        window.jrcUI.toast({ title: `${versionLabel(version)} moved to Trash`, tone: 'success', actions: result.undo ? [{ label: 'Undo', run: async () => {
           const restored = await autosave.postJSON(`${prefix}versions/${version.id}/action/`, { action: 'restore', token: result.undo }, panel)
           if (!destroyed && !busy && !selected && !saver.dirty()) showText(restored)
           window.jrcUI.toast({ title: 'Version restored from Trash', tone: 'success' })
           document.body.dispatchEvent(new CustomEvent('jrc:trash-changed', { bubbles: true, detail: { type: 'version' } }))
-        } }] })
+        } }] : [] })
         document.body.dispatchEvent(new CustomEvent('jrc:trash-changed', { bubbles: true, detail: { type: 'version' } }))
       } else message(action === 'rename' ? 'Name saved.' : 'New latest version created.', 'success')
     } catch (error) { message(error.message, 'error') }
@@ -184,6 +184,8 @@ function mount(panel) {
     revision = latest ? latest.revision : 0
     editor.commands.setContent(state.shown?.content || empty, { emitUpdate: false })
     $('editor').setAttribute('aria-busy', 'false')
+    $('message').textContent = selected ? 'Reading an older saved version. Choose “Back to latest” to keep editing.'
+      : (state.can_edit ? 'Click in the text to edit. Changes save automatically.' : 'Read only. You can browse saved versions.')
     renderMeta()
   }
 
@@ -195,8 +197,6 @@ function mount(panel) {
       const next = await api(id)
       selected = id
       showText(next)
-      message(id ? 'Reading an older saved version. Choose “Back to latest” to keep editing.'
-        : (state.can_edit ? 'Click in the text to edit. Changes save automatically.' : 'Read only. You can browse saved versions.'))
     } catch (error) { message(error.message, 'error') }
     finally { busy = false; controls() }
   }
@@ -318,8 +318,7 @@ function mount(panel) {
   api().then(next => {
     if (destroyed) return
     showText(next)
-    message(next.can_edit ? 'Click in the text to edit. Changes save automatically.' : 'Read only. You can browse saved versions.')
-  }).catch(error => { $('editor').setAttribute('aria-busy', 'false'); message(error.message, 'error') })
+  }).catch(error => { $('editor').setAttribute('aria-busy', 'false'); $('message').textContent = ''; message(error.message, 'error') })
   return destroy
 }
 

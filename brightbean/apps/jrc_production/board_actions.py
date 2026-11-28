@@ -7,6 +7,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.http import JsonResponse
+from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.views.decorators.http import require_POST
 
@@ -193,22 +194,18 @@ def batch(request):
                         raise ValidationError("This content changed. Refresh the board and try again.")
                     elif action == "trash":
                         trashed = trash_content(post, request.user)
-                        result["trash_undo"] = trash_ticket("content", post_id, trashed, request.user)["token"]
+                        if ticket := trash_ticket("content", trashed, trashed, membership):
+                            result["trash_undo"] = ticket["token"]
                         message = "Moved to Trash."
                     else:
                         from .views import _publish_at
 
-                        lock_copies([post.pk])
+                        copies = lock_copies([post.pk])
                         previous_revision = stage_revision(post)
                         dates = (
-                            sorted(
-                                {
-                                    copy.scheduled_at.isoformat() if copy.scheduled_at else ""
-                                    for copy in post.platform_posts.all()
-                                }
-                            )
+                            {copy.scheduled_at or post.scheduled_at for copy in copies}
                             if previous == PipelineStage.READY
-                            else []
+                            else set()
                         )
                         scheduled_at = _publish_at(post.workspace, data.get("scheduled_at", ""))
                         target = PipelineStage.APPROVED if action == "approve" else stage
@@ -227,7 +224,14 @@ def batch(request):
                             raise
                         revision = stage_revision(post)
                         result["changed"] = previous_revision != revision
-                        if previous != revision[0]:
+                        if (
+                            previous != revision[0]
+                            and not move_refusal(post, membership, previous)
+                            and (
+                                previous != PipelineStage.READY
+                                or (len(dates) == 1 and None not in dates and min(dates) > timezone.now())
+                            )
+                        ):
                             result["undo"] = undo_token(
                                 "stage",
                                 request.user,
@@ -235,7 +239,7 @@ def batch(request):
                                     "id": str(post.pk),
                                     "from": previous,
                                     "revision": revision,
-                                    "dates": [value or None for value in dates],
+                                    "dates": [value.isoformat() for value in dates],
                                 },
                             )
                 result.update(ok=True, message=message)
