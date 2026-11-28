@@ -20,7 +20,6 @@ from apps.jrc_production.models import ContentCategoryChange, PipelineStage, Pos
 from apps.jrc_production.services import create_content, latest_phase_tab, move_content
 from apps.jrc_production.views import _board_card
 from apps.jrc_texts import services as text_services
-from apps.jrc_video import uploads as video_uploads
 from apps.jrc_video.models import VideoAsset, VideoVersion
 from apps.members.models import WorkspaceMembership
 
@@ -55,7 +54,7 @@ def membership(workspace, person):
 
 
 def opened_tab(page):
-    return re.search(r'aria-selected="true" href="\?tab=(\w+)"', page).group(1)
+    return re.search(r'id="content-tab-(\w+)"[^>]*aria-selected="true"', page).group(1)
 
 
 def write_script(post, text="Scene one"):
@@ -194,7 +193,7 @@ def test_calendar_links_carry_no_tab_except_the_publish_button(client, user, wor
         assert links <= {detail(post)}, (view, links)
 
 
-# ----- AK4 (JRC-69): the Video tab opens on the first output with a video ------------------------------
+# ----- AK4 (JRC-69): Content opens on the first output with a video ------------------------------
 
 
 def video(variant, user, status=VideoVersion.Status.READY):
@@ -211,34 +210,41 @@ def two_outputs(post, workspace):
     return post
 
 
-def test_video_tab_opens_on_the_first_output_with_a_video(client, user, workspace, two_outputs):
+def test_content_tab_opens_on_the_first_output_with_a_video(client, user, two_outputs):
     post = two_outputs
-    member_of = membership(workspace, user)
-    first, second = [card["key"] for card in video_uploads.channel_cards(user, post, member_of)]
-    # No video anywhere: the first output, as before.
-    assert video_uploads.opening_output(video_uploads.channel_cards(user, post, member_of)) == first
-    later = PlatformPost.objects.get(pk=second)
-    # An upload that has not arrived yet is not a video.
-    video(later, user, VideoVersion.Status.UPLOADING)
-    assert video_uploads.opening_output(video_uploads.channel_cards(user, post, member_of)) == first
-    later_version = video(later, user, VideoVersion.Status.PROCESSING)
-    second = "item:" + str(later_version.video.content_item.pk)
-    assert video_uploads.opening_output(video_uploads.channel_cards(user, post, member_of)) == second
     client.force_login(user)
-    page = client.get(detail(post, "video")).content.decode()
-    assert f'data-open-output="{second}"' in page
-    assert re.search(rf'aria-selected="true" data-video-tab="{second}"', page)
-    assert re.search(rf'aria-selected="false" data-video-tab="{first}"', page)
-    assert re.search(rf'class="[^"]*\bhidden\b[^"]*" role="tabpanel" id="[^"]+" data-video-channel="{first}"', page)
+
+    def page():
+        # Bookmarks for the old tab still open Content.
+        return client.get(detail(post, "video"))
+
+    initial = page()
+    first, second = initial.context["tab_outputs"]
+    # No video anywhere: the first output, as before.
+    assert initial.context["selected_output"] == first
+    # An upload that has not arrived yet is not a video.
+    video(second, user, VideoVersion.Status.UPLOADING)
+    assert page().context["selected_output"] == first
+    later_version = video(second, user, VideoVersion.Status.PROCESSING)
+    html = page().content.decode()
+    assert opened_tab(html) == "content"
+    assert f'data-open-output="item:{later_version.video.content_item.pk}"' in html
+    assert re.search(rf'data-output-link="{second.pk}"[^>]*aria-current="page"', html)
+    assert re.search(rf'data-output-link="{first.pk}"[^>]*>', html)
+    assert not re.search(rf'data-output-link="{first.pk}"[^>]*aria-current="page"', html)
+    assert f'data-video-channel="{first.pk}"' not in html
     # Once the first output has a video too, it opens on the first one again.
-    first_version = video(PlatformPost.objects.get(pk=first), user)
-    first = "item:" + str(first_version.video.content_item.pk)
-    assert video_uploads.opening_output(video_uploads.channel_cards(user, post, member_of)) == first
-    assert f'data-open-output="{first}"' in client.get(detail(post, "video")).content.decode()
+    first_version = video(first, user)
+    assert f'data-open-output="item:{first_version.video.content_item.pk}"' in page().content.decode()
 
 
-def test_opening_output_without_outputs():
-    assert video_uploads.opening_output([]) == ""
+def test_content_tab_explains_when_all_outputs_are_disabled(client, user, post, channel):
+    channel.jrc_channel.is_enabled = False
+    channel.jrc_channel.save(update_fields=["is_enabled"])
+    client.force_login(user)
+    page = client.get(detail(post, "content"))
+    assert page.context["selected_output"] is None
+    assert b"No enabled outputs." in page.content
 
 
 # ----- AK2 (JRC-48): Stage instead of Category -----------------------------------------------------------

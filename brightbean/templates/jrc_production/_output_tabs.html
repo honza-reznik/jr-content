@@ -1,6 +1,6 @@
 {% comment %}Use with output_tabs() and selected_output() from detail_navigation.py. The enclosing
 detail panel supplies data-output for Copy link. Links also work as ordinary navigation.{% endcomment %}
-{% if output_links|length > 1 %}
+{% if output_links|length > 1 or active_tab == "content" and output_links %}
 <nav class="jrc-output-tabs" aria-label="Outputs">
     {% for item in output_links %}
     <a href="{{ item.url }}" data-output-link="{{ item.id }}" title="{{ item.title }}" aria-label="{{ item.title }}{% if item.qualifier %} ({{ item.qualifier }}){% endif %}"{% if item.selected %} aria-current="page"{% endif %}>

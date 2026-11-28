@@ -98,6 +98,10 @@ def reuse_version(user, workspace, post, membership, version_id, *, target, keep
     with transaction.atomic():
         # The content first, then its outputs (reviewed_content locks them): the order of every edit.
         locked_post = Post.objects.select_for_update().select_related("workspace").get(pk=post.pk)
+        if not VideoVersion.objects.filter(
+            pk=source.pk, video__content_item__trashed_at__isnull=True, video__platform_post__trashed_at__isnull=True
+        ).exists():
+            raise UploadError("Version not found.", 404)
         before = reviewed_content(locked_post)
         locked = PlatformPost.objects.select_for_update(of=("self",)).get(pk=output.pk)
         video = VideoAsset.objects.filter(platform_post=locked).order_by("content_item__position", "created_at").first()

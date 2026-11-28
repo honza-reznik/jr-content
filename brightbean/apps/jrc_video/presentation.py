@@ -1,26 +1,30 @@
 """Shared ordered items for Content, Approval and Publish."""
 
+from uuid import UUID
+
 from django.urls import reverse
 
 from apps.approvals.comments import get_comments_for_post, section_key
 from apps.jrc_production.services import is_client
 from apps.members.permissions import can_comment, can_moderate_comments, can_move_to_trash, can_publish_directly
 
+from . import uploads
 from .carousel import allows_carousel, items, ready
 from .downloads import can_download_final, channel_caption
-from .models import VideoAccount, VideoProject
+from .models import ContentItem, VideoAccount, VideoProject, VideoVersion
 from .player import can_mark_final
 from .uploads import can_upload
+from .version_actions import latest_first
 
 
-def content_outputs(post, user, membership):
+def content_outputs(post, user, membership, *, outputs=None, for_content=False):
     from apps.jrc_production.detail_navigation import enabled_outputs
 
     comments = get_comments_for_post(post, user)
     project = VideoProject.objects.filter(workspace=post.workspace).first()
     player_ready = project and VideoAccount.objects.filter(user=user).exists()
     rows = []
-    for output in enabled_outputs(post):
+    for output in enabled_outputs(post) if outputs is None else outputs:
         content = list(items(output, with_image_versions=True))
         download = can_download_final(membership, output, caption=channel_caption(output), video=None, content=content)
         image_download = (
@@ -31,6 +35,7 @@ def content_outputs(post, user, membership):
         )
         entry = {
             "output": output,
+            "player_ready": bool(player_ready),
             "items": [],
             "allows_images": allows_carousel(output),
             "can_edit": can_upload(post, membership),
@@ -84,9 +89,18 @@ def content_outputs(post, user, membership):
                         download_url=address if download else "",
                         filename=item.final_image.original_name,
                     )
+                if not row.get("preview_url") and row["versions"]:
+                    row["preview_url"] = row["versions"][0]["preview_url"]
             else:
                 row["video_key"] = "item:" + str(item.pk)
                 final = item.video.final_version
+                latest_ready = latest_first(item.video.versions.filter(status=VideoVersion.Status.READY), "uploaded_at")
+                thumbnail = final if not for_content and row["ready"] else latest_ready.first()
+                if thumbnail and player_ready:
+                    row["preview_url"] = reverse(
+                        "jrc_video:version_poster",
+                        kwargs={"workspace_id": post.workspace_id, "post_id": post.pk, "version_id": thumbnail.pk},
+                    )
                 if final:
                     kwargs = {"workspace_id": post.workspace_id, "post_id": post.pk, "version_id": final.pk}
                     row.update(
@@ -96,9 +110,91 @@ def content_outputs(post, user, membership):
                     )
                     if ready(item) and player_ready:
                         row.update(
-                            preview_url=reverse("jrc_video:version_poster", kwargs=kwargs),
                             player_path=f"/projects/{project.ff_project_id}/assets/{item.video.ff_asset_id}?embed=1&version={final.ff_version_id}",
                         )
             entry["items"].append(row)
         rows.append(entry)
     return rows
+
+
+def opening_content_output(outputs, output_key, item_key):
+    output_ids = {str(output.pk) for output in outputs}
+    if output_key in output_ids:
+        return output_key
+    order = {output.pk: index for index, output in enumerate(outputs)}
+    if not order:
+        return ""
+    content = ContentItem.objects.filter(platform_post_id__in=order, trashed_at__isnull=True)
+    try:
+        item_id = UUID(item_key)
+    except ValueError:
+        item_id = None
+    if item_id:
+        found = content.filter(pk=item_id).values_list("platform_post_id", flat=True).first()
+        if found:
+            return str(found)
+    # Old Content and Video links opened the first output with a usable video.
+    with_video = (
+        content.filter(
+            video__versions__status__in=(VideoVersion.Status.PROCESSING, VideoVersion.Status.READY),
+            video__versions__trashed_at__isnull=True,
+        )
+        .order_by()
+        .values_list("platform_post_id", flat=True)
+        .distinct()
+    )
+    return str(min(with_video, key=order.__getitem__, default=outputs[0].pk))
+
+
+def content_panel(post, user, membership, output, query, return_to):
+    from apps.jrc_production.detail_navigation import tab_query
+
+    uploads.refresh_on_open(user, post)
+    cards = uploads.channel_cards(user, post, membership)
+    group = content_outputs(post, user, membership, outputs=[output], for_content=True)[0]
+    content = group["items"]
+    item_key = query.get("item", "")
+    current = next((row for row in content if str(row["item"].pk) == item_key), content[0] if content else None)
+    for row in content:
+        row["url"] = tab_query("content", output=output.pk, return_to=return_to, item=row["item"].pk)
+    output_cards = [card for card in cards if card["output_key"] == str(output.pk)]
+    add_card = next((card for card in output_cards if not card["key"].startswith("item:")), None)
+    active_card = next((card for card in output_cards if current and card["key"] == current.get("video_key")), None)
+    if current is None:
+        active_card = add_card
+
+    image = None
+    if current and current["item"].kind == "image":
+        versions = current["versions"]
+        for index, entry in enumerate(versions):
+            entry["can_latest"] = group["can_edit"] and index > 0
+            entry["can_final"] = (
+                group["can_edit"] and group["can_final"] and current["item"].final_image_id != entry["version"].pk
+            )
+            entry["can_trash"] = group["can_trash"] and len(versions) > 1
+            entry["url"] = tab_query(
+                "content", output=output.pk, return_to=return_to, item=current["item"].pk, version=entry["version"].pk
+            )
+        image = next(
+            (entry for entry in versions if str(entry["version"].pk) == query.get("version")),
+            versions[0] if versions else None,
+        )
+
+    return {
+        "media_group": group,
+        "media_item": current,
+        "image_version": image,
+        "media_action": reverse(
+            "jrc_video:items_action",
+            kwargs={"workspace_id": post.workspace_id, "post_id": post.pk, "platform_post_id": output.pk},
+        ),
+        "media_strip": group["allows_images"] or len(content) > 1 or image is not None,
+        "video_cards": cards,
+        "video_panels": [card for card in output_cards if card is active_card or card is add_card],
+        "video_add": add_card if add_card and add_card["can_upload"] else None,
+        "video_open": active_card["key"] if active_card else "",
+        "video_version": query.get("version", ""),
+        "video_accept": uploads.allowed_extensions_attr(),
+        "video_max_bytes": uploads.max_upload_bytes(),
+        "video_player_ready": group["player_ready"],
+    }

@@ -1,41 +1,64 @@
-{% load static %}
-<style>
-.jrc-carousel {margin-bottom:24px;border:1px solid #e7e5e4;border-radius:14px;padding:16px;min-width:0}.jrc-carousel h3{font-weight:600;overflow-wrap:anywhere}.jrc-carousel-list{display:flex;gap:12px;overflow-x:auto;padding:10px 2px}.jrc-carousel-item{flex:0 0 180px;border:1px solid #e7e5e4;border-radius:10px;padding:10px;background:#fafaf9}.jrc-carousel-item img{width:100%;height:112px;object-fit:contain;border-radius:6px;background:#eee}.jrc-carousel button,.jrc-carousel a,.jrc-image-history button{border-radius:7px;padding:8px 10px;min-height:40px;font-size:13px;display:inline-block}.jrc-carousel button,.jrc-image-history button{border:1px solid #d6d3d1;background:white}.jrc-carousel .carousel-primary,.jrc-image-history .carousel-primary{background:var(--primary);color:var(--accent-text);border-color:var(--primary)}.jrc-carousel .carousel-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.jrc-carousel-error{color:#b91c1c;overflow-wrap:anywhere}.jrc-image-history{min-width:0;padding:12px 0;border-top:1px solid #e7e5e4}.jrc-image-history summary{cursor:pointer;font-weight:600;overflow-wrap:anywhere}.jrc-image-preview{max-width:100%;max-height:440px;object-fit:contain;margin:12px 0}.jrc-image-history textarea{display:block;width:100%;border:1px solid #d6d3d1;border-radius:8px;padding:10px}.jrc-image-history input[type=file]{max-width:100%}.jrc-image-comment{padding:12px;margin:10px 0;border:1px solid #e7e5e4;border-radius:8px;overflow-wrap:anywhere}.jrc-image-comment p{white-space:pre-wrap}.jrc-image-comment[data-internal=true]{background:#fffbeb}.jrc-carousel-item:focus-visible{outline:3px solid var(--primary)}
-</style>
-<div class="mb-5"><p class="mt-1 text-sm text-stone-500">Items are published in this order. Each item keeps its own versions and comments. Approval covers the complete output.</p></div>
-{% for group in carousel_groups %}
-<section class="jrc-carousel" data-carousel data-action="{% url 'jrc_video:items_action' workspace_id=workspace.pk post_id=post.pk platform_post_id=group.output.pk %}" data-csrf="{{ csrf_token }}">
-<div class="flex flex-wrap items-center justify-between gap-2">
-<h3>{{ group.output.output_title }} · {{ group.items|length }} item{{ group.items|length|pluralize }}</h3>
-{% if group.add_video_key %}<button type="button" data-open-video="{{ group.add_video_key }}" aria-label="Add video to {{ group.output.output_title }}">+ Add video</button>{% endif %}
+{% if media_strip %}
+<div class="jrc-media-strip">
+    <ol class="jrc-media-items" aria-label="Content items">
+        {% for row in media_group.items %}
+        <li class="jrc-media-item" data-item="{{ row.item.pk }}"{% if media_group.can_edit %} draggable="true"{% endif %}>
+            <a href="{{ row.url }}" data-content-item-link{% if media_item.item.pk == row.item.pk %} aria-current="page"{% endif %}>
+                <span class="jrc-media-thumb"{% if row.item.kind == 'video' %} data-video-poster{% endif %}>
+                    {% if row.item.kind == 'video' %}
+                    <img{% if row.preview_url %} src="{{ row.preview_url }}"{% else %} hidden{% endif %} alt="" loading="lazy">
+                    <span data-video-play-icon aria-hidden="true"{% if not row.preview_url %} hidden{% endif %}>▶</span>
+                    <span data-video-poster-label{% if row.preview_url %} hidden{% endif %}>Video</span>
+                    {% elif row.preview_url %}<img src="{{ row.preview_url }}" alt="" loading="lazy">{% else %}{{ row.item.get_kind_display }}{% endif %}
+                </span>
+                <span><span data-item-position>{{ row.position }}</span> · {{ row.item.get_kind_display }}</span>
+            </a>
+            {% if media_group.can_edit or media_group.can_trash %}
+            <details class="jrc-media-menu">
+                <summary aria-label="Actions for {{ row.item.get_kind_display }} {{ row.position }}">⋯</summary>
+                <div>
+                    {% if media_group.can_edit %}
+                    <button type="button" data-item-up{% if forloop.first %} disabled{% endif %}>Move earlier</button>
+                    <button type="button" data-item-down{% if forloop.last %} disabled{% endif %}>Move later</button>
+                    {% endif %}
+                    {% if media_group.can_trash %}<button type="button" data-item-trash="{{ row.item.pk }}">Move item to Trash</button>{% endif %}
+                </div>
+            </details>
+            {% endif %}
+        </li>
+        {% endfor %}
+    </ol>
+    {% if media_group.can_edit and media_group.allows_images or media_group.zip_url %}
+    <div class="jrc-media-strip-actions">
+        {% if media_group.can_edit and media_group.allows_images %}
+        <details class="jrc-media-menu jrc-media-add">
+            <summary aria-label="Add content item">+ Add</summary>
+            <div>
+                {% if video_add %}
+                <button type="button" data-open-video="{{ video_add.key }}">Add video</button>
+                {% endif %}
+                <form method="post" enctype="multipart/form-data" action="{{ media_action }}">
+                    {% csrf_token %}<input type="hidden" name="action" value="image">
+                    <label class="jrc-media-file-label">Add image <input type="file" name="image" accept="image/jpeg,image/png,image/webp" required></label>
+                    <button type="submit">Upload image</button>
+                </form>
+            </div>
+        </details>
+        {% endif %}
+        {% if media_group.zip_url %}
+        <details class="jrc-media-menu">
+            <summary aria-label="Output actions">⋯</summary>
+            <div><a href="{{ media_group.zip_url }}">Download carousel</a></div>
+        </details>
+        {% endif %}
+    </div>
+    {% endif %}
 </div>
-<p data-carousel-error role="alert" class="jrc-carousel-error"></p>
-<ol class="jrc-carousel-list" aria-label="Ordered items for {{ group.output.output_title }}">
-{% for row in group.items %}<li class="jrc-carousel-item" data-item="{{ row.item.pk }}" {% if group.can_edit %}draggable="true" tabindex="0" aria-label="Item {{ row.position }}, {{ row.item.get_kind_display }}. Use Alt and arrow keys to reorder."{% endif %}>
-{% if row.preview_url %}<img src="{{ row.preview_url }}" alt="{{ row.item.get_kind_display }} {{ row.position }}" loading="lazy">{% endif %}
-<p><strong data-item-position>{{ row.position }}</strong> · {{ row.item.get_kind_display }}{% if row.number %} · V{{ row.number }}{% endif %}</p>
-{% if row.item.kind == 'video' %}<button type="button" data-open-video="{{ row.video_key }}">Versions and comments</button>{% else %}<a href="#image-item-{{ row.item.pk }}">Versions and comments</a>{% endif %}
-{% if row.download_url %}<a href="{{ row.download_url }}" class="carousel-primary">Download item</a>{% endif %}
-{% if group.can_edit or group.can_trash %}<div class="carousel-actions">
-{% if group.can_edit %}<button type="button" data-item-up aria-label="Move item {{ row.position }} earlier" {% if forloop.first %}disabled{% endif %}>←</button><button type="button" data-item-down aria-label="Move item {{ row.position }} later" {% if forloop.last %}disabled{% endif %}>→</button>{% endif %}
-{% if group.can_trash %}<button type="button" data-item-trash>Move to Trash</button>{% endif %}
-</div>{% endif %}
-</li>{% empty %}<li class="text-sm text-stone-500">No content items yet.</li>{% endfor %}</ol>
-<div class="carousel-actions">{% if group.zip_url %}<a href="{{ group.zip_url }}" class="carousel-primary">Download all (ZIP)</a>{% endif %}</div>
-{% if group.can_edit and group.allows_images %}<form method="post" enctype="multipart/form-data" action="{% url 'jrc_video:items_action' workspace_id=workspace.pk post_id=post.pk platform_post_id=group.output.pk %}" class="mt-3">{% csrf_token %}<input type="hidden" name="action" value="image"><label class="text-sm">Add image (JPG, PNG, WebP · max. 20 MB)<input type="file" name="image" accept="image/jpeg,image/png,image/webp" required class="block mt-2 max-w-full"></label><button class="carousel-primary mt-2">Add image</button></form>{% elif not group.allows_images %}<p class="mt-2 text-sm text-stone-500">To add images or more carousel items, enable images for this format in channel settings.</p>{% endif %}
-{% for row in group.items %}{% if row.item.kind == 'image' %}<details class="jrc-image-history" id="image-item-{{ row.item.pk }}" open><summary>Image {{ row.position }} · versions and comments</summary>
-{% if group.can_edit and group.allows_images %}<form method="post" enctype="multipart/form-data" action="{% url 'jrc_video:items_action' workspace_id=workspace.pk post_id=post.pk platform_post_id=group.output.pk %}" class="mt-3">{% csrf_token %}<input type="hidden" name="action" value="image"><input type="hidden" name="item" value="{{ row.item.pk }}"><label>New image version<input type="file" name="image" accept="image/jpeg,image/png,image/webp" required class="block mt-2"></label><button class="carousel-primary mt-2">Upload image version</button></form>{% endif %}
-{% for entry in row.versions %}<details id="image-{{ entry.version.pk }}" class="jrc-image-history" {% if forloop.first %}open{% endif %}><summary>V{{ entry.version.number }} · {{ entry.version.original_name }}{% if row.item.final_image_id == entry.version.pk %} · Final for publishing{% endif %}</summary>
-<img src="{{ entry.preview_url }}" alt="{{ entry.version.original_name }}" class="jrc-image-preview" loading="lazy">
-<p class="text-sm text-stone-500">{{ entry.version.uploaded_by.display_name|default:'Former member' }} · {{ entry.version.created_at|date:'M j, Y · g:i A' }} · {{ entry.version.width }} × {{ entry.version.height }}</p>
-{% if entry.download_url %}<a href="{{ entry.download_url }}" class="carousel-primary">Download version</a>{% endif %}
-{% if group.can_final and row.item.final_image_id != entry.version.pk %}<form method="post" action="{% url 'jrc_video:items_action' workspace_id=workspace.pk post_id=post.pk platform_post_id=group.output.pk %}">{% csrf_token %}<input type="hidden" name="action" value="final"><input type="hidden" name="version" value="{{ entry.version.pk }}"><button>Mark as final</button></form>{% endif %}
-<h4 class="mt-4 font-semibold">Comments · Image V{{ entry.version.number }}</h4>
-{% for comment in entry.comments %}<article class="jrc-image-comment" id="comment-{{ comment.pk }}" data-internal="{% if comment.visibility == 'internal' %}true{% else %}false{% endif %}"><strong>{{ comment.author.display_name|default:'Former member' }}</strong> · {{ comment.version_label }} · {% if comment.visibility == 'internal' %}Team only{% else %}Team and client{% endif %}{% if comment.is_resolved %} · Resolved{% endif %}<p>{{ comment.body }}</p>
-{% for reply in comment.visible_replies %}<div class="mt-2 border-l pl-3"><strong>{{ reply.author.display_name|default:'Former member' }} · {{ reply.version_label }}</strong><p>{{ reply.body }}</p></div>{% endfor %}
-{% if group.can_comment %}<form method="post" action="{% url 'jrc_video:image_comment' workspace_id=workspace.pk post_id=post.pk version_id=entry.version.pk %}">{% csrf_token %}<input type="hidden" name="parent" value="{{ comment.pk }}"><label>Reply to Image V{{ entry.version.number }}<textarea name="body" required maxlength="10000" rows="2"></textarea></label><button>Reply</button></form>{% endif %}
-{% if group.can_resolve %}<form method="post" action="{% url 'jrc_video:image_comment' workspace_id=workspace.pk post_id=post.pk version_id=entry.version.pk %}">{% csrf_token %}<input type="hidden" name="action" value="resolve"><input type="hidden" name="comment" value="{{ comment.pk }}"><input type="hidden" name="resolved" value="{% if comment.is_resolved %}false{% else %}true{% endif %}"><button>{% if comment.is_resolved %}Reopen{% else %}Mark resolved{% endif %}</button></form>{% endif %}</article>{% empty %}<p class="text-sm text-stone-500">No comments on this version.</p>{% endfor %}
-{% if group.can_comment %}<form method="post" action="{% url 'jrc_video:image_comment' workspace_id=workspace.pk post_id=post.pk version_id=entry.version.pk %}">{% csrf_token %}<label>Comment on Image V{{ entry.version.number }}<textarea name="body" required maxlength="10000" rows="3"></textarea></label>{% if not group.external_only %}<label>Visible to <select name="visibility"><option value="internal">Team only</option><option value="external">Team and client</option></select></label>{% endif %}<button class="carousel-primary">Add comment</button></form>{% endif %}
-</details>{% endfor %}</details>{% endif %}{% endfor %}
-</section>{% endfor %}
-<script src="{% static 'jrc_video/carousel.js' %}" nonce="{{ request.csp_nonce }}"></script>
+{% elif media_item and media_group.can_trash %}
+<div class="jrc-media-strip-actions jrc-media-single-actions">
+    <details class="jrc-media-menu">
+        <summary aria-label="Video item actions">⋯</summary>
+        <div><button type="button" data-item-trash="{{ media_item.item.pk }}">Move video to Trash</button></div>
+    </details>
+</div>
+{% endif %}

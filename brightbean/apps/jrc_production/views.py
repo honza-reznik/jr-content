@@ -937,8 +937,13 @@ def content_detail(request, workspace_id, post_id):
                 .first()
                 or ""
             )
-    elif active_tab == "publish":
+    elif active_tab in ("publish", "content"):
         outputs = enabled_outputs(post)
+        if active_tab == "content":
+            from apps.jrc_video.presentation import opening_content_output
+
+            output_key = opening_content_output(outputs, output_key, request.GET.get("item", ""))
+
     elif active_tab == "thumbnails":
         from apps.jrc_thumbnails.services import video_outputs
 
@@ -1046,7 +1051,7 @@ def content_detail(request, workspace_id, post_id):
             "note": "",
             "can_view_note": True,
         }
-        for version in VideoVersion.objects.filter(video__platform_post__post=post)
+        for version in VideoVersion.all_objects.filter(video__platform_post__post=post)
         .exclude(status=VideoVersion.Status.UPLOADING)
         .select_related("uploaded_by", "video__platform_post__social_account__jrc_channel")
     )
@@ -1143,34 +1148,10 @@ def content_detail(request, workspace_id, post_id):
     history.sort(key=lambda item: item["created_at"], reverse=True)
 
     video_context = {}
-    if active_tab == "content" and post.platform_posts.exists():
-        # F5-B05 / F5-B08: video versions and the embedded player per channel.
-        from apps.jrc_video import uploads as video_uploads
-        from apps.jrc_video.models import VideoAccount, VideoProject
+    if active_tab == "content" and output:
+        from apps.jrc_video.presentation import content_panel
 
-        video_uploads.refresh_on_open(request.user, post)
-        from apps.jrc_video.presentation import content_outputs
-
-        video_cards = video_uploads.channel_cards(request.user, post, membership)
-        append_actions = {
-            card["output_key"]: card["key"]
-            for card in video_cards
-            if card["key"].startswith("append:") and card["can_upload"]
-        }
-        carousel_groups = content_outputs(post, request.user, membership)
-        for group in carousel_groups:
-            group["add_video_key"] = append_actions.get(str(group["output"].pk))
-        video_context = {
-            "carousel_groups": carousel_groups,
-            "video_cards": video_cards,
-            "video_tabs": [card for card in video_cards if not card["key"].startswith("append:")],
-            "video_open": video_uploads.opening_output(video_cards),
-            "video_accept": video_uploads.allowed_extensions_attr(),
-            "video_max_bytes": video_uploads.max_upload_bytes(),
-            # Without a synchronized project and account the sign-in would fail: say so instead.
-            "video_player_ready": VideoProject.objects.filter(workspace=workspace).exists()
-            and VideoAccount.objects.filter(user=request.user).exists(),
-        }
+        video_context = content_panel(post, request.user, membership, output, request.GET, return_to)
     approval_ctx = {}
     if active_tab == "approval":
         approval_ctx = approval_context(

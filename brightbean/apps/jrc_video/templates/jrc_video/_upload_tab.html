@@ -1,20 +1,16 @@
-{% comment %}Záložka Video: přepínač kanálu, vložený přehrávač FreeFrame, verze a Final for publishing (F5-B08); nahrání verze (F5-B05).{% endcomment %}
+{% load static %}
+{% if media_group %}
+<link rel="stylesheet" href="{% static 'jrc_video/content.css' %}">
 <div id="jrc-video" data-jrc-video
      data-status-url="{% url 'jrc_video:upload_status' workspace_id=workspace.id post_id=post.id %}"
      data-start-url="{% url 'jrc_video:upload_start' workspace_id=workspace.id post_id=post.id %}"
      data-csrf="{{ csrf_token }}" data-max-bytes="{{ video_max_bytes }}"
-     data-sso-url="{% url 'video_sso' %}" data-open-output="{{ video_open }}" data-player-ready="{{ video_player_ready|yesno:'1,0' }}">
-    <style>
-      .jrc-video-drop-root { position:relative; }
-      .jrc-video-empty-drop[hidden], [data-video-overlay][hidden] { display:none !important; }
-      .jrc-video-overlay { pointer-events:none; position:absolute; inset:0; z-index:40; padding:12px; background:#fafaf9e8; border:2px dashed var(--primary); border-radius:14px; }
-      .jrc-video-drop-fields { pointer-events:auto; position:sticky; top:12px; display:grid; grid-template-columns:1fr 1fr; gap:12px; height:min(65vh,400px); }
-      .jrc-video-drop-field { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; padding:16px; border:2px dashed var(--primary); border-radius:12px; background:var(--primary-soft); color:var(--primary-text); text-align:center; overflow-wrap:anywhere; min-width:0; }
-      .jrc-video-drop-field[data-dragging="1"] { background:var(--primary); color:var(--accent-text); border-style:solid; }
-      [data-transcript][data-dragging="1"] { outline:2px dashed var(--primary); background:var(--primary-soft); }
-      @media(max-width:639px) { .jrc-video-drop-fields { grid-template-columns:1fr; height:min(65vh,480px); } }
-    </style>
-    {% if video_cards.0.can_upload %}
+     data-sso-url="{% url 'video_sso' %}" data-open-output="{{ video_open }}" data-open-version="{{ video_version }}"
+     data-selected-output="{{ media_group.output.pk }}" data-add-video="{{ video_add.key|default:'' }}"
+     data-player-ready="{{ video_player_ready|yesno:'1,0' }}" data-carousel data-action="{{ media_action }}">
+    {% include "jrc_video/_carousel.html" %}
+    <p data-carousel-error role="alert" class="jrc-media-error" hidden></p>
+    {% if media_group.can_edit %}
     <div class="jrc-video-overlay" data-video-overlay hidden aria-hidden="true">
         <div class="jrc-video-drop-fields">
             <div class="jrc-video-drop-field" data-video-drop-kind="video"><strong data-video-drop-label></strong><span>Drop one video file</span></div>
@@ -22,39 +18,22 @@
         </div>
     </div>
     {% endif %}
-    <div class="mb-5"><h2 class="text-lg font-semibold text-stone-900">Video versions</h2><p class="mt-1 text-sm text-stone-500">Each video item has its own versions and comments. Play a version and comment at the exact time.</p><p class="mt-2 text-sm text-stone-600">To reply to a timecoded comment, open Comments inside the video player and choose Reply below the comment. On a phone, expand the Comments panel first. Replies keep the thread’s visibility.</p></div>
     <p data-video-notice role="status" aria-live="polite" class="mb-4 hidden rounded-lg px-3 py-2 text-sm"></p>
-    {% if video_tabs|length > 1 %}
-    <div role="tablist" aria-label="Outputs" class="mb-4 flex flex-wrap gap-2" data-video-tabs>
-        {% for card in video_tabs %}
-        <button type="button" role="tab" id="jrc-video-tab-{{ card.key }}" aria-controls="jrc-video-panel-{{ card.key }}" aria-selected="{% if card.key == video_open %}true{% else %}false{% endif %}" data-video-tab="{{ card.key }}"
-                class="max-w-full break-words rounded-lg border px-3 py-2 text-left text-sm font-medium focus:outline-none focus:ring-2 focus:ring-accent-300 {% if card.key == video_open %}border-accent-500 bg-accent-50 text-accent-800{% else %}border-stone-300 bg-white text-stone-700 hover:bg-stone-50{% endif %}">{{ card.label }}</button>
-        {% endfor %}
-    </div>
-    {% endif %}
     <div class="space-y-5">
-        {% for card in video_cards %}
-        <article class="rounded-xl border border-stone-200 p-4 sm:p-5{% if card.key != video_open %} hidden{% endif %}" role="tabpanel" id="jrc-video-panel-{{ card.key }}" data-video-channel="{{ card.key }}" data-upload-key="{{ card.upload_key }}" data-can-upload="{{ card.can_upload|yesno:'1,0' }}">
-            <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <h3 class="min-w-0 break-words font-semibold text-stone-900">{{ card.label }}</h3>
-                {% if card.can_upload %}
-                <div class="flex flex-wrap gap-2">
-                    <button type="button" data-video-upload class="rounded-lg bg-accent-600 px-4 py-2 text-sm font-semibold text-on-accent hover:bg-accent-700 focus:outline-none focus:ring-2 focus:ring-accent-300">{% if card.versions %}Upload version{% else %}Add video{% endif %}</button>
-                    <input type="file" data-video-file class="hidden" accept="{{ video_accept }}">
-                </div>
-                {% endif %}
-            </div>
-            {% if card.can_upload %}
-            {# Phones cannot drag a file in, so there only the Upload version button is shown (P2-B05). #}
-            <div data-video-drop{% if card.versions %} hidden{% endif %} role="group" aria-label="Drop a video file"
-                 class="jrc-video-empty-drop mt-4 hidden justify-center rounded-lg border border-dashed border-stone-300 px-4 py-6 text-center text-sm text-stone-600 sm:flex"
-                 style="overflow-wrap:anywhere">
-                Drop one video here, or choose Upload version.
-            </div>
+        {% for card in video_panels %}
+        <article class="jrc-media-layout{% if not card.versions %} jrc-media-empty{% endif %}{% if card.key != video_open %} hidden{% endif %}"
+                 data-video-channel="{{ card.key }}" data-upload-key="{{ card.upload_key }}" data-can-upload="{{ card.can_upload|yesno:'1,0' }}">
+          <div class="jrc-media-main">
+            {% if media_item and card.key == video_add.key %}
+            <button type="button" class="jrc-media-button mb-3" data-video-back>Back to item</button>
             {% endif %}
-            <div class="mt-4 hidden" data-video-player>
+            {% if card.can_upload %}
+            <div data-video-drop{% if card.versions %} hidden{% endif %} role="group" aria-label="Drop a video file"
+                 class="jrc-video-empty-drop hidden sm:flex">Drop video here</div>
+            {% endif %}
+            <p class="text-sm text-stone-500" data-video-no-upload{% if card.versions or card.can_upload %} hidden{% endif %}>No video yet.</p>
+            <div class="hidden" data-video-player>
                 <div class="hidden flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center" data-video-toolbar>
-                    <a data-video-download class="hidden w-fit rounded-lg border border-stone-300 px-3 py-1.5 text-sm font-medium text-stone-700 hover:bg-stone-50">Download version</a>
                     <span data-video-final-badge class="hidden items-center w-fit rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-800">Final for publishing</span>
                     <button type="button" data-video-final-toggle class="hidden w-fit rounded-lg border border-emerald-600 bg-white px-3 py-1.5 text-sm font-semibold text-emerald-800 hover:bg-emerald-50 focus:outline-none focus:ring-2 focus:ring-emerald-300"></button>
                 </div>
@@ -64,23 +43,28 @@
                 <p data-video-player-note class="mt-3 rounded-lg border border-dashed border-stone-300 px-4 py-6 text-center text-sm text-stone-500">{% if not video_player_ready %}The video player is not available yet for this client. Ask an administrator to synchronize video.{% endif %}</p>
                 <form method="post" action="{% url 'video_sso' %}" target="jrc-video-frame-{{ forloop.counter }}" data-video-sso class="hidden">{% csrf_token %}<input type="hidden" name="next" value=""></form>
                 <iframe name="jrc-video-frame-{{ forloop.counter }}" title="Video player for {{ card.label }}" data-video-frame allow="fullscreen" allowfullscreen
-                        class="mt-3 hidden w-full rounded-xl border border-stone-200 bg-stone-900" style="height:clamp(520px,78vh,780px)"></iframe>
+                        class="jrc-media-frame hidden"></iframe>
             </div>
             <div data-video-progress class="mt-4 hidden">
                 <div class="flex items-center justify-between gap-3 text-sm text-stone-700"><span data-video-progress-label class="min-w-0 break-words"></span><button type="button" data-video-discard class="hidden rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50">Discard</button></div>
                 <div class="mt-2 h-2 overflow-hidden rounded-full bg-stone-100" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Upload progress"><div data-video-bar class="h-2 rounded-full bg-accent-500" style="width:0%"></div></div>
             </div>
             <p data-video-error role="alert" class="mt-3 hidden rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800"></p>
-            <ol class="mt-4 space-y-2" data-video-versions>
-                <li data-video-empty class="text-sm text-stone-500">{% if card.versions %}Loading versions…{% else %}No video yet.{% endif %}</li>
-            </ol>
-            <noscript><ul>{% for v in card.versions %}<li>v{{ v.number }} · {{ v.filename }} · {{ v.uploaded_by }} · {{ v.uploaded_at }} · {{ v.status_label }}{% if v.status == 'processing' %}<p data-video-hint>Conversion runs on the server and can take several minutes.</p>{% endif %}</li>{% empty %}<li>No video yet.</li>{% endfor %}</ul><p>Enable JavaScript to play videos and manage transcripts.</p></noscript>
+          </div>
+          <aside class="jrc-media-rail" aria-label="Video versions">
+            {% if card.can_upload %}
+            <button type="button" data-video-upload class="jrc-media-primary">Upload version</button>
+            <input type="file" data-video-file class="hidden" accept="{{ video_accept }}">
+            {% endif %}
+            <h3 data-video-versions-title{% if not card.versions %} hidden{% endif %}>Versions</h3>
+            <ol data-video-versions></ol>
+            <noscript><ul>{% for v in card.versions %}<li>v{{ v.number }} · {{ v.filename }} · {{ v.uploaded_by }} · {{ v.uploaded_at }} · {{ v.status_label }}</li>{% endfor %}</ul><p>Enable JavaScript to play videos and manage transcripts.</p></noscript>
+          </aside>
         </article>
-        {% empty %}
-        <div class="rounded-xl border border-dashed border-stone-300 px-4 py-10 text-center text-sm text-stone-500">No channels yet. Add a channel before uploading a video.</div>
         {% endfor %}
     </div>
-    {% if video_cards|length > 1 and video_cards.0.can_upload %}
+    {% if media_item.item.kind == "image" %}{% include "jrc_video/_image_item.html" %}{% endif %}
+    {% if video_cards|length > 1 and media_group.can_edit %}
     {# P2-B15: “Use for another output…” – the same file as a new version of another output. #}
     <style>
       .jrc-reuse-dialog { width:min(560px, calc(100vw - 24px)); max-height:calc(100dvh - 24px); margin:auto; padding:0; border:0; border-radius:14px; box-shadow:0 20px 50px #0003; color:#292524; overflow:auto; }
@@ -140,3 +124,5 @@
     {% endif %}
 </div>
 {{ video_cards|json_script:"jrc-video-data" }}
+<script src="{% static 'jrc_video/carousel.js' %}" nonce="{{ request.csp_nonce }}"></script>
+{% endif %}

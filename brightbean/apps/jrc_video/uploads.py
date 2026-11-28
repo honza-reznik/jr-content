@@ -295,7 +295,12 @@ def start_upload(user, workspace, post, membership, *, channel, filename, size, 
                     exc,
                 )
                 last_number = (
-                    video.versions.order_by("-number").values_list("number", flat=True).first() if video else None
+                    VideoVersion.all_objects.filter(video=video)
+                    .order_by("-number")
+                    .values_list("number", flat=True)
+                    .first()
+                    if video
+                    else None
                 )
                 number = (last_number or 0) + 1
             else:
@@ -601,7 +606,9 @@ def _refresh_videos(videos, client_for):
 
 def refresh_statuses(user, post):
     """Update unfinished versions of one content from FreeFrame as ``user``. False when unreachable."""
-    videos = VideoAsset.objects.filter(platform_post__post=post, versions__status__in=UNFINISHED).distinct()
+    videos = VideoAsset.objects.filter(
+        platform_post__post=post, versions__status__in=UNFINISHED, versions__trashed_at__isnull=True
+    ).distinct()
     client = FreeFrameUserClient(user)
     return _refresh_videos(videos, lambda _video: client)
 
@@ -617,7 +624,9 @@ def refresh_on_open(user, post):
 
 def refresh_all_unfinished():
     """Worker job (F5-B08): keep conversion states current even when nobody has the Video tab open."""
-    videos = list(VideoAsset.objects.filter(versions__status__in=UNFINISHED).distinct())
+    videos = list(
+        VideoAsset.objects.filter(versions__status__in=UNFINISHED, versions__trashed_at__isnull=True).distinct()
+    )
     if not videos:
         return 0
     client = FreeFrameClient()
@@ -654,9 +663,11 @@ def _version_row(version, user, percent=None):
 def channel_cards(user, post, membership):
     """Channels of this content with their video versions, for the Video tab and the status feed."""
     from apps.jrc_production.detail_navigation import enabled_outputs
+    from apps.members.permissions import can_move_to_trash
 
     from .downloads import can_download_version
     from .player import can_mark_final
+    from .version_actions import latest_first
 
     editor = can_upload(post, membership)
     marker = can_mark_final(post, membership)
@@ -687,11 +698,27 @@ def channel_cards(user, post, membership):
                 )
             )
     for variant, video, key, label in targets:
-        rows = list(video.versions.all()) if video else []
+        rows = list(latest_first(video.versions.all(), "uploaded_at")) if video else []
+        can_trash = (
+            can_move_to_trash(post, membership) and sum(row.status != VideoVersion.Status.UPLOADING for row in rows) > 1
+        )
         percents = _progress(rows)
         versions = [_version_row(v, user, percents.get(v.pk)) for v in rows]
         for row, version in zip(rows, versions, strict=True):
+            version["action_url"] = reverse(
+                "jrc_video:version_action",
+                kwargs={"workspace_id": post.workspace_id, "post_id": post.pk, "version_id": row.pk},
+            )
+            version["poster_url"] = (
+                reverse(
+                    "jrc_video:version_poster",
+                    kwargs={"workspace_id": post.workspace_id, "post_id": post.pk, "version_id": row.pk},
+                )
+                if row.status == VideoVersion.Status.READY
+                else ""
+            )
             # P2-B15: "Use for another output…" needs the upload right and a second output.
+            version["can_trash"] = can_trash and row.status != VideoVersion.Status.UPLOADING
             version["can_reuse"] = editor and len(outputs) > 1 and row.status == VideoVersion.Status.READY
             # The same rule as the endpoint: the link is shown only where the download is allowed.
             version["download_url"] = (
@@ -732,16 +759,7 @@ def channel_cards(user, post, membership):
                     else None
                 ),
                 "versions": versions,
-                # P2-B25 (JRC-69): an uploaded video, also while it converts; not an upload still running.
-                "has_video": any(
-                    row.status in (VideoVersion.Status.PROCESSING, VideoVersion.Status.READY) for row in rows
-                ),
                 "unfinished": next((v for v in versions if v["mine"] and v["status"] == "uploading"), None),
             }
         )
     return cards
-
-
-def opening_output(cards):
-    """The output the Video tab opens on (JRC-69): the first one with a video, else the first one."""
-    return next((card["key"] for card in cards if card["has_video"]), cards[0]["key"] if cards else "")

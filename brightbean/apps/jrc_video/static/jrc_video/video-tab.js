@@ -11,29 +11,16 @@
   var csrf = root.dataset.csrf;
   var playerReady = root.dataset.playerReady === "1";
   var channels = JSON.parse(dataEl.textContent);
-  var tabs = Array.prototype.slice.call(root.querySelectorAll("[data-video-tab]"));
-  var panels = Array.prototype.slice.call(root.querySelectorAll("[data-video-channel]"));
-  // P2-B25 (JRC-69): the server picks the output to open on (the first one with a video).
-  var activeKey = panels.length ? (panels.some(function (p) { return p.dataset.videoChannel === root.dataset.openOutput; })
-    ? root.dataset.openOutput : panels[0].dataset.videoChannel) : null;
-  // Per channel: the version the person chose ("" = none yet) and the one the frame shows.
+  var panels = Array.from(root.querySelectorAll("[data-video-channel]"));
+  var activeKey = root.dataset.openOutput || null;
   var chosen = {};
   var loaded = {};
   var newest = {};
-  // A copy into an empty output needs a new panel. Keep its destination across that reload.
-  var pendingKey = "jrc-video-open:" + location.pathname;
-  try {
-    var pending = JSON.parse(sessionStorage.getItem(pendingKey) || "null");
-    sessionStorage.removeItem(pendingKey);
-    var destination = pending && channels.find(function (c) {
-      return c.key === pending.key && c.versions.some(function (v) { return v.id === pending.version; });
-    });
-    if (destination && panels.some(function (p) { return p.dataset.videoChannel === destination.key; })) {
-      activeKey = destination.key;
-      chosen[activeKey] = pending.version;
-      newest[activeKey] = destination.versions[0] && destination.versions[0].id;
-    }
-  } catch (ignored) { /* Navigation still works when browser storage is unavailable. */ }
+  if (activeKey) {
+    var initial = card(activeKey);
+    newest[activeKey] = initial?.versions[0]?.id;
+    chosen[activeKey] = byId(initial, root.dataset.openVersion)?.id || newest[activeKey];
+  }
 
   function show(el, on, display) {
     el.classList.toggle("hidden", !on);
@@ -94,37 +81,38 @@
 
   function renderRows(c, panel, selected) {
     var list = panel.querySelector("[data-video-versions]");
-    // Park the shared player before removing a discarded row.
     Array.from(list.children).forEach(function (row) {
-      if (!byId(c, row.dataset.version)) {
-        var player = row.querySelector("[data-video-player]");
-        if (player) panel.insertBefore(player, list);
-        row.remove();
-      }
+      if (!byId(c, row.dataset.version)) row.remove();
     });
-    if (!c.versions.length) list.appendChild(element("li", "No video yet.", "text-sm text-stone-500", "data-video-empty"));
     c.versions.forEach(function (v, index) {
       var row = list.querySelector('[data-version="' + CSS.escape(v.id) + '"]');
       if (!row) {
-        row = element("li", "", "rounded-lg border border-stone-200 bg-stone-50");
+        row = element("li", "", "jrc-version-tile");
         row.dataset.version = v.id;
-        var details = element("details");
-        var summary = element("summary", "", "cursor-pointer rounded-lg px-3 py-3 text-sm text-stone-800 focus:outline-none focus:ring-2 focus:ring-accent-300");
-        summary.style.overflowWrap = "anywhere";
-        summary.appendChild(element("span", "", "font-semibold", "data-version-title"));
-        summary.appendChild(element("span", "", "ml-2 rounded-full bg-emerald-100 px-2 text-xs text-emerald-800", "data-video-final-mark"));
-        summary.appendChild(element("span", "", "ml-2 text-xs", "data-video-status"));
-        summary.appendChild(element("span", "", "mt-1 block text-xs text-stone-500", "data-version-meta"));
-        // P2-B15: the same stored file as a version of another output.
-        summary.appendChild(element("span", "", "mt-1 block text-xs text-stone-500", "data-video-copied"));
-        details.appendChild(summary);
+        var read = element("button", "", "jrc-media-version-read", "data-video-read");
+        read.appendChild(element("strong", "", "", "data-version-title"));
+        read.appendChild(element("span", "", "", "data-version-meta"));
+        read.appendChild(element("span", "", "", "data-video-status"));
+        read.appendChild(element("span", "", "", "data-video-final-mark"));
+        row.appendChild(read);
+        var menu = element("details", "", "jrc-media-menu", "data-video-menu");
+        var trigger = element("summary", "⋯");
+        trigger.setAttribute("aria-label", "Actions for video version " + v.number);
+        menu.appendChild(trigger);
+        var entries = element("div");
+        entries.appendChild(element("a", "Download", "", "data-video-download"));
+        entries.appendChild(element("button", "Make latest", "", "data-video-latest"));
+        entries.appendChild(element("button", "Use for another output…", "", "data-video-reuse"));
+        entries.appendChild(element("button", "Move to Trash", "", "data-video-trash"));
+        menu.appendChild(entries);
+        row.appendChild(menu);
         var body = element("div", "", "space-y-3 border-t border-stone-200 p-3", "data-version-detail");
         body.appendChild(element("p", "", "text-sm text-stone-600", "data-video-hint"));
+        body.appendChild(element("p", "", "text-sm text-stone-600", "data-video-copied"));
         var resume = element("div", "", "flex flex-wrap gap-2", "data-version-resume");
         resume.appendChild(element("button", "Continue upload", actionClasses, "data-video-resume"));
         resume.appendChild(element("button", "Discard", actionClasses, "data-video-discard-row"));
         body.appendChild(resume);
-        body.appendChild(element("button", "Use for another output\u2026", actionClasses, "data-video-reuse"));
         var srt = element("section", "", "space-y-3 rounded-lg border border-stone-200 bg-white p-3", "data-transcript");
         srt.appendChild(element("h4", "SRT transcript", "text-sm font-semibold text-stone-900"));
         srt.appendChild(element("p", "", "break-words text-sm text-stone-600", "data-transcript-name"));
@@ -143,20 +131,15 @@
           actions.appendChild(element("button", "Delete SRT", actionClasses, "data-transcript-delete"));
         }
         srt.appendChild(actions);
-        srt.appendChild(element("button", "Close preview", "hidden " + actionClasses, "data-transcript-close"));
         var error = element("p", "", "hidden text-sm text-red-800", "data-transcript-error");
         error.setAttribute("role", "alert"); srt.appendChild(error);
         var preview = element("pre", "", "hidden max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-stone-50 p-3 text-sm", "data-transcript-text");
         preview.style.overflowWrap = "anywhere"; srt.appendChild(preview);
-        body.appendChild(srt); details.appendChild(body); row.appendChild(details);
-        details.addEventListener("toggle", function () {
-          if (details.open === (chosen[c.key] === v.id)) return;
-          if (details.open) chosen[c.key] = v.id;
-          else if (chosen[c.key] === v.id) chosen[c.key] = null;
-          render(card(c.key));
-        });
+        body.appendChild(srt);
+        row.appendChild(body);
       }
       row.dataset.status = v.status; row.dataset.mine = v.mine ? "1" : "0";
+      row.dataset.actionUrl = v.action_url;
       row.dataset.name = v.filename; row.dataset.size = String(v.size_bytes);
       row.querySelector("[data-version-title]").textContent = "v" + v.number + " · " + v.filename;
       row.querySelector("[data-version-meta]").textContent = [v.uploaded_by, v.uploaded_at, v.duration, v.resolution].filter(Boolean).join(" · ");
@@ -164,12 +147,18 @@
       copied.textContent = v.copied_from
         ? "Same file as " + v.copied_from + (v.comments_copied !== null && v.comments_copied !== undefined ? " \u00b7 comments kept" : "") : "";
       show(copied, !!v.copied_from);
+      var download = row.querySelector("[data-video-download]");
+      if (v.download_url) download.href = v.download_url;
+      else download.removeAttribute("href");
+      show(download, !!v.download_url);
+      var makeLatest = c.can_upload && index > 0 && v.status === "ready";
+      show(row.querySelector("[data-video-latest]"), makeLatest);
+      show(row.querySelector("[data-video-trash]"), !!v.can_trash);
       show(row.querySelector("[data-video-reuse]"), !!v.can_reuse);
+      show(row.querySelector("[data-video-menu]"), !!(v.download_url || makeLatest || v.can_trash || v.can_reuse));
       var status = row.querySelector("[data-video-status]");
-      status.textContent = v.status_label;
-      status.className = "ml-2 rounded-full px-2 py-0.5 text-xs " + (v.status === "ready"
-        ? "bg-emerald-100 text-emerald-800" : v.status === "failed"
-          ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800");
+      status.textContent = v.status === "ready" ? "" : v.status_label;
+      show(status, v.status !== "ready");
       var mark = row.querySelector("[data-video-final-mark]");
       mark.textContent = v.is_final ? "Final for publishing" : ""; show(mark, v.is_final);
       show(row.querySelector("[data-version-resume]"), v.mine && v.status === "uploading" && c.can_upload);
@@ -177,26 +166,30 @@
       hint.textContent = v.status === "processing" ? "Conversion runs on the server and can take several minutes. You can leave this page; the player updates when ready." : "";
       show(hint, v.status === "processing");
       var srt = row.querySelector("[data-transcript]");
-      if (srt.dataset.filename !== (v.transcript_filename || "")) show(srt.querySelector("[data-transcript-text]"), false);
+      if (srt.dataset.filename !== (v.transcript_filename || "")) setPreview(srt, false);
       srt.dataset.filename = v.transcript_filename || "";
       srt.querySelector("[data-transcript-name]").textContent = v.transcript_filename || "No transcript yet.";
       var transcriptDownload = srt.querySelector("[data-transcript-download]");
       if (v.download_url && v.transcript_filename) transcriptDownload.href = transcriptUrl(v.id);
       else {
         transcriptDownload.removeAttribute("href");
-        show(srt.querySelector("[data-transcript-text]"), false);
+        setPreview(srt, false);
       }
       ["download", "preview", "delete"].forEach(function (action) {
         var el = srt.querySelector("[data-transcript-" + action + "]");
         if (el) show(el, !!v.transcript_filename && (action === "delete" || !!v.download_url));
       });
-      show(srt.querySelector("[data-transcript-close]"), !srt.querySelector("[data-transcript-text]").classList.contains("hidden"));
-      row.querySelector("details").open = !!selected && selected.id === v.id;
+      var read = row.querySelector("[data-video-read]");
+      var isSelected = selected?.id === v.id;
+      if (isSelected) read.setAttribute("aria-current", "true");
+      else read.removeAttribute("aria-current");
+      show(row.querySelector("[data-version-detail]"), isSelected);
       if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
     });
   }
 
   function render(c) {
+    updatePoster(c);
     var panel = panelOf(c.key);
     if (!panel) return;
     var toolbar = panel.querySelector("[data-video-toolbar]");
@@ -209,20 +202,15 @@
     renderRows(c, panel, version);
     var drop = panel.querySelector("[data-video-drop]");
     if (drop) drop.hidden = c.versions.length > 0;
+    panel.querySelector("[data-video-versions-title]").hidden = !c.versions.length;
+    panel.querySelector("[data-video-no-upload]").hidden = !!c.versions.length || c.can_upload;
+    var upload = panel.querySelector("[data-video-upload]");
+    if (upload) upload.textContent = c.versions.length ? "Upload version" : "Add video";
     panel.dataset.selectedVersion = version ? version.id : "";
     panel.dataset.selectedNumber = version ? String(version.number) : "";
     var player = panel.querySelector("[data-video-player]");
-    var target = version && panel.querySelector('[data-version="' + CSS.escape(version.id) + '"] [data-version-detail]');
-    if (target && player.parentElement !== target) target.prepend(player);
     show(player, !!version);
     show(toolbar, !!(version && version.status === "ready"), "flex");
-    var download = panel.querySelector("[data-video-download]");
-    if (download) {
-      if (version && version.download_url) download.href = version.download_url;
-      else download.removeAttribute("href");
-      show(download, !!(version && version.download_url));
-    }
-
     show(badge, !!(version && version.is_final), "inline-flex");
     if (c.can_mark_final && version) {
       toggle.textContent = version.is_final ? "Remove final mark" : "Mark as final for publishing";
@@ -255,20 +243,25 @@
     else unloadFrame(c.key);
   }
 
+  function updatePoster(c) {
+    if (!playerReady || !c.key.startsWith("item:")) return;
+    var tile = root.querySelector('[data-item="' + CSS.escape(c.key.slice(5)) + '"] [data-video-poster]');
+    if (!tile) return;
+    var poster = c.versions.find(function (version) { return version.poster_url; })?.poster_url;
+    var img = tile.querySelector("img");
+    if (poster && img.getAttribute("src") !== poster) img.setAttribute("src", poster);
+    if (!poster) img.removeAttribute("src");
+    img.hidden = !poster;
+    tile.querySelector("[data-video-play-icon]").hidden = !poster;
+    tile.querySelector("[data-video-poster-label]").hidden = !!poster;
+  }
+
   function showChannel(key) {
     if (activeKey && activeKey !== key) unloadFrame(activeKey);
     activeKey = key;
     panels.forEach(function (p) { show(p, p.dataset.videoChannel === key); });
-    tabs.forEach(function (t) {
-      var on = t.dataset.videoTab === key;
-      t.setAttribute("aria-selected", on ? "true" : "false");
-      t.classList.toggle("border-accent-500", on);
-      t.classList.toggle("bg-accent-50", on);
-      t.classList.toggle("text-accent-800", on);
-      t.classList.toggle("border-stone-300", !on);
-      t.classList.toggle("bg-white", !on);
-      t.classList.toggle("text-stone-700", !on);
-    });
+    var image = root.querySelector("[data-image-item]");
+    if (image) image.hidden = !!key;
     var c = card(key);
     if (c) render(c);
   }
@@ -310,8 +303,48 @@
     }).then(function () { button.disabled = false; });
   });
 
-  tabs.forEach(function (tab) {
-    tab.addEventListener("click", function () { showChannel(tab.dataset.videoTab); });
+  root.addEventListener("click", async function (event) {
+    var button = event.target.closest("[data-video-read], [data-video-latest], [data-video-trash], [data-video-back]");
+    if (!button) return;
+    if (button.hasAttribute("data-video-back")) {
+      if (!window.jrcAutosave || await window.jrcAutosave.canLeave()) showChannel(root.dataset.openOutput || null);
+      return;
+    }
+    var panel = button.closest("[data-video-channel]");
+    var key = panel.dataset.videoChannel;
+    var row = button.closest("[data-version]");
+    var id = row.dataset.version;
+    if (button.hasAttribute("data-video-read")) {
+      chosen[key] = id;
+      render(card(key));
+      return;
+    }
+    var trash = button.hasAttribute("data-video-trash");
+    if (trash && !(await window.jrcUI.confirm("Move this version to Trash?"))) return;
+    if (window.jrcAutosave && !(await window.jrcAutosave.canLeave())) return;
+    button.disabled = true;
+    try {
+      var response = await fetch(row.dataset.actionUrl, {
+        method: "POST", credentials: "same-origin",
+        headers: { "X-CSRFToken": csrf, "Content-Type": "application/json" },
+        body: JSON.stringify({action: trash ? "trash" : "latest"})
+      });
+      var data = await response.json();
+      if (!response.ok || response.redirected) throw new Error(data.error || "The version could not be updated.");
+      button.closest("details").open = false;
+      if (trash) {
+        window.jrcUI.flash({title: data.message, tone: "success", trashUndo: data.undo});
+      } else {
+        window.jrcUI.toast({title: data.message, tone: "success"});
+      }
+      var url = new URL(location.href);
+      url.searchParams.delete("version");
+      if (!trash && window.jrcTabs) {
+        history.replaceState(history.state, "", url);
+        await window.jrcTabs.reload();
+      } else location.replace(url);
+    } catch (error) { finalError(panel, error.message); }
+    finally { button.disabled = false; }
   });
 
   async function transcriptRequest(target, method, body) {
@@ -332,12 +365,11 @@
       var v = byId(card(row.closest("[data-video-channel]").dataset.videoChannel), row.dataset.version);
       var preview = section.querySelector("[data-transcript-text]");
       if (method === "GET") {
-        preview.textContent = data.text; show(preview, true);
-        show(section.querySelector("[data-transcript-close]"), true);
+        preview.textContent = data.text; setPreview(section, true);
       }
       else {
         v.transcript_filename = data.filename;
-        show(preview, false);
+        setPreview(section, false);
         render(card(row.closest("[data-video-channel]").dataset.videoChannel));
         root.dispatchEvent(new CustomEvent("jrc-video:refresh"));
       }
@@ -348,25 +380,33 @@
     var target = event.target.closest("button");
     if (!target) return;
     if (target.hasAttribute("data-transcript-pick")) target.closest("[data-transcript]").querySelector("[data-transcript-file]").click();
-    if (target.hasAttribute("data-transcript-close")) closePreview(target.closest("[data-transcript]"));
-    if (target.hasAttribute("data-transcript-preview")) transcriptRequest(target, "GET");
+    if (target.hasAttribute("data-transcript-preview")) {
+      var section = target.closest("[data-transcript]");
+      if (target.getAttribute("aria-expanded") === "true") setPreview(section, false);
+      else transcriptRequest(target, "GET");
+    }
     if (target.hasAttribute("data-transcript-delete")) transcriptRequest(target, "DELETE");
   });
-  function closePreview(section) {
-    show(section.querySelector("[data-transcript-text]"), false);
-    show(section.querySelector("[data-transcript-close]"), false);
-    section.querySelector("[data-transcript-preview]").focus();
+  function setPreview(section, visible) {
+    show(section.querySelector("[data-transcript-text]"), visible);
+    var button = section.querySelector("[data-transcript-preview]");
+    button.textContent = visible ? "Close text" : "Preview text";
+    button.setAttribute("aria-expanded", String(visible));
   }
   function escapePreview(event) {
     if (event.key !== "Escape" || !root.isConnected || document.querySelector("dialog[open]")) return;
     root.querySelectorAll("[data-transcript]").forEach(function (section) {
-      if (!section.querySelector("[data-transcript-text]").classList.contains("hidden")) closePreview(section);
+      if (!section.querySelector("[data-transcript-text]").classList.contains("hidden")) {
+        setPreview(section, false);
+        if (section.offsetParent) section.querySelector("[data-transcript-preview]").focus();
+      }
     });
   }
-  document.addEventListener("keydown", escapePreview);
+  var panelLifetime = new AbortController();
+  document.addEventListener("keydown", escapePreview, {signal: panelLifetime.signal});
   document.addEventListener("jrc:panel-unload", function unloadPreview(event) {
     if (event.detail && event.detail.panel && !event.detail.panel.contains(root)) return;
-    document.removeEventListener("keydown", escapePreview);
+    panelLifetime.abort();
     document.removeEventListener("jrc:panel-unload", unloadPreview);
   });
   root.addEventListener("jrc-video:srt", function (event) {
@@ -390,32 +430,9 @@
     channels.forEach(render);
   });
 
-  // P2-B15: after “Use for another output…” the page shows the output that got the video.
   root.addEventListener("jrc-video:show", function (event) {
-    var key = event.detail && event.detail.key;
-    // Reuse actions still address an output; resolve the returned version to its stable item.
-    if (key) {
-      var target = channels.find(function (c) {
-        return c.output_key === key && c.versions.some(function (v) { return v.id === event.detail.version; });
-      });
-      if (target) {
-        key = target.key;
-        // An empty output gained its first item; its player panel does not exist yet.
-        if (!panelOf(key)) {
-          try { sessionStorage.setItem(pendingKey, JSON.stringify({key: key, version: event.detail.version})); }
-          catch (ignored) { /* Keep the new item reachable even without browser storage. */ }
-          location.reload(); return;
-        }
-      }
-    }
-    if (key && panelOf(key)) {
-      var c = card(key);
-      chosen[key] = event.detail.version || (c && c.versions[0] && c.versions[0].id);
-      showChannel(key);
-      var tab = tabs.filter(function (t) { return t.dataset.videoTab === key; })[0];
-      if (tab) tab.focus();
-    }
+    var key = event.detail.key;
+    if (panelOf(key)) showChannel(key);
   });
-
   if (activeKey) showChannel(activeKey);
 })();

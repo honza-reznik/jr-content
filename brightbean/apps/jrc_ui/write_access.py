@@ -112,7 +112,7 @@ _rules(
 _rules("jrc_texts", "script concept concept_to_script version_name version_action", domain="service")
 _rules(
     "jrc_video",
-    "upload_start upload_part upload_complete upload_abort video_final transcript version_duplicate items_action",
+    "upload_start upload_part upload_complete upload_abort video_final transcript version_duplicate version_action items_action",
     domain="service",
 )
 _rules("jrc_video", "image_comment", domain="service", comment=True)

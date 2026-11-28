@@ -1,63 +1,116 @@
 (function () {
   "use strict";
-  const roots = document.querySelectorAll("[data-carousel]");
-  for (const root of roots) {
-    let dragged = null, busy = false;
-    const list = root.querySelector("ol");
-    const error = root.querySelector("[data-carousel-error]");
-    async function save(body) {
-      if (busy) return false;
-      busy = true;
-      error.textContent = "";
-      const data = new FormData();
-      Object.entries(body).forEach(([key, values]) => (Array.isArray(values) ? values : [values]).forEach(value => data.append(key, value)));
-      try {
-        if (window.jrcAutosave && !(await window.jrcAutosave.canLeave())) return false;
-        const headers = {"X-CSRFToken": root.dataset.csrf};
-        headers.Accept = "application/json";
-        const response = await fetch(root.dataset.action, {method: "POST", body: data, credentials: "same-origin", headers});
-        if (!response.ok || (body.action === "reorder" && response.status !== 204)) {
-          const details = response.headers.get("Content-Type")?.includes("application/json") ? await response.json() : null;
-          throw new Error(details?.error || "The items could not be updated. Reload and try again.");
-        }
-        if (body.action === "trash") {
-          const result = await response.json();
-          window.jrcUI.flash({ title: result.message, tone: "success", trashUndo: result.undo });
-        }
-        // Rebuild item labels, players, upload targets and the detail's stage together.
-        location.reload();
-        return true;
-      } catch (failure) { window.jrcUI.message(error, failure.message, "error"); return false; }
-      finally { busy = false; }
+  const root = document.querySelector("[data-carousel]");
+  if (!root) return;
+  const list = root.querySelector(".jrc-media-items");
+  const lifetime = new AbortController();
+  let dragged = null;
+  let busy = false;
+
+  async function save(body) {
+    if (busy) return false;
+    busy = true;
+    const data = new FormData();
+    for (const [key, values] of Object.entries(body)) {
+      for (const value of Array.isArray(values) ? values : [values]) data.append(key, value);
     }
-    async function move(item, before) {
-      if (busy) return;
-      const previous = [...list.children];
-      list.insertBefore(item, before);
-      if (!(await save({action: "reorder", order: [...list.querySelectorAll("[data-item]")].map(el => el.dataset.item)}))) previous.forEach(el => list.append(el));
-      item.focus();
-    }
-    root.addEventListener("click", async event => {
-      const target = event.target.closest("button");
-      if (!target) return;
-      if (target.dataset.openVideo) {
-        document.getElementById("jrc-video").dispatchEvent(new CustomEvent("jrc-video:show", {detail: {key: target.dataset.openVideo}}));
-        document.getElementById("jrc-video").scrollIntoView({block: "start", behavior: "smooth"});
+    try {
+      if (window.jrcAutosave && !(await window.jrcAutosave.canLeave())) return false;
+      const response = await fetch(root.dataset.action, {
+        method: "POST", body: data, credentials: "same-origin",
+        headers: {"X-CSRFToken": root.dataset.csrf, Accept: "application/json"}
+      });
+      if (!response.ok || response.redirected || (body.action === "reorder" && response.status !== 204)) {
+        const result = response.headers.get("Content-Type")?.includes("application/json") ? await response.json() : null;
+        throw new Error(result?.error || "The items could not be updated. Reload and try again.");
       }
-      const item = target.closest("[data-item]");
-      if (!item) return;
-      if (target.hasAttribute("data-item-up") && item.previousElementSibling) move(item, item.previousElementSibling);
-      if (target.hasAttribute("data-item-down") && item.nextElementSibling) move(item, item.nextElementSibling.nextElementSibling);
-      if (target.hasAttribute("data-item-trash") && await window.jrcUI.confirm("Move this item and its versions to Trash?")) save({action: "trash", item: item.dataset.item});
-    });
-    root.addEventListener("keydown", event => {
-      const item = event.target.closest("[draggable=true]");
-      if (!item || !event.altKey || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+      if (body.action === "trash") {
+        const result = await response.json();
+        window.jrcUI.flash({title: result.message, tone: "success", trashUndo: result.undo});
+      }
+      // Stage, publishing and the Trash count can all change with these edits.
+      const url = new URL(location.href);
+      url.searchParams.set("output", root.dataset.selectedOutput);
+      location.replace(url);
+      return true;
+    } catch (error) {
+      window.jrcUI.message(root.querySelector("[data-carousel-error]"), error.message, "error");
+      return false;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function move(item, before) {
+    if (busy) return;
+    const previous = [...list.children];
+    list.insertBefore(item, before);
+    if (!(await save({action: "reorder", order: [...list.children].map(row => row.dataset.item)}))) {
+      previous.forEach(row => list.append(row));
+      item.querySelector("a").focus();
+    }
+  }
+
+  root.addEventListener("click", async event => {
+    const target = event.target.closest("button");
+    if (!target) return;
+    if (target.dataset.openVideo) {
+      if (window.jrcAutosave && !(await window.jrcAutosave.canLeave())) return;
+      target.closest("details").open = false;
+      root.dispatchEvent(new CustomEvent("jrc-video:show", {detail: {key: target.dataset.openVideo}}));
+      root.querySelector("[data-video-channel]:not(.hidden) [data-video-upload]")?.focus();
+      return;
+    }
+    if (target.hasAttribute("data-image-version-trash")) {
       event.preventDefault();
-      if (["ArrowLeft", "ArrowUp"].includes(event.key) && item.previousElementSibling) move(item, item.previousElementSibling);
-      if (["ArrowRight", "ArrowDown"].includes(event.key) && item.nextElementSibling) move(item, item.nextElementSibling.nextElementSibling);
+      if (await window.jrcUI.confirm("Move this version to Trash?")) target.form.requestSubmit(target);
+      return;
+    }
+    if (target.dataset.itemTrash) {
+      if (await window.jrcUI.confirm("Move this item and its versions to Trash?")) {
+        save({action: "trash", item: target.dataset.itemTrash});
+      }
+      return;
+    }
+    const item = target.closest("[data-item]");
+    if (!item) return;
+    if (target.hasAttribute("data-item-up") && item.previousElementSibling) move(item, item.previousElementSibling);
+    if (target.hasAttribute("data-item-down") && item.nextElementSibling) move(item, item.nextElementSibling.nextElementSibling);
+  });
+
+  function closeMenus(except) {
+    root.querySelectorAll(".jrc-media-menu[open]").forEach(menu => {
+      if (menu !== except) menu.open = false;
     });
-    root.addEventListener("dragstart", event => { dragged = event.target.closest("[draggable=true]"); if (dragged) {event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", dragged.dataset.item);} });
+  }
+  document.addEventListener("click", event => closeMenus(event.target.closest(".jrc-media-menu")), {signal: lifetime.signal});
+  root.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      const menu = event.target.closest(".jrc-media-menu[open]");
+      closeMenus();
+      if (menu) menu.querySelector("summary").focus();
+    }
+    const item = event.target.closest("[data-item][draggable=true]");
+    if (!item || !event.altKey) return;
+    if (["ArrowLeft", "ArrowUp"].includes(event.key) && item.previousElementSibling) {
+      event.preventDefault();
+      move(item, item.previousElementSibling);
+    }
+    if (["ArrowRight", "ArrowDown"].includes(event.key) && item.nextElementSibling) {
+      event.preventDefault();
+      move(item, item.nextElementSibling.nextElementSibling);
+    }
+  });
+
+  if (list) {
+    list.addEventListener("dragstart", event => {
+      dragged = event.target.closest("[data-item][draggable=true]");
+      if (dragged) {
+        closeMenus();
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", dragged.dataset.item);
+      } else event.preventDefault();
+    });
     list.addEventListener("dragover", event => { if (dragged) event.preventDefault(); });
     list.addEventListener("drop", event => {
       if (!dragged) return;
@@ -69,6 +122,10 @@
       }
       dragged = null;
     });
-    root.addEventListener("dragend", () => { dragged = null; });
+    list.addEventListener("dragend", () => { dragged = null; });
   }
+
+  document.addEventListener("jrc:panel-unload", event => {
+    if (!event.detail?.panel || event.detail.panel.contains(root)) lifetime.abort();
+  }, {signal: lifetime.signal});
 })();
