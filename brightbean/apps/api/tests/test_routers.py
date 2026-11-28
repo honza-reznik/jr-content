@@ -773,7 +773,7 @@ class TestProposedPublishAt:
         # A committed schedule supersedes the proposal — they never coexist.
         assert body["proposed_publish_at"] is None
 
-    def test_patch_proposed_on_scheduled_post_is_dropped(self, client_with_token, social_account):
+    def test_patch_proposed_on_scheduled_post_is_refused(self, client_with_token, social_account):
         when = (timezone.now() + timedelta(hours=3)).isoformat()
         pid = client_with_token.post(
             "/api/v1/posts/",
@@ -787,12 +787,17 @@ class TestProposedPublishAt:
             ),
             content_type="application/json",
         ).json()["id"]
+        before = Post.objects.get(pk=pid)
+        # P2-B42: a proposal cannot replace a publication schedule. The PATCH is refused as a
+        # whole (the caption sent with it is not saved either) instead of answering 200 unchanged.
         r = client_with_token.patch(
             f"/api/v1/posts/{pid}",
-            data=json.dumps({"proposed_publish_at": self._WHEN}),
+            data=json.dumps({"proposed_publish_at": self._WHEN, "caption": "changed"}),
             content_type="application/json",
         )
-        assert r.status_code == 200, r.content
-        body = r.json()
-        assert body["scheduled_at"] is not None
-        assert body["proposed_publish_at"] is None
+        assert r.status_code == 409, r.content
+        assert r.json()["detail"] == "This content already has a publication schedule. Change it in Publish."
+        post = Post.objects.get(pk=pid)
+        assert post.scheduled_at == before.scheduled_at
+        assert post.proposed_publish_at is None
+        assert post.caption == "hi"

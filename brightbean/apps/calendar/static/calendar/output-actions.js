@@ -323,6 +323,14 @@ window.jrcCalendarActions = (root, { refresh }) => {
         dataTransfer.setDragImage?.(element, 20, 12);
         dataTransfer.setData('text/plain', '');
       },
+      onChoose(event) {
+        // The hidden ghost leaves the source cell. Keep its row in place so the
+        // hour or day under the pointer does not change in the middle of the drag.
+        event.from.style.minHeight = `${event.from.getBoundingClientRect().height}px`;
+      },
+      onUnchoose(event) {
+        event.from.style.removeProperty('min-height');
+      },
       onStart(event) {
         dragged = true;
         dragMarker = document.createComment('calendar drag origin');
@@ -332,7 +340,7 @@ window.jrcCalendarActions = (root, { refresh }) => {
       },
       onMove(event) {
         clearDropTarget();
-        if (busy || touchSelecting && lastPointerType === 'touch') return false;
+        if (busy || touchSelecting && lastPointerType === 'touch' && heldOutput !== event.dragged) return false;
         if (!event.to.dataset.dropDate && !event.to.dataset.dropDatetime) return false;
         dropTarget = event.to;
         dropTarget.classList.add('cal-drop-active');

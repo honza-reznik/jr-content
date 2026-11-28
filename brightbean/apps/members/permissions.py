@@ -11,23 +11,31 @@ def require_authored_content(permissions, user_id, author_id):
         raise PermissionDenied("You cannot change this content.")
 
 
-def can_schedule(membership):
-    """Who may plan content to go out: set its publication date, schedule, queue or publish it now (P1-B32).
-
-    The one rule for every planning path: JR detail (Set date) and board (Ready), composer (Schedule,
-    Publish now, Add to queue / Prioritise, chip), calendar (drag, re-timing, bulk Publish), CSV import
-    with dates, REST and MCP. It needs ``publish_directly``; a viewer never plans, even with a custom
-    role. ``membership`` may also be an API key's membership: the plain key shim has no
-    ``workspace_role`` and its permissions already are the key's grants AND the issuer's. Whether the
-    copy itself may go out yet is decided separately by the approval workflow (``release_blocker``).
-    """
-    if not membership or getattr(membership, "workspace_role", None) == "viewer":
-        return False
+def _active_workspace_member(membership):
     user = getattr(membership, "user", None)
     workspace = getattr(membership, "workspace", None)
-    if user is None or not user.is_active or workspace is None or workspace.is_archived:
+    return user is not None and user.is_active and workspace is not None and not workspace.is_archived
+
+
+def can_schedule(membership):
+    """Allow scheduling, queueing or immediate publication on team paths, including REST and MCP.
+
+    The approval workflow decides whether the output itself may go out (``release_blocker``).
+    A date-only calendar or detail edit uses ``can_change_dates``.
+    """
+    if not _active_workspace_member(membership) or getattr(membership, "workspace_role", None) in {"client", "viewer"}:
         return False
     return bool(membership.effective_permissions.get("publish_directly", False))
+
+
+def can_change_dates(membership, post):
+    """Allow date-only edits by the client or a team member who can plan this content."""
+    if not _active_workspace_member(membership) or membership.workspace.pk != post.workspace_id:
+        return False
+    return membership.workspace_role == "client" or (
+        can_schedule(membership)
+        and (membership.user_id == post.author_id or membership.effective_permissions.get("edit_others_posts", False))
+    )
 
 
 def is_planned(platform_post):

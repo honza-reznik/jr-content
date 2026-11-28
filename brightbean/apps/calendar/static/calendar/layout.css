@@ -86,10 +86,12 @@
 .calendar-bulk button:hover, .calendar-bulk button:focus-visible { background: #ffffff33; }
 .calendar-date-dialog label { display: block; margin: 8px 0; font-size: 13px; }
 @media (max-width: 767px) {
-    .calendar-output--agenda { -webkit-touch-callout: none; user-select: none; }
+    .calendar-output--agenda, .calendar-output--day { -webkit-touch-callout: none; user-select: none; }
+    .calendar-day-grid .post-chip { min-height: 44px; }
     .calendar-output--agenda .calendar-output-link { flex-wrap: wrap; padding-block: 3px; }
     .calendar-output--agenda .calendar-output-title { flex: 1 0 100%; order: 1; }
     .calendar-output--agenda .calendar-stage-label { margin-left: auto; }
-    .calendar-output--agenda .calendar-output-menu-button { width: 40px; min-height: 44px; }
+    .calendar-output--agenda .calendar-output-menu-button,
+    .calendar-output--day .calendar-output-menu-button { width: 40px; min-height: 44px; }
     .calendar-bulk button { min-height: 44px; }
 }

@@ -153,6 +153,68 @@ class ProposedPublishAtSaveTests(TestCase):
         output.refresh_from_db()
         self.assertIsNone(output.publication_timing.at)
 
+    def _post_with_output_date(self, proposed=PROPOSED_LOCAL):
+        post = create_post(
+            workspace=self.ws,
+            social_account=self.sa,
+            caption="body",
+            status="draft",
+            proposed_publish_at=proposed,
+            author=self.user,
+        )
+        output = post.platform_posts.get()
+        output.proposed_publish_at = PROPOSED_LOCAL + timedelta(days=2)
+        output.save(update_fields=["proposed_publish_at"])
+        return post, output
+
+    def _save_with_panel(self, post, action, panel_time="09:00"):
+        return self.client.post(
+            self._edit_save_url(post.id),
+            data={
+                "action": action,
+                "caption": "body",
+                "tags": "",
+                "selected_accounts": str(self.sa.id),
+                "scheduled_date": "2027-09-01",
+                "scheduled_time": panel_time,
+            },
+        )
+
+    def test_unchanged_panel_keeps_the_outputs_own_dates(self):
+        # P2-B42: the panel is pre-filled with the shared proposal. Saving it untouched must not
+        # clear a date moved for one output alone (e.g. Instagram dragged to Friday in the calendar).
+        self.ws.approval_workflow_mode = "optional"
+        self.ws.save(update_fields=["approval_workflow_mode"])
+        for action in ("save_draft", "submit_for_approval"):
+            with self.subTest(action=action):
+                post, output = self._post_with_output_date()
+                resp = self._save_with_panel(post, action)
+                self.assertIn(resp.status_code, (200, 204, 302))
+                post.refresh_from_db()
+                output.refresh_from_db()
+                self.assertEqual(post.proposed_publish_at, PROPOSED_LOCAL)
+                self.assertEqual(output.proposed_publish_at, PROPOSED_LOCAL + timedelta(days=2))
+
+    def test_panel_shows_minutes_so_stored_seconds_count_as_unchanged(self):
+        stored = PROPOSED_LOCAL + timedelta(seconds=30)
+        post, output = self._post_with_output_date(proposed=stored)
+        resp = self._save_with_panel(post, "save_draft")
+        self.assertIn(resp.status_code, (200, 204, 302))
+        post.refresh_from_db()
+        output.refresh_from_db()
+        self.assertEqual(post.proposed_publish_at, stored)
+        self.assertEqual(output.proposed_publish_at, PROPOSED_LOCAL + timedelta(days=2))
+
+    def test_changed_panel_replaces_the_outputs_own_dates(self):
+        post, output = self._post_with_output_date()
+        resp = self._save_with_panel(post, "save_draft", panel_time="10:00")
+        self.assertIn(resp.status_code, (200, 204, 302))
+        post.refresh_from_db()
+        output.refresh_from_db()
+        self.assertEqual(post.proposed_publish_at, PROPOSED_LOCAL + timedelta(hours=1))
+        self.assertIsNone(output.proposed_publish_at)
+        self.assertEqual(output.publication_timing.at, PROPOSED_LOCAL + timedelta(hours=1))
+
     def test_schedule_clears_proposed_and_sets_scheduled(self):
         post = create_post(
             workspace=self.ws,

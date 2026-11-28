@@ -24,7 +24,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from apps.approvals import comments as comment_services
 from apps.approvals.edits import review_return_hint, review_return_notice
 from apps.approvals.models import ApprovalAction, PostComment
-from apps.calendar.drag import change_output_proposal, drop_refusal
+from apps.calendar.drag import change_output_date, drop_refusal
 from apps.composer.managers import with_content_item_counts
 from apps.composer.models import PlatformPost, Post
 from apps.composer.output_formats import OutputFormat
@@ -72,6 +72,7 @@ from .services import (
     initial_stages,
     latest_phase_tab,
     mark_published_manually,
+    may_edit_shared_proposal,
     move_content,
     output_options,
     parse_output_choice,
@@ -647,8 +648,8 @@ def rename(request, workspace_id, post_id):
 def proposed_date(request, workspace_id, post_id):
     post = get_object_or_404(Post, pk=post_id, workspace_id=workspace_id)
     membership = content_membership(post.workspace, request.user)
-    if not can_rename_content(post, membership):
-        raise PermissionDenied("You cannot edit this content.")
+    if not may_edit_shared_proposal(post, membership):
+        raise PermissionDenied("You cannot change this publication date.")
     form = ProposedDateForm(request.POST)
     with timezone.override(ZoneInfo(post.workspace.effective_timezone)):
         if not form.is_valid():
@@ -797,14 +798,19 @@ def content_detail(request, workspace_id, post_id):
     date_form = None
     date_target = ""
     date_error = ""
-    if request.method == "POST" and request.POST.get("action") in {"set_date", "change_proposed_output_date"}:
-        if not can_schedule(membership):
+    action = request.POST.get("action")
+    if request.method == "POST" and action in {"set_date", "change_proposed_output_date", "change_output_date"}:
+        if action == "set_date" and not can_schedule(membership):
             raise PermissionDenied("You cannot schedule content.")
         active_tab = "publish"
         try:
             variant = get_object_or_404(PlatformPost, pk=request.POST.get("platform_post"), post=post)
         except ValidationError:
             raise Http404 from None
+        if action != "set_date" and (refusal := drop_refusal(variant, membership, date_only=True)):
+            status, message = refusal
+            if status == 403:
+                raise PermissionDenied(message)
         date_target = str(variant.pk)
         output_key = date_target
         date_form = PublicationDateForm(request.POST, auto_id=f"date-{variant.pk}-%s")
@@ -813,18 +819,20 @@ def content_detail(request, workspace_id, post_id):
         if valid:
             try:
                 value = date_form.cleaned_data["scheduled_at"]
-                if request.POST["action"] == "change_proposed_output_date":
-                    change_output_proposal(variant, membership, value)
-                else:
+                if action == "set_date":
                     set_publication_date(post, variant.pk, request.user, value)
+                else:
+                    change_output_date(
+                        variant, membership, value, proposal_only=action == "change_proposed_output_date"
+                    )
             except ValidationError as exc:
                 date_error = " ".join(exc.messages)
             else:
                 messages.success(
                     request,
-                    "Proposed date saved."
-                    if request.POST["action"] == "change_proposed_output_date"
-                    else "Publication date saved. Publish this channel manually at the planned time.",
+                    "Publication date saved. Publish this channel manually at the planned time."
+                    if action == "set_date"
+                    else "Publication date updated.",
                 )
                 return redirect(request.path + tab_query("publish", output=variant.pk, return_to=return_to))
     elif request.method == "POST" and request.POST.get("action") in {"add_channel", "remove_channel"}:
@@ -1159,6 +1167,25 @@ def content_detail(request, workspace_id, post_id):
         )
     publish_channels = []
     can_publish = can_publish_directly(membership)
+    can_edit_proposal = may_edit_shared_proposal(post, membership) and can_change_proposal(post)
+    change_date_url = ""
+    if membership.workspace_role == "client" and not can_edit_proposal:
+        timing = post.publication_timing
+        target = next(
+            (
+                variant
+                for variant in post.platform_posts.all()
+                if timing.at is not None
+                and variant.publication_timing == timing
+                and drop_refusal(variant, membership, date_only=True) is None
+            ),
+            None,
+        )
+        if target:
+            change_date_url = (
+                tab_query("publish", output=target.pk, return_to=return_to)
+                + f"&change_date=1#publication-date-{target.pk}"
+            )
     if active_tab == "publish":
         from apps.jrc_video.presentation import content_outputs
 
@@ -1198,6 +1225,12 @@ def content_detail(request, workspace_id, post_id):
                 and getattr(getattr(account, "jrc_channel", None), "is_enabled", False)
                 and account.jrc_channel.kind in {"manual", "custom"}
             )
+            date_action = ""
+            if proposed_date or (membership.workspace_role == "client" and scheduled_at):
+                if drop_refusal(variant, membership, date_only=True) is None:
+                    date_action = "change_proposed_output_date" if proposed_date else "change_output_date"
+            elif may_schedule and not schedule_blocker:
+                date_action = "set_date"
             missing = missing_for_publication(variant, caption=caption, video=video)
             download_missing = missing_for_publication(variant, caption=caption, video=video, download=True)
             publish_channels.append(
@@ -1208,15 +1241,13 @@ def content_detail(request, workspace_id, post_id):
                     "caption": caption,
                     "scheduled_at": scheduled_at,
                     "scheduled_label": (scheduled_at.strftime("%b %-d, %Y · %-I:%M %p %Z") if scheduled_at else ""),
-                    "can_schedule": (
-                        drop_refusal(variant, membership, date_only=True) is None
-                        if proposed_date
-                        else may_schedule and not schedule_blocker
-                    ),
+                    "can_schedule": bool(date_action),
+                    "date_action": date_action,
                     "proposed_date": proposed_date,
                     "can_commit_proposed_date": proposed_date and may_schedule and not schedule_blocker,
                     "schedule_blocker": schedule_blocker if may_schedule and publication is None else "",
-                    "date_open": date_target == str(variant.pk),
+                    "date_open": date_target == str(variant.pk)
+                    or (request.GET.get("change_date") == "1" and variant == output),
                     "date_error": date_error if date_target == str(variant.pk) else "",
                     "date_form": date_form
                     if date_target == str(variant.pk)
@@ -1296,7 +1327,8 @@ def content_detail(request, workspace_id, post_id):
             else False,
             "can_view_internal_notes": can_view_internal_notes,
             "can_edit_posts": text_services.can_edit_text(post, membership),
-            "can_edit_proposal": can_rename_content(post, membership) and can_change_proposal(post),
+            "can_edit_proposal": can_edit_proposal,
+            "change_date_url": change_date_url,
             "comments": comments,
             "can_resolve_comments": can_moderate_comments(membership),
             "can_comment": can_comment(membership),

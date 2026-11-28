@@ -286,7 +286,7 @@ def test_calendar_date_only_chip_and_legacy_reschedule_keep_their_permissions(se
     for status, copy in copies.items():
         expected = _expected_drop(mode, role, status)
         if html:
-            assert (f'data-platform-post-id="{copy.pk}"' in html) == (role in PLANNERS), (status, "chip")
+            assert (f'data-platform-post-id="{copy.pk}"' in html) == (role in PLANNERS | {"client"}), (status, "chip")
         target = (day + timedelta(days=1)).isoformat() + "T15:00:00"
         response = client.post(
             f"/workspace/{workspace.pk}/calendar/reschedule/",

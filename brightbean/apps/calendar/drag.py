@@ -8,7 +8,7 @@ from django.db.models import Case, F, Q, When
 from django.db.models.functions import Coalesce
 
 from apps.composer.models import PlatformPost
-from apps.members.permissions import can_schedule, can_unschedule, content_delete_blocker, is_planned
+from apps.members.permissions import can_change_dates, can_schedule, can_unschedule, content_delete_blocker, is_planned
 
 # Statuses a calendar drop promotes to ``scheduled`` (implicit schedule / retry) rather than merely
 # re-timing; that promotion also has to pass the approval workflow.
@@ -16,23 +16,25 @@ IMPLICIT_SCHEDULE_STATUSES = ("draft", "failed")
 
 
 def drop_refusal(pp, membership, *, date_only=False):
-    """Check editing and planning rights for a drag or the older schedule/retry action.
+    """Check date-change rights or validate an authorized legacy schedule/retry.
 
     The calendar changes dates without releasing an output. An explicit schedule/retry
-    action uses the approval gate and the endpoint also checks publication requirements.
+    action uses the approval gate. Its endpoint checks planning rights and publication requirements.
     """
     if not pp.is_reschedulable:
         return 400, "Post cannot be rescheduled in its current status."
-    if date_only and not getattr(getattr(pp.social_account, "jrc_channel", None), "is_enabled", False):
-        return 400, "Choose an output on an enabled channel."
+    if date_only:
+        if not can_change_dates(membership, pp.post):
+            return 403, "You do not have permission to change this output's publication date."
+        if not getattr(getattr(pp.social_account, "jrc_channel", None), "is_enabled", False):
+            return 400, "Choose an output on an enabled channel."
+        if membership.workspace_role == "client" and not pp.publication_timing.at:
+            return 400, "This output does not have a publication date yet."
+        return None
     permissions = membership.effective_permissions if membership else {}
     if pp.post.author_id != getattr(membership, "user_id", None) and not permissions.get("edit_others_posts", False):
         return 403, "Permission denied."
-    if not can_schedule(membership):
-        if date_only:
-            return 403, "You do not have permission to change this output's publication date."
-        return 403, "You do not have permission to schedule this post."
-    if not date_only and pp.status in IMPLICIT_SCHEDULE_STATUSES and pp.can_transition_to("scheduled"):
+    if pp.status in IMPLICIT_SCHEDULE_STATUSES and pp.can_transition_to("scheduled"):
         from apps.composer.services import require_release_allowed
 
         try:
@@ -90,27 +92,33 @@ def can_bulk_publish(output, membership):
     )
 
 
-def change_output_proposal(output, membership, new_dt):
-    """Update an existing proposal from Publish, with the same rights as a drop."""
+def change_output_date(output, membership, new_dt, *, proposal_only=False):
+    """Update an existing date from Publish, with the same rights as a drop."""
     from django.core.exceptions import PermissionDenied, ValidationError
     from django.db import transaction
+    from django.utils import timezone
 
     from apps.composer.services import lock_copies
 
     with transaction.atomic():
-        copies = lock_copies([output.post_id], [output.pk])
-        if not copies or not copies[0].publication_timing.proposed:
-            raise ValidationError("This output's proposed date changed. Refresh and try again.")
-        locked = copies[0]
+        copies = lock_copies([output.post_id])
+        locked = next((copy for copy in copies if copy.pk == output.pk), None)
+        if locked is None:
+            raise ValidationError("This output is no longer available. Refresh and try again.")
         if refusal := drop_refusal(locked, membership, date_only=True):
             status, message = refusal
             raise (PermissionDenied if status == 403 else ValidationError)(message)
+        timing = locked.publication_timing
+        if not timing.at or (proposal_only and not timing.proposed):
+            raise ValidationError("This output's publication date changed. Refresh and try again.")
+        if new_dt <= timezone.now():
+            raise ValidationError("Choose a future publication date and time.")
         change_output_dates([locked], new_dt)
 
 
 def change_output_dates(outputs, new_dt):
     """Change locked outputs only. A proposed date does not queue publication."""
-    from apps.composer.services import set_post_proposal, sync_post_scheduled_at
+    from apps.composer.services import clear_output_proposals, set_post_proposal, sync_post_scheduled_at
 
     from .services import queue_entries_of
 
@@ -151,9 +159,11 @@ def change_output_dates(outputs, new_dt):
                 fields += ["next_retry_at", "retry_count"]
             output.save(update_fields=fields)
         if committed:
+            # Syncing the parent to its earliest scheduled output also clears the content's proposal.
             sync_post_scheduled_at(post)
             if all_selected:
-                set_post_proposal(post, None)
+                # Outputs in Trash may still carry their own dates; once restored they follow the content.
+                clear_output_proposals(post)
         elif all_selected:
             post.scheduled_at = None
             set_post_proposal(post, new_dt)
