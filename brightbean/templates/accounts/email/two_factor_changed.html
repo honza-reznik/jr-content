@@ -19,11 +19,14 @@
                             <p style="font-size: 15px; color: #44403C; line-height: 1.6; margin: 0 0 16px 0;">Hi {{ name }},</p>
                             <p style="font-size: 15px; color: #44403C; line-height: 1.6; margin: 0 0 16px 0;">
                                 Two-factor authentication on your JR Content account was <strong>{{ state }}</strong>.
-                                {% if by_owner %}An owner of your organization made this change.{% endif %}
                             </p>
                             <table cellpadding="0" cellspacing="0" style="font-size: 14px; color: #44403C; margin: 0 0 16px 0;">
                                 <tr><td style="padding: 2px 16px 2px 0; color: #A8A29E;">When</td><td>{{ when }}</td></tr>
+                                {% if by_owner %}
+                                <tr><td colspan="2" style="padding: 2px 0;">Changed by an owner of your organization.</td></tr>
+                                {% else %}
                                 <tr><td style="padding: 2px 16px 2px 0; color: #A8A29E;">Device</td><td>{{ device }}</td></tr>
+                                {% endif %}
                             </table>
                             <p style="font-size: 15px; color: #44403C; line-height: 1.6; margin: 0 0 16px 0;">
                                 {% if enabled %}Other devices were signed out. You stayed signed in on the device where you made this change. The next sign-in will require your second factor.{% else %}Your second factor is no longer required at sign-in. You can turn it on again in Settings &gt; Security.{% endif %}

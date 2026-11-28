@@ -1,16 +1,27 @@
 # JR Content: přidáno 2026-11-27 (blok P2-B41, JRC-64), AGPL-3.0.
 """Turning on 2FA signs the other devices out and e-mails the person; turning it off e-mails too."""
 
+from datetime import timedelta
 from unittest import mock
 
 import pytest
+from django.contrib.auth import HASH_SESSION_KEY
+from django.contrib.auth.models import AbstractBaseUser
 from django.core import mail
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
+from oauth2_provider.models import (
+    get_access_token_model,
+    get_application_model,
+    get_grant_model,
+    get_refresh_token_model,
+)
+from requests import Timeout
 
 from apps.accounts import security_notices, twofactor
 from apps.accounts.models import User
+from apps.accounts.signals import provision_organization_and_workspace
 from apps.accounts.tests.test_two_factor import (
     NOW,
     PASSWORD,
@@ -26,7 +37,7 @@ from apps.accounts.tests.test_two_factor import (
 )
 from apps.common import outbox
 from apps.common.models import OutgoingEmail
-from apps.jrc_video.client import FreeFrameError
+from apps.jrc_video.client import FreeFrameClient
 from apps.jrc_video.models import VideoAccount, VideoSessionRevocation
 
 CHROME_LINUX = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
@@ -75,6 +86,91 @@ def test_enabling_signs_out_other_devices_but_not_this_one(user, clock):
     assert there.get(reverse(SECURITY)).url.startswith(reverse("account_login"))
     assert not is_logged_in(there)
     assert b"Other devices were signed out." in response.content
+
+
+def test_enabling_revokes_mcp_credentials_for_this_user(user, client, clock):
+    provision_organization_and_workspace(user)
+    application_model = get_application_model()
+    redirect_uri = "https://client.example.invalid/callback"
+    application = application_model.objects.create(
+        name="Test MCP connector",
+        client_type=application_model.CLIENT_PUBLIC,
+        authorization_grant_type=application_model.GRANT_AUTHORIZATION_CODE,
+        redirect_uris=redirect_uri,
+    )
+    expires = timezone.now() + timedelta(hours=1)
+    access = get_access_token_model().objects.create(
+        user=user, application=application, token="valid-mcp-access", expires=expires, scope="mcp"
+    )
+    refresh = get_refresh_token_model().objects.create(
+        user=user, application=application, token="valid-mcp-refresh", access_token=access
+    )
+    grant = get_grant_model().objects.create(
+        user=user,
+        application=application,
+        code="pending-mcp-grant",
+        expires=expires,
+        redirect_uri=redirect_uri,
+        scope="mcp",
+    )
+    other_user = User.objects.create_user(email="another-mcp-user@example.invalid")
+    provision_organization_and_workspace(other_user)
+    other_access = get_access_token_model().objects.create(
+        user=other_user, application=application, token="other-mcp-access", expires=expires, scope="mcp"
+    )
+
+    def mcp_status(token):
+        response = Client().post(
+            "/api/v1/mcp/",
+            data={"jsonrpc": "2.0", "method": "tools/list", "id": 1},
+            content_type="application/json",
+            secure=True,
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+        return response.status_code
+
+    assert mcp_status(access.token) == 200
+    client.force_login(user)
+    assert _enable(client, user).status_code == 200
+    assert mcp_status(access.token) == 401
+    assert not get_refresh_token_model().objects.filter(pk=refresh.pk).exists()
+    assert not get_grant_model().objects.filter(pk=grant.pk).exists()
+    assert mcp_status(other_access.token) == 200
+
+
+def test_session_signed_with_legacy_hash_still_works(user, client):
+    assert user.session_auth_version is None
+    client.force_login(user)
+    session = client.session
+    session[HASH_SESSION_KEY] = AbstractBaseUser._get_session_auth_hash(user)
+    session.save()
+
+    assert client.get(reverse(SECURITY)).status_code == 200
+
+
+def test_changing_password_still_signs_out_other_devices_after_enabling_2fa(user, clock):
+    here, there = _two_devices(user)
+    assert _enable(here, user).status_code == 200
+    user.refresh_from_db()
+    there.force_login(user)
+    assert there.get(reverse(SECURITY)).status_code == 200
+
+    new_password = "another-test-password"
+    response = here.post(
+        reverse("accounts:settings"),
+        {
+            "action": "update_password",
+            "current_password": PASSWORD,
+            "password": new_password,
+            "password_confirm": new_password,
+        },
+    )
+
+    assert response.status_code == 302
+    user.refresh_from_db()
+    assert user.check_password(new_password)
+    assert here.get(reverse(SECURITY)).status_code == 200
+    assert there.get(reverse(SECURITY)).url.startswith(reverse("account_login"))
 
 
 def test_enabling_sends_the_confirmation_email(user, clock, settings):
@@ -163,10 +259,14 @@ def test_video_revocation_runs_after_commit_or_waits_for_retry(
 ):
     VideoAccount.objects.create(user=user, ff_user_id=user.pk, synced_at=timezone.now())
     here, there = _two_devices(user)
+    ff_response = mock.Mock(status_code=200)
+    ff_response.json.return_value = {"id": str(user.pk)}
     with (
+        mock.patch.object(FreeFrameClient, "_authenticate"),
         mock.patch(
-            "apps.jrc_video.client.FreeFrameClient.request",
-            side_effect=FreeFrameError("offline") if offline else None,
+            "apps.jrc_video.client.requests.request",
+            return_value=ff_response,
+            side_effect=Timeout if offline else None,
         ) as call,
         django_capture_on_commit_callbacks(execute=True),
     ):
@@ -176,7 +276,10 @@ def test_video_revocation_runs_after_commit_or_waits_for_retry(
 
     assert response.status_code == 200
     assert there.get(reverse(SECURITY)).status_code == 302
-    call.assert_called_once_with("POST", f"/jrc-sync/accounts/{user.pk}/revoke-sessions")
+    call.assert_called_once()
+    method, url = call.call_args.args
+    assert method == "POST" and url.endswith(f"/jrc-sync/accounts/{user.pk}/revoke-sessions")
+    assert call.call_args.kwargs["timeout"] == (1, 2)
     assert VideoSessionRevocation.objects.filter(source_user_id=user.pk).exists() is offline
 
 

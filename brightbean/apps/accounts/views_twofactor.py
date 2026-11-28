@@ -12,6 +12,7 @@ from django.shortcuts import redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_http_methods
+from oauth2_provider.models import get_access_token_model, get_grant_model, get_refresh_token_model
 
 from apps.accounts import security_notices, twofactor
 from apps.accounts.qr import qr_svg
@@ -113,6 +114,10 @@ def security_settings(request):
                     check_password=True,
                 )
                 if result.ok:
+                    # Invalidate both existing MCP tokens and credentials that could issue new ones.
+                    get_grant_model().objects.filter(user=user).delete()
+                    get_refresh_token_model().objects.filter(user=user).delete()
+                    get_access_token_model().objects.filter(user=user).delete()
                     # Commit the new credentials of this browser together with the account change.
                     update_session_auth_hash(request, user)
                     request.session.save()

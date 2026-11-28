@@ -1,10 +1,9 @@
 {% autoescape off %}Hi {{ name }},
 
 Two-factor authentication on your JR Content account was {{ state }}.
-{% if by_owner %}An owner of your organization made this change.{% endif %}
 
 When: {{ when }}
-Device: {{ device }}
+{% if by_owner %}Changed by an owner of your organization.{% else %}Device: {{ device }}{% endif %}
 {% if enabled %}
 Other devices were signed out. You stayed signed in on the device where you made this change. The next sign-in will require your second factor.
 {% else %}

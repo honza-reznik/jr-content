@@ -55,7 +55,7 @@ def revoke_video_sessions_after_commit(user) -> None:
         return
     pending, _ = VideoSessionRevocation.objects.update_or_create(source_user_id=user.pk, defaults={"last_error": ""})
     # If FreeFrame is down or the web process stops here, the worker finds the same pending request.
-    transaction.on_commit(lambda: revoke_session_request(pending, FreeFrameClient()), robust=True)
+    transaction.on_commit(lambda: revoke_session_request(pending, FreeFrameClient(timeout=(1, 2))), robust=True)
 
 
 def send_two_factor_notice(user, *, enabled: bool, request, by_owner: bool = False) -> None:
@@ -66,7 +66,7 @@ def send_two_factor_notice(user, *, enabled: bool, request, by_owner: bool = Fal
             "enabled": enabled,
             "state": "enabled" if enabled else "disabled",
             "when": timezone.now().strftime("%-d %B %Y, %H:%M UTC"),
-            "device": describe_device(request),
+            "device": "" if by_owner else describe_device(request),
             "name": user.display_name,
             "security_url": origin + reverse("accounts:security") if origin else "",
             "reset_url": origin + reverse("account_reset_password") if origin else "",

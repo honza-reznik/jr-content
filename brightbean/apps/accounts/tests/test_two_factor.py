@@ -904,7 +904,11 @@ class TestOwnerReset:
         assert event.actor == owner.user and event.actor_email == "owner@example.com" and event.organization == org
         notice = OutgoingEmail.objects.get(subject="Two-factor authentication was disabled")
         assert notice.to == [member.user.email]
-        assert "An owner of your organization made this change." in notice.body_text
+        assert "Changed by an owner of your organization." in notice.body_text
+        assert "Device:" not in notice.body_text
+        html = notice.alternatives[0][0]
+        assert "Changed by an owner of your organization." in html
+        assert ">Device<" not in html
         assert self._post(client, org, member).status_code == 200
         assert OutgoingEmail.objects.filter(subject=notice.subject).count() == 1
 
