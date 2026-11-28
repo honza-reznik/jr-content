@@ -103,7 +103,7 @@ _rules(
     "channels caption_autosave",
     domain="service",
 )
-_rules("jrc_production", "board_actions trash_action", domain="content_batch")
+_rules("jrc_production", "board_actions trash_action trash_undo", domain="content_batch")
 _rules(
     "jrc_production",
     "add_content_comment reply_to_content_comment resolve_content_comment version_comments",

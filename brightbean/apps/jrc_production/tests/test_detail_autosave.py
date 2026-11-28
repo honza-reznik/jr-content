@@ -514,7 +514,7 @@ def test_channel_tags_add_and_remove_without_a_page_load(client, workspace, user
     )
     # P2-B14: a tag is an output (channel + format); a bare channel adds its default format (Reel).
     assert added.status_code == 200 and added.json()["message"] == "Output added."
-    assert "Remove output Instagram · Reel · Ella Instagram" in added.json()["html"]
+    assert "Remove output Instagram · Reel · Ella" in added.json()["html"]
     variant = post.platform_posts.get()
     removed = client.post(channels_url(workspace, post), {"action": "remove_channel", "platform_post": variant.pk})
     assert removed.status_code == 200 and "No channels" in removed.json()["html"]
@@ -567,5 +567,5 @@ def test_detail_status_message_clears_itself_and_on_tab_change():
     assert "status.textContent" not in script  # every message goes through setStatus
     assert 'document.addEventListener("jrc:panel-unload", () => setStatus(""))' in script
     # P2-B22: the lifetime (60 s, errors until closed) is the shared one of jrcUI.message
-    assert 'window.jrcUI.message(statusLine, text, error ? "error" : "info")' in script
+    assert 'window.jrcUI.message(statusLine, text, error ? "error" : "success")' in script
     assert 'setStatus(data.proposed_publish_at ? "Proposed date saved."' in script

@@ -1,0 +1,17 @@
+<div class="jrc-content-tabs mt-5" data-content-tabs>
+    <nav aria-label="Content sections" data-tabs-scroll>
+        <div class="jrc-tab-list" role="tablist">
+            {% if tab_links %}
+                {% for tab, url in tab_links %}
+                <a role="tab" id="content-tab-{{ tab }}" data-tab-link="{{ tab }}"{% if tab in output_tab_names %} data-output-tab{% endif %} aria-controls="content-tabpanel" aria-selected="{% if active_tab == tab %}true{% else %}false{% endif %}" href="{{ url }}" class="jrc-tab" tabindex="{% if active_tab == tab %}0{% else %}-1{% endif %}">{{ tab }}</a>
+                {% endfor %}
+            {% else %}
+                {% for tab in tabs %}
+                <button type="button" role="tab" id="content-tab-{{ tab }}" data-tab-link="{{ tab }}" aria-controls="new-tab-{{ tab }}" aria-selected="{% if active_tab == tab %}true{% else %}false{% endif %}" class="jrc-tab" tabindex="{% if active_tab == tab %}0{% else %}-1{% endif %}">{{ tab }}</button>
+                {% endfor %}
+            {% endif %}
+        </div>
+    </nav>
+    <button type="button" class="jrc-tabs-arrow jrc-tabs-previous" aria-label="Previous content sections" hidden>‹</button>
+    <button type="button" class="jrc-tabs-arrow jrc-tabs-next" aria-label="More content sections" hidden>›</button>
+</div>

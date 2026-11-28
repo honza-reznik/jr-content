@@ -15,10 +15,10 @@
         {% endfor %}
         {% for slot in day.slots %}
         <div style="border-left:4px solid {{ slot.account.jrc_accent_color }}" class="calendar-channel-slot">
-            <span class="calendar-agenda-title">{{ slot.account.account_name|default:slot.account.account_handle }}</span>
+            <span class="calendar-agenda-title">{{ slot.account.jrc_channel_title }}</span>
             <time>{{ slot.time_label }}</time>
             {% if not slot.is_past %}
-            <a class="calendar-slot-add" href="{% url 'jrc_production:new_content' %}?client={{ workspace.id }}&account={{ slot.account.id }}&date={{ slot.compose_date }}&time={{ slot.compose_time }}" title="Schedule post for {{ slot.account.account_name }} at {{ slot.time_label }}" aria-label="Schedule post for {{ slot.account.account_name }} at {{ slot.time_label }}">+</a>
+            <a class="calendar-slot-add" href="{% url 'jrc_production:new_content' %}?client={{ workspace.id }}&account={{ slot.account.id }}&date={{ slot.compose_date }}&time={{ slot.compose_time }}" title="Schedule post for {{ slot.account.jrc_channel_title }} at {{ slot.time_label }}" aria-label="Schedule post for {{ slot.account.jrc_channel_title }} at {{ slot.time_label }}">+</a>
             {% else %}<span class="calendar-slot-state">Open</span>{% endif %}
         </div>
         {% endfor %}

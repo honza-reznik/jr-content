@@ -182,7 +182,7 @@ def test_delete_channel_with_caption_history_returns_caption_link(client, user, 
     assert response.status_code == 409
     payload = response.json()
     assert "caption history" in payload["error"]
-    assert payload["links"] == [{"label": "Open Caption", "url": _detail(post)}]
+    assert payload["links"] == [{"label": "Open Caption", "url": _detail(post) + f"&output={variant.pk}"}]
     assert PlatformPost.objects.filter(pk=variant.pk).exists()
     assert list(document.versions.values()) == before_versions
 
@@ -504,7 +504,7 @@ def test_composer_shows_saved_caption_read_only_with_link_to_caption_tab(client,
     assert set(captions) == {str(instagram.pk)}  # LinkedIn has no saved version: unchanged behavior
     assert captions[str(instagram.pk)]["text"] == LONG_CAPTION
     assert captions[str(instagram.pk)]["version"] == 1
-    assert captions[str(instagram.pk)]["edit_url"] == _detail(post)
+    assert captions[str(instagram.pk)]["edit_url"] == f"{_detail(post)}&output={variant.pk}"
     html = response.content.decode()
     payload = re.search(r'<script id="composer-jrc-captions" type="application/json">(.*?)</script>', html, re.S)
     assert json.loads(payload.group(1))[str(instagram.pk)]["text"] == LONG_CAPTION

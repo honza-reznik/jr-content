@@ -7,9 +7,13 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.http import JsonResponse
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from django.views.decorators.http import require_POST
 
 from apps.composer.models import Post
+from apps.composer.services import lock_copies
+from apps.jrc_ui.undo import read_undo_token, undo_token
 from apps.members.permissions import can_decide_at_step
 
 from .approval import approves_on_behalf
@@ -19,11 +23,13 @@ from .services import (
     can_create_content,
     can_decide,
     content_membership,
+    move_alternative,
     move_content,
     move_refusal,
     pipeline_stage,
 )
 from .trash import TrashReadOnly, manage_trash, trash_content
+from .trash_views import restore_trashed, trash_ticket
 
 
 def can_request_approval(post, membership):
@@ -109,6 +115,34 @@ def board_move(post, stage, user, *, expected_stage, scheduled_at=None, comment=
     return moved, f"Content moved to {PipelineStage(pipeline_stage(moved)).label}."
 
 
+def stage_revision(post):
+    last_move = post.jrc_stage_changes.order_by("-created_at", "-id").values_list("pk", flat=True).first()
+    return [
+        pipeline_stage(post),
+        str(last_move) if last_move else None,
+        [
+            [str(pk), status, updated_at.isoformat()]
+            for pk, status, updated_at in post.platform_posts.order_by("pk").values_list("pk", "status", "updated_at")
+        ],
+    ]
+
+
+def undo_stage(post, user, token):
+    change = read_undo_token("stage", user, token)
+    lock_copies([post.pk])
+    if change["id"] != str(post.pk) or stage_revision(post) != change["revision"]:
+        raise ValidationError("This content has changed since the move. Refresh the page and check its stage.")
+    stage = change["from"]
+    dates = change["dates"]
+    scheduled_at = None
+    if stage == PipelineStage.READY:
+        if len(dates) != 1 or dates[0] is None:
+            raise ValidationError("The outputs had different publication times. Plan them on the Publish tab.")
+        scheduled_at = parse_datetime(dates[0])
+    moved = move_content(post, stage, user, expected_stage=change["revision"][0], scheduled_at=scheduled_at)
+    return f"Content moved back to {PipelineStage(pipeline_stage(moved)).label}."
+
+
 @login_required
 @require_POST
 def batch(request):
@@ -117,7 +151,7 @@ def batch(request):
         action = data["action"]
         items = data["items"]
         if (
-            action not in {"move", "approve", "trash", "restore", "purge"}
+            action not in {"move", "approve", "trash", "restore", "purge", "undo_move"}
             or not isinstance(items, list)
             or not 1 <= len(items) <= 100
         ):
@@ -137,35 +171,77 @@ def batch(request):
     read_only = 0
     for item, post_id in zip(items, ids, strict=True):
         result = {"id": str(post_id), "ok": False}
+        can_offer = False
         try:
             # Each item has its own transaction: a refusal cannot roll back a successful sibling.
             with transaction.atomic():
-                if action in {"restore", "purge"}:
+                if action == "restore" and "token" in item:
+                    message = restore_trashed(
+                        request.user, item["token"], expected=("content", str(post_id), str(post_id))
+                    )
+                elif action in {"restore", "purge"}:
                     manage_trash(post_id, request.user, permanently=action == "purge")
                     message = (
                         "Permanently deleted." if action == "purge" else "Restored without a publication schedule."
                     )
                 else:
                     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post_id)
-                    content_membership(post.workspace, request.user)
-                    if pipeline_stage(post) != item.get("expected_stage"):
+                    membership = content_membership(post.workspace, request.user)
+                    previous = pipeline_stage(post)
+                    if action == "undo_move":
+                        message = undo_stage(post, request.user, item.get("token"))
+                    elif previous != item.get("expected_stage"):
                         raise ValidationError("This content changed. Refresh the board and try again.")
-                    if action == "trash":
-                        trash_content(post, request.user)
+                    elif action == "trash":
+                        trashed = trash_content(post, request.user)
+                        if ticket := trash_ticket("content", trashed, trashed, membership):
+                            result["trash_undo"] = ticket["token"]
                         message = "Moved to Trash."
                     else:
                         from .views import _publish_at
 
-                        scheduled_at = _publish_at(post.workspace, data.get("scheduled_at", ""))
-                        post, message = board_move(
-                            post,
-                            PipelineStage.APPROVED if action == "approve" else stage,
-                            request.user,
-                            expected_stage=item.get("expected_stage"),
-                            scheduled_at=scheduled_at,
-                            comment=comment,
-                            approval_only=action == "approve",
+                        copies = lock_copies([post.pk])
+                        previous_revision = stage_revision(post)
+                        dates = (
+                            {copy.scheduled_at or post.scheduled_at for copy in copies}
+                            if previous == PipelineStage.READY
+                            else set()
                         )
+                        scheduled_at = _publish_at(post.workspace, data.get("scheduled_at", ""))
+                        target = PipelineStage.APPROVED if action == "approve" else stage
+                        try:
+                            post, message = board_move(
+                                post,
+                                target,
+                                request.user,
+                                expected_stage=previous,
+                                scheduled_at=scheduled_at,
+                                comment=comment,
+                                approval_only=action == "approve",
+                            )
+                        except PermissionDenied:
+                            can_offer = True
+                            raise
+                        revision = stage_revision(post)
+                        result["changed"] = previous_revision != revision
+                        if (
+                            previous != revision[0]
+                            and not move_refusal(post, membership, previous)
+                            and (
+                                previous != PipelineStage.READY
+                                or (len(dates) == 1 and None not in dates and min(dates) > timezone.now())
+                            )
+                        ):
+                            result["undo"] = undo_token(
+                                "stage",
+                                request.user,
+                                {
+                                    "id": str(post.pk),
+                                    "from": previous,
+                                    "revision": revision,
+                                    "dates": [value.isoformat() for value in dates],
+                                },
+                            )
                 result.update(ok=True, message=message)
         except Post.DoesNotExist:
             result["message"] = "Content not found or no longer available."
@@ -173,5 +249,13 @@ def batch(request):
             read_only += isinstance(exc, TrashReadOnly)
             # Never disclose titles or bodies for ids outside the user's workspace.
             result["message"] = " ".join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
+            if can_offer:
+                fresh = Post.objects.filter(pk=post_id).first()
+                if (
+                    fresh
+                    and pipeline_stage(fresh) == previous
+                    and (alternative := move_alternative(fresh, membership, target))
+                ):
+                    result["alternative"] = alternative
         results.append(result)
     return JsonResponse({"results": results}, status=403 if read_only == len(ids) else 200)

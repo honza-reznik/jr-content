@@ -17,6 +17,8 @@ def sidebar_context(request):
     from apps.common.context_processors import sidebar_context as upstream_sidebar
 
     context = upstream_sidebar(request)
+    for channel in context.get("sidebar_channels", []):
+        channel.jrc_sidebar_name = channel.jrc_channel_name or channel.account_handle or channel.jrc_platform_name
     if not enabled("connections"):
         context["sidebar_connectable_platforms"] = []
     if not enabled("reviews"):

@@ -29,12 +29,12 @@ Context: day_slots, target_date, workspace.
                     <span class="calendar-slot-platform-icon">
                         {% include "jrc_channels/icon.html" with account=slot.account calendar_icon=True %}
                     </span>
-                    <span class="truncate">{{ slot.account.account_name|default:slot.account.account_handle }}</span>
+                    <span class="truncate">{{ slot.account.jrc_channel_name|default:slot.account.jrc_platform_name }}</span>
                     <span class="tabular-nums text-stone-500">{{ slot.time_label }}</span>
                     {% if not slot.is_past %}
                     <a href="{% url 'jrc_production:new_content' %}?client={{ workspace.id }}&account={{ slot.account.id }}&date={{ slot.compose_date }}&time={{ slot.compose_time }}"
                        class="calendar-slot-add"
-                       title="Schedule post for {{ slot.account.account_name|default:slot.account.account_handle }} at {{ slot.time_label }}" aria-label="Schedule post for {{ slot.account.account_name|default:slot.account.account_handle }} at {{ slot.time_label }}">
+                       title="Schedule post for {{ slot.account.jrc_channel_title }} at {{ slot.time_label }}" aria-label="Schedule post for {{ slot.account.jrc_channel_title }} at {{ slot.time_label }}">
                         <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
                     </a>
                     {% else %}

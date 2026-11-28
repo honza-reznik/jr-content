@@ -1,14 +1,7 @@
 {% load version_comments %}
 <section data-thumbnail-tab>
-    <h2 class="text-lg font-semibold text-stone-900">Thumbnails</h2>
     <p class="mt-1 text-sm text-stone-500">One thumbnail for each video output. The latest version is used for publishing. Thumbnails do not need approval.</p>
     {% if outputs %}
-    <form method="get" class="thumbnail-output-picker">
-        <input type="hidden" name="tab" value="thumbnails">
-        <label for="thumbnail-output">Output</label>
-        <select id="thumbnail-output" name="output" data-thumbnail-output>{% for output in outputs %}<option value="{{ output.pk }}" {% if output == selected %}selected{% endif %}>{{ output.output_title }}</option>{% endfor %}</select>
-        <button type="submit" class="detail-button" data-thumbnail-output-submit>Open output</button>
-    </form>
     <div id="thumbnail-{{ selected.pk }}" data-channel-thumbnail>
     <h3 class="thumbnail-output-title">{{ selected.output_title }}</h3>
     {% if can_upload %}
@@ -19,10 +12,16 @@
         <p role="status" aria-live="polite" data-thumbnail-status>{% if upload_error %}{{ upload_error }} {% endif %}Drop one JPG, PNG or WebP here, up to 20 MB.</p>
     </form>
     {% endif %}
-    <div class="thumbnail-versions">
-    {% for item in versions %}{% with version=item.thumbnail %}
-    <details class="thumbnail-version" data-thumbnail-version="{{ version.pk }}" {% if forloop.first or request.GET.thumbnail_version == version.pk|stringformat:'s' %}open{% endif %}>
-        <summary><span>Version {{ version.number }}{% if forloop.first %} · Latest{% endif %}</span><span class="thumbnail-version-author">{{ version.uploaded_by.display_name|default:'Former member' }} · {{ version.created_at|date:'M j, Y · g:i A' }}</span></summary>
+    {% if active %}
+    <div class="script-layout">
+    <aside class="script-sidebar script-versions" aria-label="Thumbnail versions">
+        <h3>Saved versions</h3>
+        <p class="script-version-help">Choose a version to view its image and comments.</p>
+        <ol>{% for item in versions %}{% with version=item.thumbnail %}
+            <li class="jrc-version-tile"><a class="thumbnail-version-link" href="{{ item.version_url }}" data-thumbnail-version="{{ version.pk }}"{% if item == active %} aria-current="page"{% endif %}>Version {{ version.number }}{% if forloop.first %} · Latest{% endif %}<span class="thumbnail-version-author">{{ version.uploaded_by.display_name|default:'Former member' }} · {{ version.created_at|date:'M j, Y · g:i A' }}</span></a></li>
+        {% endwith %}{% endfor %}</ol>
+    </aside>
+    {% with item=active version=active.thumbnail %}
         <div class="thumbnail-version-content">
             <a href="{{ version.image.url }}" target="_blank" rel="noopener"><img src="{{ item.url }}" alt="Thumbnail for {{ selected.output_title }}, version {{ version.number }}" loading="lazy" data-thumbnail-image></a>
             <p class="thumbnail-version-author">{{ version.width }} × {{ version.height }} px · {{ version.size|filesizeformat }}</p>
@@ -36,8 +35,9 @@
             </div></details>
             {% version_comments 'thumbnails' output=selected.pk thumbnail_version=version.pk %}
         </div>
-    </details>
-    {% endwith %}{% empty %}<p class="thumbnail-empty">No thumbnail yet. Upload the first version for this output.</p>{% endfor %}
-    </div></div>
+    {% endwith %}
+    </div>
+    {% else %}<p class="thumbnail-empty">No thumbnail yet. Upload the first version for this output.</p>{% endif %}
+    </div>
     {% else %}<p class="thumbnail-empty">No video outputs yet. Add a video in the Content / Video tab first.</p>{% endif %}
 </section>

@@ -35,7 +35,9 @@ def test_shared_controls_and_calendar_navigation(client, user, workspace, view):
     assert "jrc-about-label" in html
 
 
-@pytest.mark.parametrize("level, role, tone", [(20, "status", "info"), (25, "status", "info"), (40, "alert", "error")])
+@pytest.mark.parametrize(
+    "level, role, tone", [(20, "status", "info"), (25, "status", "success"), (40, "alert", "error")]
+)
 def test_login_messages_have_shared_lifecycle(level, role, tone, rf):
     html = render_to_string(
         "account/login.html", {"messages": [Message(level, "Synthetic notice")]}, request=rf.get("/accounts/login/")

@@ -52,20 +52,27 @@ def notify_text_version(version, actor):
             post = document.post
             label = content_label(post)
             who = actor.display_name if actor else "Someone"
+            action_url = ""
             if document.kind in ("script", "concept"):
                 # P1-B08: a concept version uses the script's event type (and its preference).
                 event, tab = EventType.CONTENT_SCRIPT_VERSION, document.kind
                 title = f"New {document.kind} version"
                 body = f'{who} saved version {version.number} of the {document.kind} for "{label}".'
             else:
-                account = document.platform_post.social_account
+                output = document.platform_post
                 event, tab = EventType.CONTENT_CAPTION_VERSION, "caption"
                 title = "New caption version"
-                body = (  # P2-B14: the output ("YouTube · Shorts"), as one channel may carry several
-                    f"{who} saved version {version.number} of the {document.platform_post.output_label} caption "
-                    f'({account.account_name}) for "{label}".'
-                )
-            _send(post, version_audience(post, actor), event_type=event, title=title, body=body, tab=tab)
+                body = f'{who} saved version {version.number} of the {output.output_title} caption for "{label}".'
+                action_url = f"{content_path(post, tab)}&output={output.pk}"
+            _send(
+                post,
+                version_audience(post, actor),
+                event_type=event,
+                title=title,
+                body=body,
+                tab=tab,
+                action_url=action_url,
+            )
     except Exception:  # noqa: BLE001 - a notification problem must not block saving
         logger.exception("Could not send the new-version notification for text version %s", version.pk)
 
@@ -74,20 +81,20 @@ def notify_video_version(version):
     """A video version whose conversion has just finished."""
     try:
         with transaction.atomic():
-            post = version.video.platform_post.post
-            account = version.video.platform_post.social_account
+            output = version.video.platform_post
+            post = output.post
             who = version.uploaded_by.display_name if version.uploaded_by else "Someone"
             if version.copied_from_label:
                 # P2-B15: the same file used for another output; nothing was uploaded again.
                 body = (
                     f"{who} used video {version.copied_from_label} as version {version.number} for "
-                    f"{version.video.platform_post.output_label} ({account.account_name}); "
+                    f"{output.output_title}; "
                     f'it is ready to watch in "{content_label(post)}".'
                 )
             else:
                 body = (  # P2-B14: the output ("YouTube · Shorts"), as one channel may carry several
-                    f"{who} uploaded video version {version.number} for {version.video.platform_post.output_label} "
-                    f'({account.account_name}); it is ready to watch in "{content_label(post)}".'
+                    f"{who} uploaded video version {version.number} for {output.output_title}; "
+                    f'it is ready to watch in "{content_label(post)}".'
                 )
             _send(
                 post,

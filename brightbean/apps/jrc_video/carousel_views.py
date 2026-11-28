@@ -8,6 +8,7 @@ from tempfile import TemporaryFile
 from botocore.exceptions import BotoCoreError, ClientError
 from django.contrib import messages
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
+from django.db import transaction
 from django.http import FileResponse, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -21,7 +22,7 @@ from apps.members.permissions import can_publish_directly
 from . import carousel
 from .client import FreeFrameClient, FreeFrameError
 from .downloads import can_download_final, channel_caption
-from .models import ImageVersion
+from .models import ContentItem, ImageVersion
 from .upload_views import _context, _secure, _video_download, _video_download_info
 
 
@@ -35,11 +36,12 @@ def detail(post):
 @_secure
 @require_POST
 def action(request, workspace_id, post_id, platform_post_id):
-    _, _, post = _context(request, workspace_id, post_id)
+    _, membership, post = _context(request, workspace_id, post_id)
     output = get_object_or_404(post.platform_posts, pk=platform_post_id)
     notice = ""
     operation = request.POST.get("action")
     async_reorder = operation == "reorder" and request.headers.get("Accept") == "application/json"
+    async_trash = operation == "trash" and request.headers.get("Accept") == "application/json"
     try:
         if operation == "image":
             carousel.upload_image(
@@ -49,14 +51,30 @@ def action(request, workspace_id, post_id, platform_post_id):
             returned = carousel.change_items(post, output, request.user, order=request.POST.getlist("order"))
             notice = review_return_notice(returned, "carousel order")
         elif operation == "trash":
-            carousel.change_items(post, output, request.user, trash_id=request.POST.get("item"))
+            from apps.jrc_production.trash_views import trash_message, trash_ticket
+
+            item_id = request.POST.get("item")
+            if not item_id:
+                raise ValidationError("Choose an item to move to Trash.")
+            with transaction.atomic():
+                carousel.change_items(post, output, request.user, trash_id=item_id)
+                item = ContentItem.objects.get(pk=item_id, platform_post=output, trashed_at__isnull=False)
+                ticket = trash_ticket("item", post, item, membership)
+            if async_trash:
+                return JsonResponse({"message": "Item moved to Trash.", "undo": ticket})
+            messages.success(request, trash_message("Item moved to Trash.", ticket))
+            return redirect(detail(post))
         elif operation == "final":
             carousel.change_items(post, output, request.user, final_image_id=request.POST.get("version"))
         else:
             raise ValidationError("Choose an item action.")
+    except PermissionDenied as exc:
+        if async_trash:
+            return JsonResponse({"error": str(exc)}, status=403)
+        raise
     except (ValidationError, ObjectDoesNotExist, ValueError) as exc:
         error = " ".join(exc.messages) if isinstance(exc, ValidationError) else "Item not found. Reload and try again."
-        if async_reorder:
+        if async_reorder or async_trash:
             return JsonResponse({"error": error}, status=400)
         messages.error(request, error)
     else:

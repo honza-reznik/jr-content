@@ -88,9 +88,8 @@ function mount(panel) {
     }
   }
 
-  function message(text, error = false) {
-    window.jrcUI.message($('message'), text, error ? 'error' : 'info')
-    $('message').classList.toggle('script-error', error)
+  function message(text, tone = 'info') {
+    window.jrcUI.toast({ title: text, tone })
   }
   function notice(text) {
     $('lock').textContent = text || ''
@@ -155,7 +154,7 @@ function mount(panel) {
   async function actVersion(version, action, extra = {}) {
     if (busy || destroyed) return
     if (action === 'trash' && !(await window.jrcUI.confirm(`Move ${versionLabel(version)} to Trash? You can restore it from the client's Trash.`))) return
-    if (!(await saver.flush())) { message('Save your changes before changing versions.', true); return }
+    if (!(await saver.flush())) { message('Save your changes before changing versions.', 'error'); return }
     if (busy || destroyed) return
     if (version.latestAtMenu) version = state.versions.find(item => item.id === state.latest) || version
     busy = true; controls()
@@ -165,15 +164,15 @@ function mount(panel) {
       selected = null
       showText(result)
       if (action === 'trash') {
-        window.jrcUI.toast({ title: `${versionLabel(version)} moved to Trash`, actions: [{ label: 'Undo', run: async () => {
-          const restored = await autosave.postJSON(`${prefix}versions/${version.id}/action/`, { action: 'restore' }, panel)
+        window.jrcUI.toast({ title: `${versionLabel(version)} moved to Trash`, tone: 'success', actions: result.undo ? [{ label: 'Undo', run: async () => {
+          const restored = await autosave.postJSON(`${prefix}versions/${version.id}/action/`, { action: 'restore', token: result.undo }, panel)
           if (!destroyed && !busy && !selected && !saver.dirty()) showText(restored)
+          window.jrcUI.toast({ title: 'Version restored from Trash', tone: 'success' })
           document.body.dispatchEvent(new CustomEvent('jrc:trash-changed', { bubbles: true, detail: { type: 'version' } }))
-        } }] })
+        } }] : [] })
         document.body.dispatchEvent(new CustomEvent('jrc:trash-changed', { bubbles: true, detail: { type: 'version' } }))
-      }
-      message(action === 'rename' ? 'Name saved.' : action === 'trash' ? 'Version moved to Trash.' : 'New latest version created.')
-    } catch (error) { message(error.message, true) }
+      } else message(action === 'rename' ? 'Name saved.' : 'New latest version created.', 'success')
+    } catch (error) { message(error.message, 'error') }
     finally { busy = false; controls() }
   }
 
@@ -185,20 +184,20 @@ function mount(panel) {
     revision = latest ? latest.revision : 0
     editor.commands.setContent(state.shown?.content || empty, { emitUpdate: false })
     $('editor').setAttribute('aria-busy', 'false')
+    $('message').textContent = selected ? 'Reading an older saved version. Choose “Back to latest” to keep editing.'
+      : (state.can_edit ? 'Click in the text to edit. Changes save automatically.' : 'Read only. You can browse saved versions.')
     renderMeta()
   }
 
   async function openVersion(id) {
     if (busy || destroyed) return
-    if (saver.dirty() && !(await saver.flush())) { message('Your latest changes are not saved yet. Try again when they are.', true); return }
+    if (saver.dirty() && !(await saver.flush())) { message('Your latest changes are not saved yet. Try again when they are.', 'error'); return }
     busy = true; controls()
     try {
       const next = await api(id)
       selected = id
       showText(next)
-      message(id ? 'Reading an older saved version. Choose “Back to latest” to keep editing.'
-        : (state.can_edit ? 'Click in the text to edit. Changes save automatically.' : 'Read only. You can browse saved versions.'))
-    } catch (error) { message(error.message, true) }
+    } catch (error) { message(error.message, 'error') }
     finally { busy = false; controls() }
   }
 
@@ -215,8 +214,8 @@ function mount(panel) {
       comparisonChoice = null
       showText(await api())
       notice('')
-      message(`${Noun} reloaded.`)
-    } catch (error) { message(error.message, true) }
+      message(`${Noun} reloaded.`, 'success')
+    } catch (error) { message(error.message, 'error') }
     finally { busy = false; controls() }
   })
   const commands = {
@@ -286,7 +285,7 @@ function mount(panel) {
     if (!saver.dirty()) return
     event.preventDefault()
     if (await saver.flush()) toScript.submit()
-    else message('Your latest changes are not saved yet. Try again when they are.', true)
+    else message('Your latest changes are not saved yet. Try again when they are.', 'error')
   })
 
   // Somebody else's newer version appears here while nobody types in this editor.
@@ -319,8 +318,7 @@ function mount(panel) {
   api().then(next => {
     if (destroyed) return
     showText(next)
-    message(next.can_edit ? 'Click in the text to edit. Changes save automatically.' : 'Read only. You can browse saved versions.')
-  }).catch(error => { $('editor').setAttribute('aria-busy', 'false'); message(error.message, true) })
+  }).catch(error => { $('editor').setAttribute('aria-busy', 'false'); $('message').textContent = ''; message(error.message, 'error') })
   return destroy
 }
 

@@ -163,11 +163,6 @@ def output_options(workspace, taken=()):
         for output_format, name in output_formats.channel_formats(account).items():
             if (account.pk, output_format) in taken:
                 continue
-            platform_name = (
-                channel.display_name or account.account_name
-                if account.platform == "custom"
-                else account.get_platform_display()
-            )
             options.append(
                 {
                     "value": f"{account.pk}:{output_format}",
@@ -175,10 +170,10 @@ def output_options(workspace, taken=()):
                     "output_format": output_format,
                     "format_name": name,
                     "name": name,
-                    "channel_name": channel.display_name or account.account_name,
+                    "channel_name": account.jrc_channel_name or account.jrc_platform_name,
                     # P2-B25: a channel's group is named by platform and name, unmistakably.
                     "group_label": group_labels[account.pk],
-                    "label": f"{platform_name} · {name}",
+                    "label": f"{account.jrc_platform_name} · {name}",
                 }
             )
     return options
@@ -393,12 +388,7 @@ def _channel_labels(channels):
     from collections import Counter
 
     accounts = {channel.social_account_id: channel.social_account for channel in channels}
-    base = {}
-    for channel in channels:
-        account = channel.social_account
-        name = channel.display_name or account.account_name
-        platform = account.get_platform_display()
-        base[account.pk] = name if account.platform == "custom" or name == platform else f"{platform} · {name}"
+    base = {pk: account.jrc_channel_title for pk, account in accounts.items()}
     repeated = Counter(base.values())
     labels = {
         pk: f"{label} · {accounts[pk].account_handle}" if repeated[label] > 1 and accounts[pk].account_handle else label
@@ -431,7 +421,7 @@ def remove_content_channel(post, platform_post_id, user):
     variant = PlatformPost.objects.filter(pk=platform_post_id, post=post).first()
     if variant is None:
         raise ValidationError("Choose a channel of this content.")
-    trash_output(variant, user)
+    return trash_output(variant, user)
 
 
 def content_membership(workspace, user):
@@ -695,6 +685,51 @@ def move_refusal(post, membership, stage):
     if stage not in PipelineStage.values:
         return "Choose a valid stage."
     return _move_refusal(_MoveFacts(post, membership), stage)
+
+
+def move_alternative(post, membership, target):
+    """Offer the next relevant stage, if the same move rules allow it now."""
+    facts = _MoveFacts(post, membership)
+    statuses = facts.statuses
+    editing = PipelineStage.EDITING
+    ready = PipelineStage.READY
+    review = PipelineStage.REVIEW
+    approved = PipelineStage.APPROVED
+    if not facts.children or statuses & _WENT_OUT or "on_hold" in statuses:
+        return None
+    if target == PipelineStage.PUBLISHED:
+        choices = (
+            (ready, "Publication can be planned first and marked as published on the Publish tab."),
+            (review, "It can go through Review before publication."),
+        )
+    elif target in {review, approved} and not review_available(post.workspace):
+        choices = ((ready, "This client works without approvals. You can plan the publication directly."),)
+    elif target == approved:
+        choices = ((review, "It needs to go through Review before it can be approved."),)
+    elif target == ready and can_schedule(membership):
+        choices = ((review, "It needs approval before it can be planned."),)
+    elif (target == review and statuses & {"approved", "scheduled"}) or (
+        target in ProductionStage.values and statuses & _BACK_TO_EDITING
+    ):
+        if any(is_planned(copy) for copy in facts.children):
+            explanation = "This content is already planned for publication. Moving to Editing removes the current publication schedule."
+        elif "changes_requested" in statuses:
+            explanation = "Changes were requested during review. Editing is where work resumes."
+        elif "rejected" in statuses:
+            explanation = "This content was rejected during review. Editing is where work resumes."
+        else:
+            explanation = "This content is already approved. To work on it again, it first returns to Editing."
+        choices = ((editing, explanation),)
+    else:
+        choices = ()
+    for stage, explanation in choices:
+        if stage != target and stage != facts.stage and facts.allowed(stage):
+            return {
+                "stage": stage,
+                "label": stage.label,
+                "explanation": explanation,
+            }
+    return None
 
 
 def available_moves(post, membership):

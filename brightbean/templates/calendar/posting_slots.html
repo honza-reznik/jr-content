@@ -17,10 +17,7 @@
             <span class="platform-icon pi-{{ account.platform }} w-7 h-7 text-[10px] rounded-lg">
                 {{ account.platform_icon|upper }}
             </span>
-            <div>
-                <div class="text-sm font-semibold text-stone-800">{{ account.account_name|default:account.account_handle }}</div>
-                <div class="text-xs text-stone-400">{{ account.get_platform_display }}</div>
-            </div>
+            <div class="text-sm font-semibold text-stone-800">{{ account.jrc_channel_title }}</div>
         </div>
         <div class="p-5">
             <!-- Existing slots -->
