@@ -208,7 +208,7 @@ def create_comment(
             post,
             author,
             tab=section_key(comment)[0],
-            **({"action_url": comment_url(comment)} if thumbnail_version else {}),
+            action_url=comment_url(comment),
         )
 
     # Parse @mentions and notify

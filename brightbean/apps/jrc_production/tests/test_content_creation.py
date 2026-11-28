@@ -3,6 +3,7 @@
 import re
 from datetime import timedelta
 from pathlib import Path
+from urllib.parse import urlencode
 
 import pytest
 from django.conf import settings
@@ -266,7 +267,10 @@ def test_page_success_opens_the_new_content(http, workspace, channel):
         },
     )
     post = Post.objects.get(title="From page")
-    assert response.status_code == 302 and response.url == detail(post)
+    board = reverse(BOARD) + f"?client={workspace.pk}"
+    assert response.status_code == 302 and response.url == detail(post) + "?" + urlencode({"return": board})
+    landed = http.get(response.url, HTTP_REFERER="http://testserver" + reverse(NEW))
+    assert landed.context["return_to"] == board
     assert pipeline_stage(post) == "shooting"
     assert post.proposed_publish_at.year == 2031 and post.scheduled_at is None
 
@@ -355,8 +359,9 @@ def compose(post=None, workspace=None):
 
 def test_old_editor_address_opens_the_detail(http, workspace, user, channel):
     post = create_content(workspace, "Old link", user, social_account_ids=[channel.pk])
+    output = post.platform_posts.get()
     assert http.get(compose(post)).url == detail(post)
-    assert http.get(compose(post) + f"?account={channel.pk}").url == detail(post, "publish")
+    assert http.get(compose(post) + f"?account={channel.pk}").url == detail(post, "publish") + f"&output={output.pk}"
     assert http.get(compose(post) + "?action=publish_now").url == detail(post, "publish")
 
 
@@ -410,7 +415,8 @@ def test_calendar_links_open_the_last_phase(http, workspace, user, channel):
     html = http.get(reverse("calendar:calendar", kwargs={"workspace_id": workspace.pk})).content.decode()
     links = set(re.findall(rf'{re.escape(detail(post))}[^"\']*', html))
     assert links == {detail(post)}, links
-    assert 'aria-selected="true" href="?tab=publish"' in http.get(detail(post)).content.decode()
+    output = post.platform_posts.get()
+    assert f'aria-selected="true" href="?tab=publish&amp;output={output.pk}"' in http.get(detail(post)).content.decode()
 
 
 # --- detail: back to the board, delete --------------------------------------------------------------------
@@ -553,7 +559,11 @@ def test_composer_views_never_send_to_the_old_editor(http, workspace, user, chan
         {"name": "From post"},
     )
     assert saved_as.status_code in (302, 204) and not old_editor.search(saved_as.get("Location", ""))
-    assert content_page_url(workspace.pk, post.pk, {"account": str(channel.pk)}) == detail(post, "publish")
+    other = create_manual_channel(workspace, "youtube", "Zebra")
+    output = post.platform_posts.create(social_account=other)
+    assert content_page_url(workspace.pk, post.pk, {"account": str(other.pk)}) == (
+        detail(post, "publish") + f"&output={output.pk}"
+    )
 
 
 def test_no_composer_view_names_the_old_editor_as_target():

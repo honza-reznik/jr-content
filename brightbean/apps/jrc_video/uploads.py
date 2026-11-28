@@ -186,7 +186,7 @@ def _resolve_platform_post(post, key):
 
 
 def _channel_enabled(post, variant):
-    from apps.jrc_production.views import enabled_outputs
+    from apps.jrc_production.detail_navigation import enabled_outputs
 
     return any(output.pk == variant.pk for output in enabled_outputs(post))
 
@@ -653,7 +653,7 @@ def _version_row(version, user, percent=None):
 
 def channel_cards(user, post, membership):
     """Channels of this content with their video versions, for the Video tab and the status feed."""
-    from apps.jrc_production.views import enabled_outputs
+    from apps.jrc_production.detail_navigation import enabled_outputs
 
     from .downloads import can_download_version
     from .player import can_mark_final

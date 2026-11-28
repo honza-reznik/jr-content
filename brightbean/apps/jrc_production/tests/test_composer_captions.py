@@ -182,7 +182,7 @@ def test_delete_channel_with_caption_history_returns_caption_link(client, user, 
     assert response.status_code == 409
     payload = response.json()
     assert "caption history" in payload["error"]
-    assert payload["links"] == [{"label": "Open Caption", "url": _detail(post)}]
+    assert payload["links"] == [{"label": "Open Caption", "url": _detail(post) + f"&output={variant.pk}"}]
     assert PlatformPost.objects.filter(pk=variant.pk).exists()
     assert list(document.versions.values()) == before_versions
 

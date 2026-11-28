@@ -476,6 +476,13 @@ def test_same_handles_fall_back_to_the_channel_id():
     assert labels[one] == f"Instagram · Ella · @ella · {str(one)[:8]}" and labels[one] != labels[two]
 
 
+def test_direct_instagram_channel_trims_platform_labels_at_both_ends():
+    from apps.social_accounts.models import SocialAccount
+
+    account = SocialAccount(platform="instagram_login", account_name="Instagram (Direct) · Ella · Instagram")
+    assert account.jrc_channel_name == "Ella"
+
+
 def test_a_stage_move_first_runs_the_tab_switch_check():
     """Review P2-B25: the move reloads the page, so it first saves open edits and asks before stopping an
     upload (``jrcAutosave.canLeave``, the check of a tab switch). Behaviour in Chromium: see P2-B25.md, sekce 3."""
@@ -519,6 +526,14 @@ def test_output_tabs_render_the_linked_output_only(client, user, workspace, post
 
     fallback = client.get(detail(post), {"tab": tab, "output": uuid.uuid4()})
     assert fallback.context["selected_output"] == first
+
+    full_page = client.get(detail(post), {"tab": tab, "output": second.pk})
+    for name, query in full_page.context["tab_links"]:
+        if name in {"caption", "publish", "thumbnails"}:
+            assert f"output={second.pk}" in query
+    assert f'action="?tab={tab}&amp;output={second.pk}"'.encode() in full_page.content
+    approval = client.get(detail(post, "approval"))
+    assert f'href="?tab=caption&amp;output={second.pk}"'.encode() in approval.content
 
 
 @pytest.mark.parametrize("tab", ["caption", "publish", "thumbnails"])
@@ -570,3 +585,12 @@ def test_back_rejects_an_unsafe_target(client, user, post, target):
     response = client.get(detail(post), {"return": target}, HTTP_REFERER="https://external.example/board/")
     assert not response.context["return_to"]
     assert response.context["board_url"].startswith(reverse("jrc_production:board"))
+
+
+@pytest.mark.parametrize("route", ["account_login", "jrc_production:new_content", "jrc_production:board_actions"])
+def test_back_skips_forms_and_login_pages(client, user, post, route):
+    client.force_login(user)
+    source = reverse(route) + f"?next={detail(post)}"
+    response = client.get(detail(post), HTTP_REFERER="http://testserver" + source)
+    assert response.status_code == 200
+    assert not response.context["return_to"]

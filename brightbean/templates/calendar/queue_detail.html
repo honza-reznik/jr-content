@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% comment %}JR Content: upraveno 2026-10-23 (blok F2-B10), AGPL-3.0.{% endcomment %}
 
-{% block title %}{{ queue.name }} - {{ workspace.name }} - JR Content{% endblock %}
+{% block title %}{{ queue.display_name }} - {{ workspace.name }} - JR Content{% endblock %}
 
 {% block page_header %}
 <div class="flex items-center justify-between mb-6">
@@ -10,9 +10,9 @@
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
         </a>
         <div>
-            <h1 class="text-base font-semibold text-stone-900" style="letter-spacing: -0.01em;">{{ queue.name }}</h1>
+            <h1 class="text-base font-semibold text-stone-900" style="letter-spacing: -0.01em;">{{ queue.display_name }}</h1>
             <div class="flex items-center gap-2 mt-0.5">
-                <span class="text-xs text-stone-500">{{ queue.social_account.account_name|default:queue.social_account.account_handle }} · {{ queue.social_account.get_platform_display }}</span>
+                <span class="text-xs text-stone-500">{{ queue.social_account.jrc_channel_title }}</span>
                 {% if queue.category %}
                 <span class="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-full border border-stone-200">
                     <span class="w-2 h-2 rounded-full" style="background: {{ queue.category.color }};"></span>

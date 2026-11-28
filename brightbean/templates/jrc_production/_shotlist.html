@@ -2,8 +2,8 @@
 {% url 'jrc_production:shotlist_action' workspace_id=workspace.id post_id=post.id as shotlist_url %}
 {% if shotlist_formats|length > 1 %}
 {# P2-B14: one shotlist per format of the content (long form, short form, story, post). #}
-<nav class="shotlist-formats" aria-label="Shotlist formats" data-shotlist-format-tabs>
-    {% for item in shotlist_formats %}<a href="?tab=shotlist&amp;format={{ item.value }}" class="shotlist-format{% if item.value == shotlist_format %} is-active{% endif %}" data-shotlist-format="{{ item.value }}"{% if item.value == shotlist_format %} aria-current="page"{% endif %}>{{ item.label }}</a>{% endfor %}
+<nav class="jrc-output-tabs" aria-label="Shotlist formats">
+    {% for item in shotlist_formats %}<a href="{{ item.url }}" data-shotlist-format="{{ item.value }}"{% if item.value == shotlist_format %} aria-current="page"{% endif %}>{{ item.label }}</a>{% endfor %}
 </nav>
 {% endif %}
 <div class="shotlist-head" data-shotlist-current-format="{{ shotlist_format }}" data-comment-state="{{ shotlist_comment_state }}" data-comment-version="{{ shotlist_comment_version.pk|default:"" }}">

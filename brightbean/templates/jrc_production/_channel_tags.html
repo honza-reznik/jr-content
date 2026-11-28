@@ -9,7 +9,7 @@ Without JavaScript the same forms post to the detail page (action add_channel / 
     <li class="channel-tag" style="background:{{ platform_post.social_account.jrc_accent_color }};color:{{ platform_post.social_account.jrc_accent_text_color }}" data-output-label="{{ platform_post.output_title }}">
         <span class="channel-tag-name">{% include "jrc_channels/icon.html" with account=platform_post.social_account %} {{ platform_post.social_account.jrc_channel_name|default:platform_post.social_account.jrc_platform_name }} · <span class="channel-tag-format">{{ platform_post.format_name }}</span></span>
         {% if can_trash_outputs and not channels_locked %}
-        <form method="post" action="?tab={{ active_tab }}" data-channel-remove class="channel-tag-remove">{% csrf_token %}<input type="hidden" name="action" value="remove_channel"><input type="hidden" name="platform_post" value="{{ platform_post.id }}"><button type="submit" aria-label="Remove output {{ platform_post.output_title }}" title="Remove output">×</button></form>
+        <form method="post" action="{{ detail_url }}{{ detail_tab_query }}" data-channel-remove class="channel-tag-remove">{% csrf_token %}<input type="hidden" name="action" value="remove_channel"><input type="hidden" name="platform_post" value="{{ platform_post.id }}"><button type="submit" aria-label="Remove output {{ platform_post.output_title }}" title="Remove output">×</button></form>
         {% endif %}
     </li>
     {% empty %}
@@ -18,7 +18,7 @@ Without JavaScript the same forms post to the detail page (action add_channel / 
     {% if can_manage_channels and not channels_locked and addable_outputs %}
     <li class="channel-field-entry">
         <input type="text" class="channel-field-input" data-channel-input role="combobox" aria-expanded="false" aria-controls="channel-options" aria-autocomplete="list" aria-haspopup="listbox" aria-labelledby="content-channels-label" autocomplete="off" enterkeyhint="done" placeholder="{% if content_outputs %}Add…{% else %}No channels · add one…{% endif %}">
-        <noscript><form method="post" action="?tab={{ active_tab }}" class="channel-add-form">{% csrf_token %}<input type="hidden" name="action" value="add_channel">
+        <noscript><form method="post" action="{{ detail_url }}{{ detail_tab_query }}" class="channel-add-form">{% csrf_token %}<input type="hidden" name="action" value="add_channel">
             <label for="add-channel" class="sr-only">Output to add (channel and format)</label>
             <select id="add-channel" name="channel">{% regroup addable_outputs by account.pk as groups %}{% for group in groups %}<optgroup label="{{ group.list.0.group_label }}">{% for option in group.list %}<option value="{{ option.value }}">{{ option.format_name }}</option>{% endfor %}</optgroup>{% endfor %}</select>
             <button type="submit">Add</button>

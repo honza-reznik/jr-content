@@ -14,8 +14,9 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import User
+from apps.approvals import comments
 from apps.approvals import services as approvals
-from apps.approvals.models import ApprovalAction
+from apps.approvals.models import ApprovalAction, PostComment
 from apps.approvals.tasks import _remind_reviewers
 from apps.common.testing import run_email_queue
 from apps.jrc_channels.services import create_manual_channel
@@ -35,20 +36,21 @@ pytestmark = pytest.mark.django_db
 
 
 def test_client_comments_and_replies_notify_only_the_content_team(workspace, everyone, content):
-    from apps.approvals.comments import create_comment
-
-    root = create_comment(content, everyone["client"], "Private feedback text")
-    create_comment(content, everyone["client"], "Reply text", parent_id=root.pk)
+    root = comments.create_comment(content, everyone["client"], "Private feedback text")
+    reply = comments.create_comment(content, everyone["client"], "Reply text", parent_id=root.pk)
     alerts = Notification.objects.filter(event_type=EventType.CONTENT_CLIENT_COMMENT)
     assert alerts.count() == 8
     assert set(alerts.values_list("user_id", flat=True)) == {
         everyone[role].pk for role in ["owner", "manager", "editor", "contributor"]
     }
-    assert all(alert.data["action_url"] == content_path(content, "comments") for alert in alerts)
+    assert set(alerts.values_list("data__action_url", flat=True)) == {
+        comments.comment_url(root),
+        comments.comment_url(reply),
+    }
     assert NotificationDelivery.objects.filter(notification__in=alerts, channel=Channel.IN_APP).count() == 8
     assert not NotificationDelivery.objects.filter(notification__in=alerts, channel=Channel.EMAIL).exists()
     assert all("feedback text" not in alert.body and "Reply text" not in alert.body for alert in alerts)
-    create_comment(content, everyone["owner"], "Team comment")
+    comments.create_comment(content, everyone["owner"], "Team comment")
     assert alerts.count() == 8
 
 
@@ -63,7 +65,8 @@ def test_comment_from_content_form_is_immediately_visible_in_owner_notifications
     assert response.status_code == 302
     owner = everyone["owner"]
     alert = Notification.objects.get(user=owner, event_type=EventType.CONTENT_CLIENT_COMMENT)
-    assert alert.data["action_url"] == content_path(content, "comments")
+    comment = PostComment.objects.get(post=content)
+    assert alert.data["action_url"] == comments.comment_url(comment)
     client.force_login(owner)
     for view in ("notifications:list", "notifications:drawer"):
         page = client.get(reverse(view)).content.decode()
@@ -72,6 +75,21 @@ def test_comment_from_content_form_is_immediately_visible_in_owner_notifications
         # Alerts identify the author/content; the actual feedback is on the linked tab.
         assert "TEST K-09 od klienta" not in page
     assert b"TEST K-09 od klienta" in client.get(alert.safe_action_url).content
+
+
+def test_client_caption_comment_notification_opens_its_output(client, workspace, everyone, content):
+    second = create_manual_channel(workspace, "youtube", "Zebra")
+    variant = content.platform_posts.create(social_account=second)
+    version, _ = texts.save_caption(content.pk, variant.pk, everyone["owner"], "Caption for Zebra")
+    comment = comments.create_comment(content, everyone["client"], "Caption feedback", text_version_id=version.pk)
+
+    owner = everyone["owner"]
+    alert = Notification.objects.get(user=owner, event_type=EventType.CONTENT_CLIENT_COMMENT)
+    assert alert.data["action_url"] == comments.comment_url(comment)
+    client.force_login(owner)
+    response = client.get(alert.safe_action_url)
+    assert response.context["selected_output"] == variant
+    assert f'id="comment-{comment.pk}"'.encode() in response.content
 
 
 def test_video_comment_alert_is_visible_and_duplicate_delivery_does_not_repeat_it(client, everyone, content):

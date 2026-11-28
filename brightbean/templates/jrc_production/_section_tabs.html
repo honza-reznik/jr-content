@@ -3,7 +3,7 @@
         <div class="jrc-tab-list" role="tablist">
             {% if tab_links %}
                 {% for tab, url in tab_links %}
-                <a role="tab" id="content-tab-{{ tab }}" data-tab-link="{{ tab }}" aria-controls="content-tabpanel" aria-selected="{% if active_tab == tab %}true{% else %}false{% endif %}" href="{{ url }}" class="jrc-tab" tabindex="{% if active_tab == tab %}0{% else %}-1{% endif %}">{{ tab }}</a>
+                <a role="tab" id="content-tab-{{ tab }}" data-tab-link="{{ tab }}"{% if tab in output_tab_names %} data-output-tab{% endif %} aria-controls="content-tabpanel" aria-selected="{% if active_tab == tab %}true{% else %}false{% endif %}" href="{{ url }}" class="jrc-tab" tabindex="{% if active_tab == tab %}0{% else %}-1{% endif %}">{{ tab }}</a>
                 {% endfor %}
             {% else %}
                 {% for tab in tabs %}

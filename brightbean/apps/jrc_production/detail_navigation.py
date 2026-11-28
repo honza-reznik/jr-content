@@ -1,8 +1,22 @@
 from collections import Counter
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
-from django.urls import get_script_prefix
+from django.urls import Resolver404, get_script_prefix, resolve
 from django.utils.http import url_has_allowed_host_and_scheme
+
+OUTPUT_TABS = ("caption", "publish", "thumbnails")
+RETURN_VIEWS = {
+    "calendar:calendar",
+    "calendar:queue_detail",
+    "composer:drafts_list",
+    "jrc_production:board",
+    "jrc_production:content_detail",
+    "jrc_production:overview_board",
+    "jrc_production:overview_content",
+    "jrc_production:trash",
+    "notifications:list",
+    "organizations:cross_workspace_calendar",
+}
 
 
 def detail_return_to(request, detail_path=None):
@@ -26,9 +40,10 @@ def detail_return_to(request, detail_path=None):
     if not target or len(target) > 2048 or not url_has_allowed_host_and_scheme(target, allowed_hosts=set()):
         return ""
     path = unquote(urlsplit(target).path)
+    prefix = get_script_prefix()
     if (
         not target.startswith("/")
-        or not path.startswith(get_script_prefix())
+        or not path.startswith(prefix)
         or path.startswith("//")
         or path == detail_path
         or "\\" in path
@@ -36,16 +51,35 @@ def detail_return_to(request, detail_path=None):
         or any(segment in {".", ".."} for segment in path.split("/"))
     ):
         return ""
+    try:
+        match = resolve(path[len(prefix) - 1 :], urlconf=getattr(request, "urlconf", None))
+    except Resolver404:
+        return ""
+    if match.view_name not in RETURN_VIEWS:
+        return ""
     return target
 
 
-def tab_query(tab, *, output=None, return_to=""):
+def tab_query(tab, *, output=None, return_to="", output_format=""):
     params = {"tab": tab}
     if output:
         params["output"] = output
+    if output_format:
+        params["format"] = output_format
     if return_to:
         params["return"] = return_to
     return "?" + urlencode(params)
+
+
+def enabled_outputs(post):
+    """The content's active outputs, ordered by channel and format."""
+    variants = [
+        variant
+        for variant in post.platform_posts.select_related("social_account__jrc_channel")
+        if variant.social_account.workspace_id == post.workspace_id
+        and getattr(getattr(variant.social_account, "jrc_channel", None), "is_enabled", True)
+    ]
+    return sorted(variants, key=lambda variant: variant.output_sort_key)
 
 
 def selected_output(outputs, key):

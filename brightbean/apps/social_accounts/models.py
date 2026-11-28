@@ -271,7 +271,11 @@ class SocialAccount(models.Model):
         name = (getattr(profile, "display_name", "") or self.account_name or "").strip()
         if self.platform == "custom":
             return name
-        platform = re.escape(self.get_platform_display())
+        platform = (
+            r"Instagram(?: \(Direct\))?"
+            if self.platform == "instagram_login"
+            else re.escape(self.get_platform_display())
+        )
         separators = r"[\s·–—:|\-]+"
         while name:
             trimmed = re.sub(rf"^{platform}(?:{separators}|$)|(?:{separators}|^){platform}$", "", name, flags=re.I)

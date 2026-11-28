@@ -99,6 +99,17 @@
 
     if (!window.fetch || !window.history || !history.pushState) return;
     const returnTo = document.querySelector("[data-detail-back]")?.dataset.returnTo;
+    const outputTabs = wrapper.querySelectorAll("[data-output-tab]");
+    function updateOutputLinks() {
+        const output = holder.querySelector("[data-tab]")?.dataset.output;
+        if (!output) return;
+        for (const link of outputTabs) {
+            const url = new URL(link.href);
+            url.searchParams.set("output", output);
+            link.href = url.href;
+        }
+    }
+
     function detailURL(url) {
         const target = new URL(url, location.href);
         if (returnTo) target.searchParams.set("return", returnTo);
@@ -269,6 +280,7 @@
         document.dispatchEvent(new CustomEvent("jrc:panel-unload", {detail: {panel: holder, tab: old && old.dataset.tab}}));
         holder.innerHTML = html;
         runScripts(holder);
+        updateOutputLinks();
         holder.removeAttribute("aria-busy");
         markActive(tab);
         if (push) history.pushState({jrcDetail: true}, "", url);

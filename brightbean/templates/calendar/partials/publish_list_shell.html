@@ -30,7 +30,7 @@ Tab switching is HTMX partial swaps only - no full page reload.
         <!-- Right: filter dropdowns -->
         <div class="publish-list-filters flex items-center gap-2 pb-2 overflow-x-auto flex-shrink-0">
             <!-- Channels filter (multi-select) -->
-            {% ui_select model="selectedChannels" options=channels_with_posts multiple=True onchange="reloadTab()" placeholder="Channels" icon="channel" label_field="display_label" icon_field="platform" %}
+            {% ui_select model="selectedChannels" options=channels_with_posts multiple=True onchange="reloadTab()" placeholder="Channels" icon="channel" label_field="jrc_channel_title" icon_field="platform" %}
 
             <!-- Tags filter -->
             {% ui_select model="activeTag" options=all_tags onchange="reloadTab()" placeholder="All Tags" icon="tag" %}

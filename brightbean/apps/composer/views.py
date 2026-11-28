@@ -732,7 +732,20 @@ def content_page_url(workspace_id, post_id=None, query=None):
     if post_id is not None:
         url = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace_id, "post_id": post_id})
         # The calendar's links named a channel (or "publish now"): they mean the Publish tab.
-        return url + ("?tab=publish" if query.get("account") or query.get("action") == "publish_now" else "")
+        account_id = query.get("account")
+        if account_id or query.get("action") == "publish_now":
+            from apps.jrc_production.detail_navigation import enabled_outputs, tab_query
+
+            post = Post.objects.filter(pk=post_id, workspace_id=workspace_id).first() if account_id else None
+            output = (
+                next(
+                    (variant for variant in enabled_outputs(post) if str(variant.social_account_id) == account_id), None
+                )
+                if post
+                else None
+            )
+            return url + tab_query("publish", output=output.pk if output else None)
+        return url
     target = {"client": str(workspace_id)}
     for source, name in (("scheduled_date", "date"), ("scheduled_time", "time"), ("account", "account")):
         if query.get(source):
@@ -2844,16 +2857,17 @@ def post_delete(request, workspace_id, post_id):
         try:
             with transaction.atomic():
                 remove_platform_posts(PlatformPost.objects.filter(pk__in=[pp.pk for pp in copies], post=post))
-        except (ChannelRemovalError, RestrictedError):
-            from django.urls import reverse
+        except (ChannelRemovalError, RestrictedError) as exc:
+            from apps.jrc_production.detail_navigation import detail_return_to, tab_query
 
-            caption_url = (
-                reverse(
-                    "jrc_production:content_detail",
-                    kwargs={"workspace_id": workspace.id, "post_id": post.id},
-                )
-                + "?tab=caption"
+            output = min(
+                exc.variants if isinstance(exc, ChannelRemovalError) else copies, key=lambda pp: pp.output_sort_key
             )
+            caption_url = reverse(
+                "jrc_production:content_detail",
+                kwargs={"workspace_id": workspace.id, "post_id": post.id},
+            )
+            caption_url += tab_query("caption", output=output.pk, return_to=detail_return_to(request, caption_url))
             return JsonResponse(
                 {
                     "error": "This channel has caption history, video or thumbnails and can't be deleted. Review its saved work on the content detail.",

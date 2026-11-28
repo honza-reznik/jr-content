@@ -6,10 +6,32 @@ import pytest
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.calendar.services import create_default_queue_and_slots
 from apps.composer.models import PlatformPost
 from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production.services import create_content
 from apps.members.models import OrgMembership, WorkspaceMembership
+
+
+@pytest.mark.django_db
+def test_queue_labels_use_the_channel_name_without_a_repeated_platform(client, workspace, user):
+    channel = create_manual_channel(workspace, "instagram", "Instagram - Ella - Instagram")
+    queue = create_default_queue_and_slots(channel)
+    assert queue.name == "Instagram · Ella Queue"
+    queue.name = "Instagram - Ella - Instagram Queue"
+    queue.save(update_fields=["name"])
+    client.force_login(user)
+    list_url = reverse("calendar:queue_list", args=[workspace.pk])
+    detail_url = reverse("calendar:queue_detail", args=[workspace.pk, queue.pk])
+    for url in (list_url, detail_url):
+        page = client.get(url)
+        assert page.status_code == 200
+        assert "Instagram · Ella Queue".encode() in page.content
+        assert b"Instagram - Ella - Instagram" not in page.content
+    queue.refresh_from_db()
+    assert queue.name == "Instagram - Ella - Instagram Queue"
+    queue.name = "Weekend"
+    assert queue.display_name == "Weekend"
 
 
 @pytest.mark.django_db

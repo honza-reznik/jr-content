@@ -187,7 +187,7 @@ def video_outputs(post):
 
     Legacy thumbnails without a video remain reachable instead of disappearing on migration.
     """
-    from apps.jrc_production.views import enabled_outputs
+    from apps.jrc_production.detail_navigation import enabled_outputs
     from apps.jrc_video.models import VideoAsset
 
     ids = set(VideoAsset.objects.filter(platform_post__post=post).values_list("platform_post_id", flat=True))

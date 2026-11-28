@@ -362,12 +362,15 @@ def test_ready_downloads_and_buttons_match_final_video(
         response = client.get(url("download", post, variant, thumbnail))
         assert response.status_code == 200
         assert b"".join(response.streaming_content) == b"0123456789"
-    for tab in ("thumbnails", "publish"):
-        content = client.get(detail(post), {"tab": tab}).content
-        assert url("download", post, variant, current).encode() in content
-        assert url("download", post, variant, previous).encode() in content
-        if tab == "publish":
-            assert final_url.encode() in content
+    for thumbnail in (previous, current):
+        content = client.get(
+            detail(post), {"tab": "thumbnails", "output": variant.pk, "thumbnail_version": thumbnail.pk}
+        ).content
+        assert url("download", post, variant, thumbnail).encode() in content
+    content = client.get(detail(post), {"tab": "publish", "output": variant.pk}).content
+    assert url("download", post, variant, current).encode() in content
+    assert url("download", post, variant, previous).encode() in content
+    assert final_url.encode() in content
 
 
 @pytest.mark.parametrize("state", ["revoked", "archived", "deleted-organization", "inactive"])

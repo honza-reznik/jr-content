@@ -35,6 +35,7 @@
         if (busy) return false;
         const panel = document.querySelector("[data-content-panel] [data-tab]");
         data.set("tab", panel ? panel.dataset.tab : "");
+        data.set("output", panel?.dataset.output || "");
         busy = true;
         box.setAttribute("aria-busy", "true");
         let response = null, result = null;
@@ -103,7 +104,7 @@
         }
     }
 
-    function filter() {
+    function filter(typed) {
         const field = input(), menu = list();
         if (!field || !menu) return;
         const query = words(field.value).split(/\s+/).filter(Boolean);
@@ -118,7 +119,8 @@
         none.hidden = shown().length > 0;
         none.querySelector("[data-channel-query]").textContent = field.value.trim();
         const active = menu.querySelector(".is-active");
-        activate(active && !active.hidden ? active : null);
+        if (typed) activate(query.length ? shown()[0] : null);
+        else if (active?.hidden) activate(null);
         position();
     }
 
@@ -136,7 +138,7 @@
         menu.style.bottom = up ? `${innerHeight - rect.top + 4}px` : "auto";
     }
 
-    function open() {
+    function open(typed = false) {
         const field = input(), menu = list();
         if (!field || !menu) return;
         if (document.activeElement !== field) field.focus({preventScroll: true});
@@ -145,7 +147,7 @@
             menu.showPopover?.();
             field.setAttribute("aria-expanded", "true");
         }
-        filter();
+        filter(typed);
     }
 
     function close() {
@@ -170,7 +172,7 @@
         const option = event.target.closest("#channel-options [role=option]");
         if (option && event.pointerType === "mouse") activate(option, false);
     });
-    box.addEventListener("input", (event) => { if (event.target.matches("[data-channel-input]")) open(); });
+    box.addEventListener("input", (event) => { if (event.target.matches("[data-channel-input]")) open(true); });
     box.addEventListener("keydown", (event) => {
         const field = event.target.closest("[data-channel-input]");
         if (!field) return;
