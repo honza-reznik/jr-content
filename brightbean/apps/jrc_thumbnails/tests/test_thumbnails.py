@@ -475,6 +475,9 @@ def test_screens_include_current_and_complete_history(client, post, variant, use
         current = ChannelThumbnail.objects.get(number=23)
         assert f'src="{current.small_image.url}"'.encode() in content
         assert f'href="{current.image.url}"'.encode() in content
+        if tab == "thumbnails":
+            assert f"thumbnail_version={thumbnail.pk}".encode() in content
+            content = client.get(detail(post), {"tab": tab, "thumbnail_version": thumbnail.pk}).content
         assert f'href="{thumbnail.image.url}"'.encode() in content
     approval = client.get(detail(post), {"tab": "approval"}).content
     assert b"data-thumbnail-image" not in approval
@@ -649,9 +652,9 @@ def test_thumbnail_tab_video_outputs_selection_and_caption_separation(client, po
     response = client.get(detail(post), {"tab": "thumbnails", "output": second.pk})
     assert response.status_code == 200
     page = response.content.decode()
-    assert f'<option value="{second.pk}" selected>' in page
-    assert f'<option value="{variant.pk}"' in page  # Legacy image without a video remains accessible.
-    assert f'<option value="{empty.pk}"' not in page
+    assert f'data-output="{second.pk}"' in page
+    assert f'data-output-link="{variant.pk}"' in page  # Legacy image without a video remains accessible.
+    assert f'data-output-link="{empty.pk}"' not in page
     assert "No thumbnail yet." in page
     assert b"data-copy-tab-link" in response.content
     assert b"data-channel-thumbnail" not in client.get(detail(post), {"tab": "caption"}).content

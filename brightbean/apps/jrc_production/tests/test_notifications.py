@@ -400,8 +400,8 @@ def test_caption_version_names_the_channel_and_is_sent_once(workspace, owner, co
     assert notifications.count() == 3  # one per person, not one per internal step
     for notification in notifications:
         no_leak(notification)
-        assert "Ella Instagram" in notification.body and "Instagram" in notification.body
-        assert notification.data["action_url"] == content_path(content, "caption")
+        assert "Instagram · Reel · Ella" in notification.body
+        assert notification.data["action_url"] == f"{content_path(content, 'caption')}&output={variant.pk}"
     Notification.objects.all().delete()
     latest = texts.latest_saved_captions([variant.pk])[variant.pk]
     texts.save_caption(content.pk, variant.pk, owner, "Roses at dusk", base_version_id=latest.pk)

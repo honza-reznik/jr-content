@@ -268,6 +268,7 @@ window.jrcCalendarActions = (root, { refresh }) => {
     const output = menuButton.closest(outputSelector);
     const url = new URL(open.href);
     url.searchParams.set('tab', 'publish');
+    url.searchParams.set('output', output.dataset.calendarOutput);
     url.hash = `publish-output-${output.dataset.calendarOutput}`;
     closeMenu(true);
     try {

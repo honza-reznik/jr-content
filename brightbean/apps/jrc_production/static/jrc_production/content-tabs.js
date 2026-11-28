@@ -33,26 +33,48 @@
     new ResizeObserver(revealActive).observe(scroller);
     revealActive();
 
-    const ACTIVE = ["border-accent-500", "text-accent-700"];
-    const INACTIVE = ["border-transparent", "text-stone-500", "hover:text-stone-800"];
     function markActive(tab) {
         for (const link of links) {
             const on = link.dataset.tabLink === tab;
             link.setAttribute("aria-selected", String(on));
-            link.classList.remove(...(on ? INACTIVE : ACTIVE));
-            link.classList.add(...(on ? ACTIVE : INACTIVE));
+            link.tabIndex = on ? 0 : -1;
         }
         revealActive();
     }
-    const tabOf = (url) => new URL(url, location.href).searchParams.get("tab") || "";
+    // Arrow keys move focus. Enter or a click opens the section.
+    wrapper.addEventListener("keydown", (event) => {
+        const link = event.target.closest("[data-tab-link]");
+        if (!link || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const index = links.indexOf(link);
+        const target = event.key === "Home" ? links[0] : event.key === "End" ? links.at(-1)
+            : links[(index + (event.key === "ArrowRight" ? 1 : -1) + links.length) % links.length];
+        target.focus();
+    });
 
-    // Copy link: the address of the tab that is open now, absolute, as it can be pasted anywhere.
-    const copy = document.querySelector("[data-copy-tab-link]");
-    if (copy) copy.addEventListener("click", async () => {
+    if (!holder) {
+        const field = wrapper.closest("form").elements.creation_tab;
+        wrapper.addEventListener("click", event => {
+            const link = event.target.closest("[data-tab-link]");
+            if (!link || link.dataset.tabLink === field.value) return;
+            document.getElementById(`new-tab-${field.value}`).hidden = true;
+            field.value = link.dataset.tabLink;
+            document.getElementById(link.getAttribute("aria-controls")).hidden = false;
+            markActive(field.value);
+        });
+        return;
+    }
+
+    holder.addEventListener("click", async event => {
+        const copy = event.target.closest("[data-copy-tab-link]");
+        if (!copy) return;
         const label = copy.querySelector("[data-copy-tab-link-label]");
-        const panel = holder && holder.querySelector("[data-tab]");
+        const panel = holder.querySelector("[data-tab]");
         const url = new URL(location.href);
         if (panel && panel.dataset.tab) url.searchParams.set("tab", panel.dataset.tab);
+        if (panel?.dataset.output) url.searchParams.set("output", panel.dataset.output);
+        else if (panel?.dataset.tab !== "content") url.searchParams.delete("output");
+        url.searchParams.delete("return");
         url.hash = "";
         let copied = false;
         try {
@@ -75,7 +97,14 @@
         copy.resetTimer = setTimeout(() => { label.textContent = "Copy link"; copy.setAttribute("aria-label", "Copy link to this tab"); }, 2500);
     });
 
-    if (!holder || !window.fetch || !window.history || !history.pushState) return;
+    if (!window.fetch || !window.history || !history.pushState) return;
+    const returnTo = document.querySelector("[data-detail-back]")?.dataset.returnTo;
+    function detailURL(url) {
+        const target = new URL(url, location.href);
+        if (returnTo) target.searchParams.set("return", returnTo);
+        else target.searchParams.delete("return");
+        return target.href;
+    }
 
     // Scripts inserted as HTML do not run: recreate them. Classic scripts run again for the new panel;
     // an ES module runs once per page and mounts itself on "jrc:panel-ready" (jrc_texts/dist/script.js).
@@ -208,13 +237,16 @@
     document.addEventListener("visibilitychange", () => { if (!document.hidden) invalidate(); });
     window.addEventListener("focus", () => invalidate());
 
-    let loading = null;
+    let loading = null, shownURL = detailURL(location.href);
+    history.replaceState({jrcDetail: true}, "", shownURL);
     async function show(url, {push = false, focus = false} = {}) {
+        url = detailURL(url);
         if (loading) loading.abort();
         const controller = new AbortController();
         loading = controller;
-        if (!(window.jrcAutosave ? await window.jrcAutosave.canLeave() : true)) { loading = null; return false; }
+        const canLeave = window.jrcAutosave ? await window.jrcAutosave.canLeave() : true;
         if (loading !== controller) return false;
+        if (!canLeave) { loading = null; holder.removeAttribute("aria-busy"); return false; }
         holder.setAttribute("aria-busy", "true");
         const key = keyOf(url);
         let panel = panels.get(key);
@@ -239,10 +271,11 @@
         runScripts(holder);
         holder.removeAttribute("aria-busy");
         markActive(tab);
-        if (push) history.pushState({jrcTab: tab}, "", url);
+        if (push) history.pushState({jrcDetail: true}, "", url);
+        shownURL = url;
         document.dispatchEvent(new CustomEvent("jrc:panel-ready", {detail: {panel: holder, tab}}));
         if (focus) {
-            const link = links.find((item) => item.dataset.tabLink === tab);
+            const link = focus === true ? links.find((item) => item.dataset.tabLink === tab) : holder.querySelector(focus);
             if (link) link.focus();
         }
         scheduleWarm();
@@ -257,8 +290,6 @@
         } };
     scheduleWarm();
 
-    const current = holder.querySelector("[data-tab]");
-    history.replaceState({jrcTab: current ? current.dataset.tab : tabOf(location.href)}, "", location.href);
     wrapper.addEventListener("click", (event) => {
         const link = event.target.closest("[data-tab-link]");
         if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -266,25 +297,31 @@
         if (link.getAttribute("aria-selected") === "true" && !loading) return;
         show(new URL(link.getAttribute("href"), location.href).href, {push: true, focus: true});
     });
-    // Arrow keys move between tabs (the WAI-ARIA tabs pattern); Enter or a click opens one.
-    wrapper.addEventListener("keydown", (event) => {
-        const link = event.target.closest("[data-tab-link]");
-        if (!link || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    holder.addEventListener("click", event => {
+        const link = event.target.closest("[data-output-link], [data-thumbnail-version]");
+        if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
-        const index = links.indexOf(link);
-        const target = event.key === "Home" ? links[0] : event.key === "End" ? links.at(-1)
-            : links[(index + (event.key === "ArrowRight" ? 1 : -1) + links.length) % links.length];
-        target.focus();
+        if (link.getAttribute("aria-current") === "page" && !loading) return;
+        const focus = link.matches("[data-output-link]") ? "[data-output-link]" : "[data-thumbnail-version]";
+        show(link.href, {push: true, focus: `${focus}[aria-current=page]`});
     });
     window.addEventListener("popstate", async (event) => {
-        if (!event.state || !("jrcTab" in event.state)) return;
-        const shown = holder.querySelector("[data-tab]");
+        if (!event.state?.jrcDetail) return;
         const target = location.href;
-        if (shown && shown.dataset.tab === event.state.jrcTab) return;
+        if (keyOf(shownURL) === keyOf(target) && !loading) return;
         const ok = await show(target);
-        if (!ok && location.href === target && shown) {
+        if (!ok && location.href === target) {
             // Staying on the open tab (unsaved changes kept): put its address back.
-            history.pushState({jrcTab: shown.dataset.tab}, "", `${location.pathname}?tab=${encodeURIComponent(shown.dataset.tab)}`);
+            history.pushState({jrcDetail: true}, "", shownURL);
         }
     });
+
+    // Calendar links copied before output tabs identified their target only by its anchor.
+    const initialURL = new URL(shownURL);
+    const legacyOutput = initialURL.hash.match(/^#publish-output-([\da-f-]{36})$/i);
+    if (initialURL.searchParams.get("tab") === "publish" && !initialURL.searchParams.has("output") && legacyOutput) {
+        initialURL.searchParams.set("output", legacyOutput[1]);
+        history.replaceState({jrcDetail: true}, "", initialURL);
+        show(initialURL);
+    }
 })();

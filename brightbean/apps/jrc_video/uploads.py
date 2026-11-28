@@ -683,7 +683,7 @@ def channel_cards(user, post, membership):
                     variant,
                     None,
                     ("append:" if active or items(variant).exists() else "") + str(variant.pk),
-                    ("Add video · " if active or items(variant).exists() else "") + variant.output_title,
+                    variant.output_title,
                 )
             )
     for variant, video, key, label in targets:

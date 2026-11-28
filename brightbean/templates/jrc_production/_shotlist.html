@@ -8,7 +8,7 @@
 {% endif %}
 <div class="shotlist-head" data-shotlist-current-format="{{ shotlist_format }}" data-comment-state="{{ shotlist_comment_state }}" data-comment-version="{{ shotlist_comment_version.pk|default:"" }}">
     <div>
-        <h2 class="shotlist-title">Shotlist{% if shotlist_formats|length > 1 %} · {{ shotlist_format_label }}{% endif %}</h2>
+        {% if shotlist_formats|length > 1 %}<h3 class="shotlist-title">{{ shotlist_format_label }}</h3>{% endif %}
         <p class="shotlist-help">{% if can_edit_shotlist %}What needs to be shot or created. Click a text to change it; changes save automatically.{% else %}What the team needs to shoot or create for this content.{% endif %}</p>
     </div>
     <button type="button" data-copy-shotlist class="detail-button">Copy</button>

@@ -1034,20 +1034,17 @@ def compose(request, workspace_id, post_id=None):
     if post:
         from django.urls import reverse
 
-        caption_edit_url = ""
+        caption_edit_url = reverse(
+            "jrc_production:content_detail", kwargs={"workspace_id": workspace.id, "post_id": post.id}
+        )
         for pp_id, version in _versioned_caption_by_platform_post([pp.pk for pp in platform_post_list]).items():
             copy = next(pp for pp in platform_post_list if pp.pk == pp_id)
-            if not caption_edit_url:
-                caption_edit_url = (
-                    reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.id, "post_id": post.id})
-                    + "?tab=caption"
-                )
             jrc_captions[str(copy.social_account_id)] = {
                 "text": version.text,
                 "version": version.number,
                 "count": copy.social_account.caption_wire_length(version.text),
                 "limit": copy.social_account.char_limit,
-                "edit_url": caption_edit_url,
+                "edit_url": f"{caption_edit_url}?tab=caption&output={copy.pk}",
                 "title": copy.platform_specific_title or "",
             }
 

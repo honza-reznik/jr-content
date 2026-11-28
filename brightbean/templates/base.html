@@ -754,8 +754,9 @@
                     </a>{% endif %}
                 </div>
                 {% for channel in sidebar_channels %}
-                <div class="sidebar-nav-item group" style="padding-right:4px;{% if jrc_app_name %}border-left:3px solid {{ channel.jrc_accent_color }}{% endif %}" title="{% if channel.platform == 'youtube' %}YouTube · {% endif %}{{ channel.account_name|default:channel.account_handle }} · {{ channel.queued_post_count|default:0 }} upcoming post{{ channel.queued_post_count|default:0|pluralize }}">
-                <a href="{% if jrc_app_name %}{% url 'jrc_production:board' %}?client={{ request.workspace.id }}&amp;channel={{ channel.id }}{% else %}{% url 'social_accounts:list' workspace_id=request.workspace.id %}{% endif %}" class="flex items-center gap-[9px] min-w-0 flex-1" aria-label="View {{ channel.account_name|default:channel.account_handle }} content">
+                {% with channel_name=channel.jrc_sidebar_name|default:channel.display_label %}
+                <div class="sidebar-nav-item group" style="padding-right:4px;{% if jrc_app_name %}border-left:3px solid {{ channel.jrc_accent_color }}{% endif %}" title="{% if channel.platform == 'youtube' and channel_name != 'YouTube' %}YouTube · {% endif %}{{ channel_name }} · {{ channel.queued_post_count|default:0 }} upcoming post{{ channel.queued_post_count|default:0|pluralize }}">
+                <a href="{% if jrc_app_name %}{% url 'jrc_production:board' %}?client={{ request.workspace.id }}&amp;channel={{ channel.id }}{% else %}{% url 'social_accounts:list' workspace_id=request.workspace.id %}{% endif %}" class="flex items-center gap-[9px] min-w-0 flex-1" aria-label="View {{ channel_name }} content">
                     <div class="relative flex-shrink-0">
                         {% if jrc_app_name %}<div class="w-7 h-7 rounded flex items-center justify-center" style="background:{{ channel.jrc_accent_color }};color:{{ channel.jrc_accent_text_color }};{% if channel.platform == 'youtube' %}min-width:52px{% endif %}">{% include "jrc_channels/icon.html" with account=channel %}</div>{% else %}
                         {% if channel.avatar_url %}
@@ -768,18 +769,19 @@
                         </div>{% endif %}
                         {% endif %}
                     </div>
-                    {% if channel.platform == "youtube" %}
+                    {% if channel.platform == "youtube" and channel_name != "YouTube" %}
                     <span class="sidebar-nav-label min-w-0 flex-1" style="line-height:1.35;">
                         <span class="block text-[11px] font-semibold text-stone-500">YouTube</span>
-                        <span class="block truncate">{{ channel.account_name|default:channel.account_handle }}</span>
+                        <span class="block truncate">{{ channel_name }}</span>
                     </span>
-                    {% else %}<span class="sidebar-nav-label truncate">{{ channel.account_name|default:channel.account_handle }}</span>{% endif %}
+                    {% else %}<span class="sidebar-nav-label truncate">{{ channel_name }}</span>{% endif %}
                     <span class="sidebar-badge">{{ channel.queued_post_count|default:0 }}</span>
                 </a>
-                {% if jrc_app_name and can_manage_workspace %}<a href="{% url 'jrc_channels:profile' workspace_id=request.workspace.id %}#title-{{ channel.id }}" class="flex-shrink-0 w-8 h-8 max-lg:w-11 max-lg:h-11 inline-flex items-center justify-center rounded-md text-stone-400 hover:text-stone-700 hover:bg-stone-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1" title="Manage {{ channel.account_name|default:channel.account_handle }}" aria-label="Manage {{ channel.account_name|default:channel.account_handle }} channel">
+                {% if jrc_app_name and can_manage_workspace %}<a href="{% url 'jrc_channels:profile' workspace_id=request.workspace.id %}#title-{{ channel.id }}" class="flex-shrink-0 w-8 h-8 max-lg:w-11 max-lg:h-11 inline-flex items-center justify-center rounded-md text-stone-400 hover:text-stone-700 hover:bg-stone-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1" title="Manage {{ channel_name }}" aria-label="Manage {{ channel_name }} channel">
                     <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.32 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                 </a>{% endif %}
                 </div>
+                {% endwith %}
                 {% endfor %}
                 {% endif %}
 
