@@ -1206,9 +1206,19 @@ def _capture_proposed_publish_at(post, workspace, form, *, clear_when_blank=True
     if proposed is None and not clear_when_blank:
         return
     stored = post.proposed_publish_at
-    if proposed == stored or (
-        proposed is not None and stored is not None and proposed == stored.replace(second=0, microsecond=0)
-    ):
+    # The datetime-local field contains only the workspace's wall-clock value
+    # to minute precision. It has no way to distinguish the two occurrences
+    # of an ambiguous time during the autumn DST change, so compare in the
+    # same representation the user sees instead of comparing instants.
+    if proposed is not None and stored is not None:
+        import zoneinfo
+
+        tz = zoneinfo.ZoneInfo(workspace.effective_timezone or "UTC")
+        stored_in_panel = stored.astimezone(tz).replace(tzinfo=None, second=0, microsecond=0)
+        proposed_in_panel = proposed.replace(tzinfo=None, second=0, microsecond=0)
+        if proposed_in_panel == stored_in_panel:
+            return
+    elif proposed is None and stored is None:
         return
     set_post_proposal(post, proposed)
 
