@@ -1179,6 +1179,12 @@ def _capture_proposed_publish_at(post, workspace, form, *, clear_when_blank=True
     approval submit/resubmit actions pass False so routing a draft through
     approval with an untouched/absent panel can't silently wipe a proposal an
     agent set via the REST/MCP API.
+
+    A new shared proposal also clears the outputs' own proposed dates, so it is
+    written only when the panel differs from the stored one. ``post`` was read
+    under lock before the form bound, and the form does not carry the field, so
+    ``post.proposed_publish_at`` is the stored value. The panel is pre-filled
+    to the minute: a stored value with seconds counts as unchanged.
     """
     if not can_change_proposal(post):
         return
@@ -1188,6 +1194,11 @@ def _capture_proposed_publish_at(post, workspace, form, *, clear_when_blank=True
         form.cleaned_data.get("scheduled_time"),
     )
     if proposed is None and not clear_when_blank:
+        return
+    stored = post.proposed_publish_at
+    if proposed == stored or (
+        proposed is not None and stored is not None and proposed == stored.replace(second=0, microsecond=0)
+    ):
         return
     set_post_proposal(post, proposed)
 

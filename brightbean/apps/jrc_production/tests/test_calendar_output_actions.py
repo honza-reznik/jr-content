@@ -228,6 +228,12 @@ def test_changing_a_shared_date_also_clears_the_date_of_an_output_in_trash(clien
     sibling.refresh_from_db()
     assert sibling.proposed_publish_at is None
     assert sibling.publication_timing.at == new
+    post.refresh_from_db()
+    if change == "scheduled_calendar":
+        # P2-B42: the committed move stores the date as the schedule; the content keeps no proposal.
+        assert post.scheduled_at == new and post.proposed_publish_at is None
+    else:
+        assert post.proposed_publish_at == new
 
 
 @pytest.mark.django_db

@@ -267,7 +267,10 @@ class UpdatePostRequest(Schema):
     )
     proposed_publish_at: dt.datetime | None = Field(
         None,
-        description="Set a draft's suggested publish time (UTC). Sending null is a no-op (cannot clear via PATCH).",
+        description=(
+            "Set a draft's suggested publish time (UTC). Sending null is a no-op (cannot clear via PATCH). "
+            "409 once the post has a publication schedule."
+        ),
     )
 
 
