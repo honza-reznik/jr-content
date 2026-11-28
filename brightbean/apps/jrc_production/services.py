@@ -6,12 +6,14 @@ from django.utils import timezone
 
 from apps.approvals import services as approvals
 from apps.approvals.models import PostComment
+from apps.calendar.drag import drop_refusal
 from apps.composer.models import PlatformPost, Post
 from apps.composer.services import can_change_proposal, children_are_locked, set_post_proposal, sync_post_scheduled_at
 from apps.jrc_channels.models import ChannelProfile
 from apps.members.access import effective_workspace_membership
 from apps.members.note_visibility import note_audience
 from apps.members.permissions import (
+    can_change_dates,
     can_decide_at_step,
     can_publish_directly,
     can_schedule,
@@ -948,16 +950,33 @@ def mark_published_manually(post, platform_post_id, user, *, post_url=""):
     return publication
 
 
+def may_edit_shared_proposal(post, membership):
+    """The detail header edits the content's shared proposal."""
+    if membership.workspace_role == "viewer":
+        return False
+    if membership.workspace_role != "client":
+        return can_rename_content(post, membership)
+    timing = post.publication_timing
+    return (
+        can_change_dates(membership, post)
+        and timing.proposed
+        and timing.at is not None
+        and all(drop_refusal(output, membership, date_only=True) is None for output in post.platform_posts.all())
+    )
+
+
 @transaction.atomic
 def change_proposed_date(post, proposed_at, user):
     from .models import ContentProposalChange
 
     locked = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
     membership = content_membership(locked.workspace, user)
-    if not can_rename_content(locked, membership):
-        raise PermissionDenied("You cannot edit this content.")
+    if not may_edit_shared_proposal(locked, membership):
+        raise PermissionDenied("You cannot change this publication date.")
     if not can_change_proposal(locked):
         raise ValidationError("This content already has a publication schedule. Change it in Publish.")
+    if membership.workspace_role == "client" and proposed_at is None:
+        raise ValidationError("Choose a new proposed date.")
     if proposed_at is not None and timezone.is_naive(proposed_at):
         raise ValidationError("Choose a date and time with a timezone.")
     old_at = locked.publication_timing.at

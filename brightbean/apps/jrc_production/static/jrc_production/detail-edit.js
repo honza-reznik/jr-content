@@ -141,7 +141,7 @@ if (proposal) {
             controls.forEach(control => { control.disabled = false; });
         }
     });
-    proposal.querySelector("[data-clear-proposal]").addEventListener("click", () => {
+    proposal.querySelector("[data-clear-proposal]")?.addEventListener("click", () => {
         proposal.elements.proposed_publish_at.value = "";
         proposal.requestSubmit();
     });

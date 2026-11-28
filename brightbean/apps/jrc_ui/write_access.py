@@ -60,8 +60,7 @@ _rules("composer", "upload_media_post unsplash_import_post", "create_posts", "up
 _rules("composer", "unsplash_import", "create_posts", "upload_media")
 _rules("composer", "remove_pending_media", "create_posts", owned_object="pending_upload")
 _rules("composer", "transition_platform_post", "create_posts", domain="transition")
-_rules("calendar", "reschedule", "create_posts")
-_rules("calendar", "bulk_platform_action", domain="service")
+_rules("calendar", "reschedule bulk_platform_action", domain="service")
 _rules("calendar", "queue_create queue_delete queue_reorder queue_entry_remove queue_entry_reslot", "publish_directly")
 _rules(
     "calendar",

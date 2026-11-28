@@ -1246,17 +1246,6 @@ def _day_view_data(request, workspace, target_date, context):
     context.update(
         {
             "day_slots": day_slots,
-            "mobile_calendar_days": [
-                {
-                    "date": target_date,
-                    "is_today": target_date == now.date(),
-                    "is_past": target_date < now.date(),
-                    "compose_date": _cell_compose_params(target_date, 9, display_tz, workspace_tz)[0],
-                    "compose_time": _cell_compose_params(target_date, 9, display_tz, workspace_tz)[1],
-                    "all_posts": [pp for cell in day_slots for pp in cell["posts"]],
-                    "slots": [slot for cell in day_slots for slot in cell["slots"]],
-                }
-            ],
             "hours": hours,
             "target_date": target_date,
             "today": now.date(),
@@ -1357,10 +1346,18 @@ def reschedule_post(request, workspace_id):
     from apps.composer.services import require_publishable, sync_post_scheduled_at
 
     workspace = _get_workspace(request, workspace_id)
-    if request.POST.get("date_only") == "1":
+    membership = request.workspace_membership
+    date_only = request.POST.get("date_only") == "1"
+    if not membership.effective_permissions.get("create_posts", False) and not (
+        date_only and membership.workspace_role == "client"
+    ):
+        raise PermissionDenied("You cannot change the publication date.")
+    if date_only:
         action = "undo_date" if request.POST.get("action") == "undo_date" else "date"
         return _calendar_output_action(request, workspace, action)
 
+    if not can_schedule(membership):
+        return JsonResponse({"error": "You do not have permission to schedule this post."}, status=403)
     platform_post_id = request.POST.get("platform_post_id") or request.POST.get("post_id")
     new_datetime_str = request.POST.get("new_datetime")
 
@@ -1374,10 +1371,7 @@ def reschedule_post(request, workspace_id):
     )
     post = pp.post
 
-    # P1-B34: one rule for the draggable chip and this drop (``drop_refusal``): status, edit rights,
-    # the planning right for every drop (also re-timing an approved or in-review copy) and, for a
-    # drop that schedules a draft, the approval workflow (``require_release_allowed``).
-    membership = request.workspace_membership
+    # The legacy endpoint can schedule and retry, so it needs the planning and approval rights.
     refusal = drop_refusal(pp, membership)
     if refusal:
         status, message = refusal

@@ -86,15 +86,15 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                     {% if item.date_error %}<p role="alert" class="text-sm text-red-700">{{ item.date_error }}</p>{% endif %}
                     <p class="mt-1 text-sm text-stone-800">{% if item.scheduled_label %}{{ item.scheduled_label }}{% else %}No date or time scheduled{% endif %}</p>
                     {% if item.can_schedule %}
-                    <details class="mt-3" {% if item.date_open %}open{% endif %}>
+                    <details class="mt-3" id="publication-date-{{ item.variant.pk }}" {% if item.date_open %}open{% endif %}>
                         <summary class="cursor-pointer text-sm text-accent-700 underline">{% if item.scheduled_at %}Change date{% else %}Set date{% endif %}</summary>
                         <form method="post" action="{{ detail_tab_query }}" class="mt-3 max-w-sm space-y-3">
                             {% csrf_token %}<input type="hidden" name="platform_post" value="{{ item.variant.pk }}">
                             <label for="{{ item.date_form.scheduled_at.id_for_label }}" class="block text-sm font-medium">Publication date and time ({{ workspace.effective_timezone }})</label>
                             {{ item.date_form.scheduled_at }}
                             {% for error in item.date_form.scheduled_at.errors %}<p role="alert" class="text-sm text-red-700">{{ error }}</p>{% endfor %}
-                            <p class="text-xs text-stone-500">{% if item.proposed_date %}This date is a proposal and keeps the current approval status.{% else %}This channel will wait for you to publish it manually.{% endif %}</p>
-                            <button name="action" value="{% if item.proposed_date %}change_proposed_output_date{% else %}set_date{% endif %}" class="rounded-lg bg-accent-600 px-4 py-2 text-sm font-semibold text-on-accent">Save date</button>
+                            <p class="text-xs text-stone-500">{% if item.proposed_date %}This date is a proposal and keeps the current approval status.{% elif item.date_action == 'change_output_date' %}The output keeps its current publication status.{% else %}This channel will wait for you to publish it manually.{% endif %}</p>
+                            <button name="action" value="{{ item.date_action }}" class="rounded-lg bg-accent-600 px-4 py-2 text-sm font-semibold text-on-accent">Save date</button>
                             {% if item.can_commit_proposed_date %}<button name="action" value="set_date" class="rounded-lg border border-stone-300 px-4 py-2 text-sm font-semibold">Schedule publication</button>{% endif %}
                         </form>
                     </details>
