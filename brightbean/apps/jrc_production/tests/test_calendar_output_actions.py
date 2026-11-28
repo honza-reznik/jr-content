@@ -138,13 +138,22 @@ def test_calendar_selection_actions_follow_workspace_rights(
 
 
 @pytest.mark.django_db
-def test_move_a_committed_output_keeps_the_inherited_date_of_its_sibling(client, workspace, user, outputs):
+@pytest.mark.parametrize(
+    ("status", "has_stale_proposal"), [("draft", False), ("scheduled", False), ("scheduled", True)]
+)
+def test_move_a_committed_output_keeps_the_inherited_date_of_its_sibling(
+    client, workspace, user, outputs, status, has_stale_proposal
+):
     post, reel, sibling = outputs
     old = datetime(2035, 5, 8, 9, tzinfo=ZoneInfo("UTC"))
     new = datetime(2035, 5, 10, 9, tzinfo=ZoneInfo("UTC"))
     reel.scheduled_at = old
     reel.status = "scheduled"
     reel.save()
+    sibling.status = status
+    if has_stale_proposal:
+        sibling.proposed_publish_at = datetime(2035, 5, 9, 9, tzinfo=ZoneInfo("UTC"))
+    sibling.save(update_fields=["status", "proposed_publish_at"])
     post.scheduled_at = old
     post.save(update_fields=["scheduled_at"])
     client.force_login(user)
@@ -156,8 +165,69 @@ def test_move_a_committed_output_keeps_the_inherited_date_of_its_sibling(client,
     reel.refresh_from_db()
     sibling.refresh_from_db()
     assert reel.scheduled_at == new and reel.status == "scheduled"
-    assert sibling.proposed_publish_at == old and sibling.scheduled_at is None
-    assert sibling.status == "draft"
+    assert sibling.status == status
+    if status == "scheduled":
+        assert sibling.scheduled_at == old and sibling.proposed_publish_at is None
+    else:
+        assert sibling.proposed_publish_at == old and sibling.scheduled_at is None
+
+
+@pytest.mark.django_db
+def test_inherited_schedule_appears_as_a_proposal_for_a_draft(client, workspace, user, outputs):
+    post, reel, sibling = outputs
+    when = datetime(2035, 5, 8, 9, tzinfo=ZoneInfo("UTC"))
+    reel.status = "scheduled"
+    reel.scheduled_at = when
+    reel.save(update_fields=["scheduled_at", "status"])
+    post.scheduled_at = when
+    post.save(update_fields=["scheduled_at"])
+    client.force_login(user)
+
+    drafts = client.get(reverse("calendar:publish_tab_drafts", args=[workspace.pk]))
+    assert b"Proposed Publishing" in drafts.content
+    assert b"Scheduled publication" not in drafts.content
+    detail = client.get(reverse("jrc_production:content_detail", args=[workspace.pk, post.pk]), {"tab": "publish"})
+    channels = {item["variant"].pk: item for item in detail.context["publish_channels"]}
+    assert channels[reel.pk]["scheduled_at"] == channels[sibling.pk]["scheduled_at"] == when
+    assert not channels[reel.pk]["proposed_date"]
+    assert channels[sibling.pk]["proposed_date"]
+    assert b'value="change_proposed_output_date"' in detail.content
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("change", ["header", "calendar", "scheduled_calendar"])
+def test_changing_a_shared_date_also_clears_the_date_of_an_output_in_trash(client, workspace, user, outputs, change):
+    post, reel, sibling = outputs
+    old = datetime(2035, 5, 8, 9, tzinfo=ZoneInfo("UTC"))
+    new = datetime(2035, 5, 10, 9, tzinfo=ZoneInfo(workspace.effective_timezone))
+    sibling.trashed_at = timezone.now()
+    sibling.proposed_publish_at = old
+    sibling.save(update_fields=["proposed_publish_at", "trashed_at"])
+    client.force_login(user)
+    if change == "header":
+        response = client.post(
+            reverse("jrc_production:proposed_date", args=[workspace.pk, post.pk]),
+            {"proposed_publish_at": new.strftime("%Y-%m-%dT%H:%M")},
+        )
+        assert response.status_code == 200
+    else:
+        if change == "scheduled_calendar":
+            reel.status = "scheduled"
+            reel.scheduled_at = old
+            reel.save(update_fields=["scheduled_at", "status"])
+        response = client.post(
+            reverse("calendar:reschedule", args=[workspace.pk]),
+            {"platform_post_id": reel.pk, "new_datetime": new.isoformat(), "date_only": "1"},
+        )
+        assert response.status_code == 204
+    restored = client.post(
+        reverse("calendar:bulk_platform_action", args=[workspace.pk]),
+        {"platform_post_ids": sibling.pk, "action": "restore"},
+    )
+    assert restored.status_code == 200
+    sibling.refresh_from_db()
+    assert sibling.proposed_publish_at is None
+    assert sibling.publication_timing.at == new
 
 
 @pytest.mark.django_db

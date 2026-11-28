@@ -133,6 +133,9 @@ class ProposedPublishAtSaveTests(TestCase):
             proposed_publish_at=PROPOSED_LOCAL,
             author=self.user,
         )
+        output = post.platform_posts.get()
+        output.proposed_publish_at = PROPOSED_LOCAL + timedelta(days=1)
+        output.save(update_fields=["proposed_publish_at"])
         resp = self.client.post(
             self._edit_save_url(post.id),
             data={
@@ -147,6 +150,8 @@ class ProposedPublishAtSaveTests(TestCase):
         self.assertIn(resp.status_code, (200, 204, 302))
         post.refresh_from_db()
         self.assertIsNone(post.proposed_publish_at)
+        output.refresh_from_db()
+        self.assertIsNone(output.publication_timing.at)
 
     def test_schedule_clears_proposed_and_sets_scheduled(self):
         post = create_post(

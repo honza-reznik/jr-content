@@ -140,6 +140,35 @@ def sync_post_scheduled_at(post):
         post.save(update_fields=[*update_fields, "updated_at"])
 
 
+def can_change_proposal(post):
+    """A shared proposal cannot replace a committed publication schedule."""
+    from .models import PlatformPost
+
+    return post.scheduled_at is None and (
+        post._state.adding
+        or not post.platform_posts.filter(
+            status__in=(PlatformPost.Status.SCHEDULED, *PlatformPost.PROTECTED_STATUSES)
+        ).exists()
+    )
+
+
+def set_post_proposal(post, proposed_at):
+    """Set the shared proposal, dropping overrides even on outputs in Trash.
+
+    The caller persists the Post in the same transaction and locks it first if it already exists.
+    """
+    from .models import PlatformPost
+
+    had_overrides = False
+    if not post._state.adding:
+        had_overrides = PlatformPost.all_objects.filter(post=post, proposed_publish_at__isnull=False).update(
+            proposed_publish_at=None
+        )
+    changed = post.proposed_publish_at != proposed_at or bool(had_overrides)
+    post.proposed_publish_at = proposed_at
+    return changed
+
+
 # ---------------------------------------------------------------------------
 # Phase 2 — Agent-API-facing post creation
 # ---------------------------------------------------------------------------

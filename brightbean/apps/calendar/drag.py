@@ -110,7 +110,7 @@ def change_output_proposal(output, membership, new_dt):
 
 def change_output_dates(outputs, new_dt):
     """Change locked outputs only. A proposed date does not queue publication."""
-    from apps.composer.services import sync_post_scheduled_at
+    from apps.composer.services import set_post_proposal, sync_post_scheduled_at
 
     from .services import queue_entries_of
 
@@ -126,14 +126,16 @@ def change_output_dates(outputs, new_dt):
             # The parent date is also a cache of its earliest scheduled output. Before it changes,
             # preserve an inherited date for outputs the user is leaving in place.
             inherited = (
-                others.filter(scheduled_at__isnull=True, proposed_publish_at__isnull=True)
+                others.filter(scheduled_at__isnull=True)
+                .filter(Q(proposed_publish_at__isnull=True) | Q(status=PlatformPost.Status.SCHEDULED))
                 .annotate(calendar_date=output_date_expression())
                 .exclude(calendar_date__isnull=True)
             )
             for sibling in inherited:
                 if sibling.status == PlatformPost.Status.SCHEDULED:
-                    sibling.scheduled_at = sibling.calendar_date
-                    sibling.save(update_fields=["scheduled_at"])
+                    sibling.scheduled_at = post.scheduled_at or sibling.calendar_date
+                    sibling.proposed_publish_at = None
+                    sibling.save(update_fields=["scheduled_at", "proposed_publish_at"])
                 else:
                     sibling.proposed_publish_at = sibling.calendar_date
                     sibling.save(update_fields=["proposed_publish_at"])
@@ -150,7 +152,9 @@ def change_output_dates(outputs, new_dt):
             output.save(update_fields=fields)
         if committed:
             sync_post_scheduled_at(post)
+            if all_selected:
+                set_post_proposal(post, None)
         elif all_selected:
             post.scheduled_at = None
-            post.proposed_publish_at = new_dt
+            set_post_proposal(post, new_dt)
             post.save(update_fields=["scheduled_at", "proposed_publish_at", "updated_at"])

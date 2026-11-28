@@ -637,7 +637,8 @@ class PlatformPost(models.Model):
         if self.proposed_publish_at:
             return PublicationTiming(self.proposed_publish_at, True)
         if self.post.scheduled_at:
-            return PublicationTiming(self.post.scheduled_at, False)
+            has_schedule = self.status == self.Status.SCHEDULED or self.status in self.PROTECTED_STATUSES
+            return PublicationTiming(self.post.scheduled_at, not has_schedule)
         proposal = self.post.proposed_publish_at if self.status not in self.PROTECTED_STATUSES else None
         return PublicationTiming(proposal, bool(proposal))
 

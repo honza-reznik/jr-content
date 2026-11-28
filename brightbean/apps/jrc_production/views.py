@@ -28,6 +28,7 @@ from apps.calendar.drag import change_output_proposal, drop_refusal
 from apps.composer.managers import with_content_item_counts
 from apps.composer.models import PlatformPost, Post
 from apps.composer.output_formats import OutputFormat
+from apps.composer.services import can_change_proposal
 from apps.jrc_texts import services as text_services
 from apps.jrc_texts.editor_colors import HIGHLIGHT_COLORS, TEXT_COLORS
 from apps.jrc_texts.models import TextDocument, TextVersion, TextVersionEvent, TextVersionNameChange
@@ -60,7 +61,6 @@ from .models import (
 from .services import (
     add_content_channel,
     addable_outputs,
-    can_change_proposal,
     can_create_content,
     can_manage_channels,
     can_rename_content,
