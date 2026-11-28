@@ -101,6 +101,7 @@ def notify_video_version(version):
                 version_audience(post, version.uploaded_by),
                 event_type=EventType.CONTENT_VIDEO_VERSION,
                 title="New video version",
+                action_url=f"{content_path(post, 'content')}&output={output.pk}&item={version.video.content_item.pk}&version={version.pk}",
                 body=body,
                 tab="content",
             )

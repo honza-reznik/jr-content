@@ -19,7 +19,7 @@
         <input type="hidden" name="action" value="{{ action }}">
         <input type="hidden" name="format" value="{{ output_format }}">
         <input type="hidden" name="confirmed_outputs" value="{{ output_count }}">
-        <a href="{% url 'jrc_channels:profile' workspace_id=workspace.pk %}" class="rounded-lg border border-stone-300 px-4 py-2 font-semibold">Cancel</a>
+        <a href="{{ formats_location }}" class="rounded-lg border border-stone-300 px-4 py-2 font-semibold">Cancel</a>
         <button type="submit" class="rounded-lg px-4 py-2 font-semibold">Confirm</button>
     </form>
 </section>

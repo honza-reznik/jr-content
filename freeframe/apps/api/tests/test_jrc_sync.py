@@ -252,3 +252,24 @@ def test_revoke_sessions_really_invalidates_tokens(client, real_db, monkeypatch)
     real_db.expire_all()
     assert real_db.get(User, managed_id).token_version == 2
     assert client.get("/auth/me", headers=old).status_code == 401
+
+
+def test_retire_version_requires_the_jr_service_account(client, auth_headers, mock_db):
+    response = client.delete(f"/jrc-sync/assets/{uuid.uuid4()}/versions/{uuid.uuid4()}", headers=auth_headers)
+    assert response.status_code == 403
+    mock_db.commit.assert_not_called()
+
+
+def test_retire_version_uses_normal_retention_and_is_idempotent(client, sync_auth, mock_db):
+    version = MagicMock(deleted_at=None)
+    mock_db.join.return_value = mock_db
+    mock_db.with_for_update.return_value = mock_db
+    mock_db.first.side_effect = [MagicMock(), version, MagicMock(), version]
+    path = f"/jrc-sync/assets/{uuid.uuid4()}/versions/{uuid.uuid4()}"
+    assert client.delete(path, headers=sync_auth).status_code == 204
+    retired_at = version.deleted_at
+    assert retired_at is not None
+    assert client.delete(path, headers=sync_auth).status_code == 204
+    assert version.deleted_at == retired_at
+    mock_db.commit.assert_called_once()
+    mock_db.delete.assert_not_called()

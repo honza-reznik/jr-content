@@ -86,7 +86,26 @@ class VideoAsset(models.Model):
         base_manager_name = "all_objects"
 
 
-class VideoVersion(models.Model):
+class ActiveMediaVersionManager(models.Manager):
+    def get_queryset(self):
+        return super().get_queryset().filter(trashed_at__isnull=True)
+
+
+class MediaVersion(models.Model):
+    trashed_at = models.DateTimeField(null=True, blank=True)
+    trashed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    made_latest_at = models.DateTimeField(null=True, blank=True)
+    objects = ActiveMediaVersionManager()
+    all_objects = models.Manager()
+
+    class Meta:
+        abstract = True
+        base_manager_name = "all_objects"
+
+
+class VideoVersion(MediaVersion):
     """v1, v2 ... of a channel video. FreeFrame is the source of truth; this is a copy."""
 
     class Status(models.TextChoices):
@@ -119,7 +138,7 @@ class VideoVersion(models.Model):
     transcript = models.FileField(upload_to="jrc_video_transcripts/", max_length=255, blank=True)
     transcript_filename = models.CharField(max_length=200, blank=True)
 
-    class Meta:
+    class Meta(MediaVersion.Meta):
         constraints = [models.UniqueConstraint(fields=["video", "number"], name="jrc_video_version_number_uniq")]
         ordering = ["-number"]
 
@@ -191,7 +210,7 @@ def image_path(instance, filename):
     return f"jrc_content_images/{instance.item.platform_post.post.workspace_id}/{instance.item_id}/{instance.pk}/{filename}"
 
 
-class ImageVersion(models.Model):
+class ImageVersion(MediaVersion):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     item = models.ForeignKey(ContentItem, on_delete=models.CASCADE, related_name="image_versions")
     number = models.PositiveIntegerField()
@@ -205,6 +224,13 @@ class ImageVersion(models.Model):
     uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True)
 
-    class Meta:
+    class Meta(MediaVersion.Meta):
         ordering = ["-number"]
         constraints = [models.UniqueConstraint(fields=["item", "number"], name="jrc_image_version_number")]
+
+
+class VideoVersionDeletionRequest(models.Model):
+    """Retry marker for deleting a FreeFrame version after permanent removal from JR Content."""
+
+    ff_version_id = models.UUIDField(primary_key=True)
+    ff_asset_id = models.UUIDField()

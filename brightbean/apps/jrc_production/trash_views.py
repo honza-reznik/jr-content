@@ -7,6 +7,7 @@ membership and CSRF checks as the forms.
 """
 
 import json
+from functools import partial
 from uuid import UUID
 
 from django.contrib.auth.decorators import login_required
@@ -25,6 +26,7 @@ from apps.jrc_thumbnails.services import manage_trash as manage_thumbnail_trash
 from apps.jrc_thumbnails.services import trash_items as thumbnail_items
 from apps.jrc_ui.undo import read_undo_token, undo_token
 from apps.jrc_video.carousel import manage_item_trash, trash_items
+from apps.jrc_video.version_actions import manage_media_version, media_version_trash
 from apps.members.access import effective_workspace_membership
 from apps.members.permissions import can_manage_trash, can_view_trash
 
@@ -117,6 +119,16 @@ TRASH_TYPES = {
     "content": ("Content", content_items, manage_trash),
     "output": ("Output", output_items, manage_output_trash),
     "item": ("Item", trash_items, manage_item_trash),
+    "video_version": (
+        "Video version",
+        partial(media_version_trash, "video_version"),
+        partial(manage_media_version, "video_version"),
+    ),
+    "image_version": (
+        "Image version",
+        partial(media_version_trash, "image_version"),
+        partial(manage_media_version, "image_version"),
+    ),
     "thumbnail": ("Thumbnail version", thumbnail_items, manage_thumbnail_trash),
 }
 

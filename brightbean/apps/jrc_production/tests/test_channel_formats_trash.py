@@ -78,7 +78,8 @@ def test_settings_and_creation_ui_use_channel(client, channel, workspace, user, 
     client.force_login(user)
     response = client.get(reverse("jrc_channels:profile", args=[workspace.pk]))
     assert b"used by 1 outputs" in response.content
-    assert b"Allows images" in response.content
+    assert b"Content type" in response.content and b"Video + images" in response.content
+    assert b"Allows images" not in response.content
     calendar = client.get(reverse("calendar:calendar", args=[workspace.pk]), {"mode": "list", "tab": "drafts"})
     output = content.platform_posts.get()
     assert f"outputId: '{output.pk}'".encode() in calendar.content
@@ -128,6 +129,7 @@ def test_format_change_requires_current_count_of_outputs_with_images(client, cha
 
     response = client.post(url, {**data, "confirmed_outputs": "2"})
     assert response.status_code == 302
+    assert response["Location"].endswith(f"#formats-{channel.pk}")
     channel.refresh_from_db()
     assert ("post" in channel_formats(channel)) == (action == "images")
     assert not channel_allows_images(channel, "post")

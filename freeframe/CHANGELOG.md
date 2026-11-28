@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - JR Content: sdílené odkazy účtů JR Content a odkazy spravovaných projektů nevydávají soubory ke stažení (stažení a nabídka možností 403, starší video bez HLS 409 místo surového souboru); nové i upravené odkazy mají stahování vždy vypnuté a web přepínač nenabízí.
 
 ### Added
+- JR Content: trvale smazaná verze videa přechází do standardního úklidu FreeFrame, který chrání soubory sdílené s dalšími verzemi.
 - JR Content: přihlášení do videa jednorázovou vstupenkou z Brightbean, ochrana proti podstrčení cizího přihlášení a společné odhlášení.
 - JR Content: časový štítek nad obrazem videa, synchronizovaný s vykresleným snímkem; FPS ze souboru a celá obrazovka se štítkem i na telefonu.
 
