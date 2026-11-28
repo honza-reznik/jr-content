@@ -7,14 +7,14 @@ who may mark a version as the one to publish and remembers the choice in Brightb
 from django.db import transaction
 from django.utils import timezone
 
+from apps.members.permissions import is_client
+
 from .models import VideoActivity, VideoAsset, VideoVersion
 from .uploads import UploadError
 
 
 def can_mark_final(post, membership):
     """The team members who may approve content; clients, viewers and non-members never mark."""
-    from apps.jrc_production.services import is_client
-
     return bool(
         membership is not None
         and not post.workspace.is_archived

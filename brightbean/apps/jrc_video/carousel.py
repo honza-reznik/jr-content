@@ -22,8 +22,8 @@ from .uploads import can_upload
 from .version_actions import latest_first
 
 
-def items(output, *, with_image_versions=False):
-    content = ContentItem.objects.filter(platform_post=output, trashed_at__isnull=True).select_related(
+def active_items(*, with_image_versions=False):
+    content = ContentItem.objects.filter(trashed_at__isnull=True).select_related(
         "video__final_version", "final_image", "platform_post__post__workspace", "platform_post__social_account"
     )
     if with_image_versions:
@@ -34,6 +34,10 @@ def items(output, *, with_image_versions=False):
             )
         )
     return content
+
+
+def items(output, *, with_image_versions=False):
+    return active_items(with_image_versions=with_image_versions).filter(platform_post=output)
 
 
 def allows_carousel(output, *, lock=False):

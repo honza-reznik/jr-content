@@ -10,7 +10,7 @@ from apps.calendar.services import create_default_queue_and_slots
 from apps.composer.models import PlatformPost, Post
 from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production.services import create_content
-from apps.members.models import OrgMembership, WorkspaceMembership
+from apps.members.models import CustomRole, OrgMembership, WorkspaceMembership
 
 
 @pytest.mark.django_db
@@ -206,6 +206,8 @@ def test_client_changes_existing_output_date_without_changing_workflow(
     else:
         header = reverse("jrc_production:proposed_date", args=[workspace.pk, post.pk])
         assert response.context["can_edit_proposal"]
+        assert b"data-clear-proposal" not in response.content
+        assert client.post(header, {"proposed_publish_at": ""}).status_code == 400
         assert client.post(header, {"proposed_publish_at": new.strftime("%Y-%m-%dT%H:%M")}).status_code == 200
         sibling = PlatformPost.objects.get(pk=sibling.pk)
         assert sibling.publication_timing.at == new and sibling.scheduled_at is None
@@ -224,6 +226,133 @@ def test_client_changes_existing_output_date_without_changing_workflow(
 
     bulk = reverse("calendar:bulk_platform_action", args=[workspace.pk])
     assert client.post(bulk, {"action": "publish", "platform_post_ids": reel.pk}).status_code == 403
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("role", ["editor", "contributor", "viewer"])
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_detail_rejects_date_only_output_edits_without_planning_rights(
+    client, workspace, user, outputs, role, scheduled
+):
+    post, reel, _ = outputs
+    WorkspaceMembership.objects.filter(workspace=workspace, user=user).update(workspace_role=role)
+    client.force_login(user)
+    old = datetime(2035, 5, 8, 9, tzinfo=ZoneInfo(workspace.effective_timezone))
+    if scheduled:
+        reel.status = "scheduled"
+        reel.scheduled_at = old
+    else:
+        reel.proposed_publish_at = old
+    reel.save(update_fields=["status", "scheduled_at", "proposed_publish_at"])
+
+    detail = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
+    publish = f"{detail}?tab=publish&output={reel.pk}"
+    page = client.get(publish)
+    assert b'value="change_output_date"' not in page.content
+    assert b'value="change_proposed_output_date"' not in page.content
+    assert page.context["change_date_url"] == ""
+    if role == "viewer":
+        assert b"data-proposal-form" not in page.content
+        header = reverse("jrc_production:proposed_date", args=[workspace.pk, post.pk])
+        assert client.post(header, {"proposed_publish_at": "2035-05-10T11:00"}).status_code == 403
+
+    for action in ("change_output_date", "change_proposed_output_date"):
+        data = {"action": action, "platform_post": reel.pk, "scheduled_at": "2035-05-10T11:00"}
+        assert client.post(publish, data).status_code == 403
+    reel.refresh_from_db()
+    assert reel.publication_timing.at == old
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("grant", [False, True])
+def test_custom_client_dates_follow_its_grants(client, workspace, user, outputs, grant):
+    post, reel, _ = outputs
+    custom = CustomRole.objects.create(
+        organization=workspace.organization, name="Date access", permissions={"publish_directly": grant}
+    )
+    membership = WorkspaceMembership.objects.get(workspace=workspace, user=user)
+    membership.workspace_role = "client"
+    membership.custom_role = custom
+    membership.save(update_fields=["workspace_role", "custom_role"])
+    client.force_login(user)
+    post.proposed_publish_at = datetime(2035, 5, 8, 9, tzinfo=ZoneInfo(workspace.effective_timezone))
+    post.save(update_fields=["proposed_publish_at"])
+    calendar = reverse("calendar:calendar", args=[workspace.pk])
+    response = client.get(calendar, {"mode": "calendar", "date": post.proposed_publish_at.date()})
+    assert (f'data-platform-post-id="{reel.pk}"' in response.content.decode()) == grant
+    reschedule = reverse("calendar:reschedule", args=[workspace.pk])
+    data = {"platform_post_id": reel.pk, "new_datetime": "2035-05-10T11:00"}
+    assert client.post(reschedule, {**data, "date_only": "1"}).status_code == (204 if grant else 403)
+    assert client.post(reschedule, data).status_code == 403
+
+    detail = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
+    publish = f"{detail}?tab=publish&output={reel.pk}"
+    page = client.get(publish)
+    assert (b'value="change_proposed_output_date"' in page.content) == grant
+    assert b"data-proposal-form" not in page.content and page.context["change_date_url"] == ""
+    edit = {"platform_post": reel.pk, "scheduled_at": "2035-05-11T11:00"}
+    assert client.post(publish, {**edit, "action": "change_proposed_output_date"}).status_code == (
+        302 if grant else 403
+    )
+    assert client.post(publish, {**edit, "action": "set_date"}).status_code == 403
+    reel.refresh_from_db()
+    assert reel.status == "draft" and reel.scheduled_at is None
+
+    header = reverse("jrc_production:proposed_date", args=[workspace.pk, post.pk])
+    assert client.post(header, {"proposed_publish_at": ""}).status_code == 403
+    custom.permissions["create_posts"] = True
+    custom.save(update_fields=["permissions"])
+    assert b"data-clear-proposal" in client.get(detail).content
+    assert client.post(header, {"proposed_publish_at": ""}).status_code == 200
+
+
+@pytest.mark.django_db
+def test_team_can_change_an_existing_date_on_an_automatic_channel(client, workspace, user, outputs):
+    post, reel, _ = outputs
+    profile = reel.social_account.jrc_channel
+    profile.kind = "connected"
+    profile.save(update_fields=["kind"])
+    reel.status = "scheduled"
+    tz = ZoneInfo(workspace.effective_timezone)
+    reel.scheduled_at = datetime(2035, 5, 8, 9, tzinfo=tz)
+    reel.save(update_fields=["status", "scheduled_at"])
+    client.force_login(user)
+    detail = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
+    publish = f"{detail}?tab=publish&output={reel.pk}"
+    page = client.get(publish)
+    assert page.status_code == 200 and b'value="change_output_date"' in page.content
+    data = {"action": "change_output_date", "platform_post": reel.pk, "scheduled_at": "2035-05-10T11:00"}
+    assert client.post(publish, data).status_code == 302
+    reel.refresh_from_db()
+    assert reel.status == "scheduled" and reel.scheduled_at == datetime(2035, 5, 10, 11, tzinfo=tz)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("status", ["draft", "approved"])
+def test_team_with_schedule_rights_can_schedule_output_with_fixed_proposal(
+    client, workspace, user, outputs, status, django_user_model
+):
+    post, reel, _ = outputs
+    actor = django_user_model.objects.create_user(email="scheduler@example.invalid", tos_accepted_at=timezone.now())
+    custom = CustomRole.objects.create(
+        organization=workspace.organization,
+        name="Scheduler without edit rights",
+        permissions={"publish_directly": True},
+    )
+    WorkspaceMembership.objects.create(workspace=workspace, user=actor, workspace_role="editor", custom_role=custom)
+    reel.status = status
+    reel.proposed_publish_at = datetime(2035, 5, 8, 9, tzinfo=ZoneInfo(workspace.effective_timezone))
+    reel.save(update_fields=["status", "proposed_publish_at"])
+    client.force_login(actor)
+
+    detail = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
+    page = client.get(detail, {"tab": "publish", "output": reel.pk})
+
+    assert page.status_code == 200
+    channel = page.context["publish_channels"][0]
+    assert channel["date_action"] == "set_date"
+    assert b'value="set_date"' in page.content
+    assert b'value="change_proposed_output_date"' not in page.content
 
 
 @pytest.mark.django_db

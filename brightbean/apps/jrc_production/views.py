@@ -43,6 +43,7 @@ from apps.members.permissions import (
     can_publish_directly,
     can_schedule,
     can_view_trash,
+    is_client,
 )
 from apps.social_accounts.models import SocialAccount
 from apps.workspaces.models import Workspace
@@ -788,8 +789,10 @@ def content_detail(request, workspace_id, post_id):
 
     post = get_object_or_404(
         Post.objects.filter(workspace=workspace)
-        .select_related("author", "jrc_production__stage_changed_by")
-        .prefetch_related("platform_posts__social_account"),
+        .select_related("workspace", "author", "jrc_production__stage_changed_by")
+        .prefetch_related(
+            Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel"))
+        ),
         pk=post_id,
     )
     active_tab = request.GET.get("tab", "")
@@ -803,7 +806,7 @@ def content_detail(request, workspace_id, post_id):
     return_to = detail_return_to(request)
     output_key = request.GET.get("output", "")
 
-    is_client = membership.workspace_role in (
+    external_comment_audience = membership.workspace_role in (
         WorkspaceMembership.WorkspaceRole.CLIENT,
         WorkspaceMembership.WorkspaceRole.VIEWER,
     )
@@ -922,9 +925,10 @@ def content_detail(request, workspace_id, post_id):
                 messages.success(request, f"Caption saved as a new version. {notice}".strip())
                 return redirect(request.path + tab_query("caption", output=variant.pk, return_to=return_to))
 
-    caption_channels = _caption_channels(post, request.POST if request.method == "POST" else None)
+    caption_channels = []
     outputs = []
     if active_tab == "caption":
+        caption_channels = _caption_channels(post, request.POST if request.method == "POST" else None)
         outputs = [item["variant"] for item in caption_channels]
         version_key = request.GET.get("version", "")
         if not output_key and _UUID_RE.fullmatch(version_key):
@@ -1182,9 +1186,10 @@ def content_detail(request, workspace_id, post_id):
         )
     publish_channels = []
     can_publish = can_publish_directly(membership)
+    client_role = is_client(membership)
     can_edit_proposal = may_edit_shared_proposal(post, membership) and can_change_proposal(post)
     change_date_url = ""
-    if membership.workspace_role == "client" and not can_edit_proposal:
+    if client_role and not can_edit_proposal:
         timing = post.publication_timing
         target = next(
             (
@@ -1204,7 +1209,9 @@ def content_detail(request, workspace_id, post_id):
     if active_tab == "publish":
         from apps.jrc_video.presentation import content_outputs
 
-        carousel_outputs = {row["output"].pk: row for row in content_outputs(post, request.user, membership)}
+        carousel_outputs = {
+            row["output"].pk: row for row in content_outputs(post, request.user, membership, outputs=outputs)
+        }
         from apps.jrc_video.models import VideoAccount, VideoAsset, VideoProject, VideoVersion
 
         video_project = VideoProject.objects.filter(workspace=workspace).first()
@@ -1221,9 +1228,9 @@ def content_detail(request, workspace_id, post_id):
             account = variant.social_account
             video = videos.get(variant.pk)
             publication = publications.get(variant.pk)
-            document = TextDocument.objects.filter(platform_post=variant, kind=TextDocument.Kind.CAPTION).first()
-            latest_caption = document.versions.filter(state="final").order_by("-number").first() if document else None
-            caption = latest_caption.text if latest_caption else (variant.effective_caption or "")
+            carousel_output = carousel_outputs[variant.pk]
+            caption = carousel_output["caption"]
+            content = [row["item"] for row in carousel_output["items"]]
             timing = variant.publication_timing
             proposed_date = timing.proposed
             scheduled_at = timing.at
@@ -1241,17 +1248,23 @@ def content_detail(request, workspace_id, post_id):
                 and account.jrc_channel.kind in {"manual", "custom"}
             )
             date_action = ""
-            if proposed_date or (membership.workspace_role == "client" and scheduled_at):
-                if drop_refusal(variant, membership, date_only=True) is None:
-                    date_action = "change_proposed_output_date" if proposed_date else "change_output_date"
-            elif may_schedule and not schedule_blocker:
+            if scheduled_at and drop_refusal(variant, membership, date_only=True) is None:
+                date_action = "change_proposed_output_date" if proposed_date else "change_output_date"
+            if (
+                not date_action
+                and (proposed_date or variant.status != "scheduled")
+                and may_schedule
+                and not schedule_blocker
+            ):
                 date_action = "set_date"
-            missing = missing_for_publication(variant, caption=caption, video=video)
-            download_missing = missing_for_publication(variant, caption=caption, video=video, download=True)
+            missing = missing_for_publication(variant, caption=caption, video=video, content=content)
+            download_missing = missing_for_publication(
+                variant, caption=caption, video=video, download=True, content=content
+            )
             publish_channels.append(
                 {
                     "variant": variant,
-                    "content": carousel_outputs.get(variant.pk),
+                    "content": carousel_output,
                     "label": variant.output_title,
                     "caption": caption,
                     "scheduled_at": scheduled_at,
@@ -1287,7 +1300,7 @@ def content_detail(request, workspace_id, post_id):
                     "has_video": bool(video),
                     "published": publication is not None,
                     "publication_url": publication.post_url if publication else "",
-                    "can_mark": can_publish and not publication_blocker(variant) and not missing,
+                    "can_mark": can_publish and not schedule_blocker and not missing,
                     "can_publish": can_publish,
                     "missing": missing,
                     "download_missing": download_missing,
@@ -1295,7 +1308,7 @@ def content_detail(request, workspace_id, post_id):
                         "jrc_video:final_download",
                         kwargs={"workspace_id": workspace.id, "post_id": post.id, "platform_post_id": variant.id},
                     )
-                    if can_download_final(membership, variant, caption=caption, video=video)
+                    if can_download_final(membership, variant, caption=caption, video=video, content=content)
                     else "",
                 }
             )
@@ -1343,14 +1356,15 @@ def content_detail(request, workspace_id, post_id):
             "can_view_internal_notes": can_view_internal_notes,
             "can_edit_posts": text_services.can_edit_text(post, membership),
             "can_edit_proposal": can_edit_proposal,
+            "can_clear_proposal": can_edit_proposal and not client_role,
             "change_date_url": change_date_url,
             "comments": comments,
             "can_resolve_comments": can_moderate_comments(membership),
             "can_comment": can_comment(membership),
             "comment_visibility_default": (
-                PostComment.Visibility.EXTERNAL if is_client else PostComment.Visibility.INTERNAL
+                PostComment.Visibility.EXTERNAL if external_comment_audience else PostComment.Visibility.INTERNAL
             ),
-            "is_client": is_client,
+            "is_client": external_comment_audience,
             "can_edit_captions": can_edit_captions,
             "can_rename": can_rename_content(post, membership),
             "channel_error": channel_error,

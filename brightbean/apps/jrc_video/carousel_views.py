@@ -18,7 +18,7 @@ from requests.exceptions import RequestException
 from apps.approvals import comments
 from apps.approvals.edits import review_return_notice
 from apps.jrc_production.detail_navigation import detail_return_to, tab_query
-from apps.members.permissions import can_publish_directly
+from apps.members.permissions import can_publish_directly, is_client
 
 from . import carousel
 from .client import FreeFrameClient, FreeFrameError
@@ -151,8 +151,6 @@ def image_comment(request, workspace_id, post_id, version_id):
 
 
 def can_download_image(membership, version):
-    from apps.jrc_production.services import is_client
-
     output = version.item.platform_post
     if version.item.trashed_at or output.trashed_at or output.post.trashed_at or output.post.workspace.is_archived:
         return False

@@ -17,6 +17,11 @@ def _active_workspace_member(membership):
     return user is not None and user.is_active and workspace is not None and not workspace.is_archived
 
 
+def is_client(membership):
+    """Whether the member uses the built-in client role."""
+    return membership.custom_role_id is None and membership.workspace_role == "client"
+
+
 def can_schedule(membership):
     """Allow scheduling, queueing or immediate publication on team paths, including REST and MCP.
 
@@ -32,9 +37,12 @@ def can_change_dates(membership, post):
     """Allow date-only edits by the client or a team member who can plan this content."""
     if not _active_workspace_member(membership) or membership.workspace.pk != post.workspace_id:
         return False
-    return membership.workspace_role == "client" or (
-        can_schedule(membership)
-        and (membership.user_id == post.author_id or membership.effective_permissions.get("edit_others_posts", False))
+    if membership.workspace_role == "viewer":
+        return False
+    permissions = membership.effective_permissions
+    return is_client(membership) or (
+        permissions.get("publish_directly", False)
+        and (membership.user_id == post.author_id or permissions.get("edit_others_posts", False))
     )
 
 
