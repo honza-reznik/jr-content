@@ -84,3 +84,61 @@ def test_every_used_accent_utility_has_a_shared_definition():
                 used.update(re.findall(r"[\w:-]+-accent-\d+(?:/\d+)?", path.read_text()))
     missing = {name for name in used if "." + name.replace(":", r"\:").replace("/", r"\/") not in css}
     assert not missing, missing
+
+
+def _rule(css, selector):
+    import re
+
+    match = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", css)
+    assert match, selector
+    return match.group(1)
+
+
+def test_select_uses_pure_accent_for_frame_and_selected_item():
+    """P2-B34: frame = pure accent, selected item = accent background with automatic text, link colour only for text."""
+    from pathlib import Path
+
+    css = (Path(__file__).resolve().parents[1] / "static/jrc_ui/ui.css").read_text()
+    focus = _rule(css, ".jrc-select-trigger:focus-visible, .jrc-select-trigger[aria-expanded=true]")
+    assert "var(--accent)" in focus and "accent-link" not in focus and "primary-text" not in focus
+    selected = _rule(css, ".jrc-select-option[aria-selected=true]")
+    assert "background: var(--accent)" in selected and "color: var(--accent-text)" in selected
+    assert "box-shadow: inset 0 0 0 2px var(--accent-text)" not in css
+    assert "accent-soft" in _rule(css, ".jrc-select-option:hover, .jrc-select-option.is-active")
+    assert "color: inherit" in _rule(css, ".jrc-select-check")
+    arrow = _rule(css, ".jrc-select-arrow")
+    assert "margin-left: auto" in arrow
+    assert "flex: 1 1 auto" in _rule(css, ".jrc-select-value") and "ellipsis" in _rule(css, ".jrc-select-value")
+    assert "padding: .45rem .8rem .45rem .65rem" in css
+
+
+def test_channel_combobox_active_option_stays_soft_highlighted():
+    """The channel combobox uses aria-selected for keyboard focus, not a saved selection."""
+    from pathlib import Path
+
+    css = (
+        Path(__file__).resolve().parents[3] / "apps/jrc_production/static/jrc_production/detail-edit.css"
+    ).read_text()
+    assert ".channel-options .jrc-select-option[aria-selected=true]" in css
+    active = _rule(css, ".channel-options .jrc-select-option[aria-selected=true]:hover")
+    assert "background:var(--accent-soft)" in active
+    assert "color:inherit" in active
+    assert "font-weight:inherit" in active
+
+
+def test_no_frame_or_outline_uses_the_darkened_link_colour():
+    """P2-B34: borders, outlines and rings use --primary; --primary-text / --accent-link stay for writing."""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    pattern = re.compile(
+        r"(?:border[a-z-]*|outline[a-z-]*|box-shadow|--tw-ring-color)\s*:[^;}\"]*var\(--(?:primary-text|accent-link)\)"
+    )
+    found = []
+    for path in [*root.glob("**/static/**/*.css"), *root.glob("**/*.html")]:
+        text = str(path)
+        if any(part in text for part in ("staticfiles", "node_modules", "/dist/", "/tests/")):
+            continue
+        found += [f"{path.name}: {m.group(0)}" for m in pattern.finditer(path.read_text())]
+    assert not found, found[:10]

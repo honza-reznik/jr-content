@@ -4,7 +4,7 @@
 .jrc-thumb-small { display: block; height: 6rem; width: auto; max-width: 10rem; object-fit: contain; }
 .jrc-thumb-empty { height: 6rem; width: 100%; }
 @media (min-width: 640px) { .jrc-thumb-empty { width: 10rem; } }
-[data-thumbnail-pick]:focus-within { outline: 2px solid var(--primary-text); outline-offset: 2px; }
+[data-thumbnail-pick]:focus-within { outline: 2px solid var(--primary); outline-offset: 2px; }
 /* Absolutní sr-only vstup musí patřit ke svému štítku. Jeho statická poloha
    za obsahem jinak přeskočí vnitřní scroll a prodlouží celý dokument. */
 [data-thumbnail-pick] { position: relative; }
@@ -15,7 +15,7 @@
 .thumbnail-output-picker select { max-width:100%; }
 .thumbnail-output-title { font-size:1rem; font-weight:600; margin:16px 0; overflow-wrap:anywhere; }
 .thumbnail-upload { display:flex; flex-wrap:wrap; align-items:center; gap:12px; border:2px dashed #d6d3d1; border-radius:12px; padding:20px; margin-bottom:20px; }
-.thumbnail-upload.is-dragging { border-color:var(--primary-text); background:var(--primary-light); }
+.thumbnail-upload.is-dragging { border-color:var(--primary); background:var(--primary-light); }
 .thumbnail-upload p, .thumbnail-version-author { color:#78716c; font-size:.8rem; }
 .thumbnail-versions { display:grid; gap:14px; }
 .thumbnail-version { border:1px solid #e7e5e4; border-radius:12px; background:#fff; min-width:0; }

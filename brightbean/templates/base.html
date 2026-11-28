@@ -38,7 +38,7 @@
             --accent-text: {{ request.workspace.accent_text_color }};
             --accent-hover-text: {{ request.workspace.accent_hover_text_color }};
         }
-        :focus-visible { outline-color: var(--primary-text); }
+        :focus-visible { outline-color: var(--primary); }
     </style>{% endif %}
     <script nonce="{{ request.csp_nonce }}">
         // Set sidebar state class on <html> before first paint to prevent flash
