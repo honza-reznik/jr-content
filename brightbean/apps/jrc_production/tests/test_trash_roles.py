@@ -117,7 +117,9 @@ def test_trash_role_matrix_on_http(client, draft, user, django_user_model, role,
 
     action_url = reverse("jrc_production:trash_action") + "?" + urlencode(dialog)
     payload = client.get(reverse("jrc_production:trash"), dialog, HTTP_ACCEPT="application/json").json()
-    assert payload["can_manage"] is can_manage_trash(WorkspaceMembership.objects.get(user=actor, workspace=post.workspace))
+    assert payload["can_manage"] is can_manage_trash(
+        WorkspaceMembership.objects.get(user=actor, workspace=post.workspace)
+    )
     assert payload["can_manage_items"] is can_manage
     [record] = payload["items"]
     assert record["id"] == str(item.pk)
