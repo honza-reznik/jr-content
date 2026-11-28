@@ -15,8 +15,9 @@ import io
 import json
 import pathlib
 import re
-from datetime import time, timedelta
+from datetime import datetime, time, timedelta
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import pytest
 from django.test import Client
@@ -310,17 +311,34 @@ def test_moving_a_planned_date_is_planning_too(client, setup, organization, role
             assert variant.status == "scheduled", path
 
 
-def test_a_viewer_never_plans_even_with_a_custom_role(setup, organization):
-    workspace, _account, _owner, actor = setup("none", "viewer")
-    role = CustomRole.objects.create(
-        organization=organization, name="Viewer planner", permissions={"create_posts": True, "publish_directly": True}
+@pytest.mark.parametrize("role", ["viewer", "client"])
+def test_external_roles_cannot_schedule_even_with_custom_grants(setup, organization, role):
+    workspace, account, _owner, actor = setup("none", role)
+    custom_role = CustomRole.objects.create(
+        organization=organization, name="Planner", permissions={"create_posts": True, "publish_directly": True}
     )
     membership = WorkspaceMembership.objects.get(workspace=workspace, user=actor)
-    membership.custom_role = role
+    membership.custom_role = custom_role
     membership.save(update_fields=["custom_role"])
     membership = WorkspaceMembership.objects.select_related("custom_role", "workspace", "user").get(pk=membership.pk)
     assert membership.effective_permissions["publish_directly"] is True
     assert can_schedule(membership) is False
+    api = _key_client(workspace, account, actor, organization)
+    draft, output = _content(workspace, account, actor, "draft", "No direct scheduling")
+    scheduled, planned_output = _content(workspace, account, actor, "scheduled", "No REST re-timing")
+    previous = planned_output.scheduled_at
+    when = (timezone.now() + timedelta(days=2)).isoformat()
+    data = json.dumps({"scheduled_at": when})
+    for method, path in [
+        (api.post, f"/api/v1/posts/{draft.pk}/schedule"),
+        (api.patch, f"/api/v1/posts/{scheduled.pk}"),
+    ]:
+        response = method(path, data=data, content_type="application/json", secure=True)
+        assert response.status_code == 403, response.content
+    assert not _mcp(api, "schedule_draft", {"post_id": str(draft.pk), "scheduled_at": when})
+    output.refresh_from_db()
+    planned_output.refresh_from_db()
+    assert output.status == "draft" and planned_output.scheduled_at == previous
 
 
 @pytest.mark.parametrize("role", ROLES)
@@ -351,6 +369,37 @@ def test_save_draft_without_rights_keeps_the_proposed_time_and_plans_nothing(cli
     post.refresh_from_db()
     variant.refresh_from_db()
     assert post.proposed_publish_at is not None and variant.status == "draft" and post.scheduled_at is None
+
+
+def test_resubmit_with_unchanged_ambiguous_panel_time_preserves_output_proposal(client, setup):
+    workspace, account, owner, _actor = setup("required_internal", "owner")
+    workspace.timezone = "Europe/Prague"
+    workspace.save(update_fields=["timezone"])
+    client.force_login(owner)
+    post, variant = _content(workspace, account, owner, "changes_requested", "Autumn DST proposal")
+    tz = ZoneInfo("Europe/Prague")
+    # 02:30 happens twice when Prague returns to standard time. The composer
+    # panel cannot represent the fold, but displays both occurrences equally.
+    post.proposed_publish_at = datetime(2035, 10, 28, 2, 30, tzinfo=tz, fold=1)
+    post.save(update_fields=["proposed_publish_at"])
+    variant.proposed_publish_at = datetime(2035, 10, 31, 9, 0, tzinfo=ZoneInfo("UTC"))
+    variant.save(update_fields=["proposed_publish_at"])
+
+    response = _composer(
+        client,
+        workspace,
+        post,
+        account,
+        "resubmit_for_approval",
+        datetime(2035, 10, 28, 2, 30, tzinfo=tz),
+    )
+
+    assert response.status_code < 400
+    post.refresh_from_db()
+    variant.refresh_from_db()
+    assert post.proposed_publish_at == datetime(2035, 10, 28, 1, 30, tzinfo=ZoneInfo("UTC"))
+    assert variant.status == "pending_review"
+    assert variant.proposed_publish_at == datetime(2035, 10, 31, 9, 0, tzinfo=ZoneInfo("UTC"))
 
 
 @pytest.mark.parametrize("role", ["owner", "editor"])
