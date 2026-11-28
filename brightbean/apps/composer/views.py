@@ -2797,7 +2797,7 @@ def drafts_list(request, workspace_id):
     )
 
 
-def deletion_response(request, workspace, message, *, leave_page):
+def deletion_response(request, workspace, message, *, leave_page, notice=None):
     """The one answer to every deletion of content or a channel (JR Content, P1-B38).
 
     The page that sent the request always gets the message (``X-JRC-Message``, shown as a toast where
@@ -2807,7 +2807,7 @@ def deletion_response(request, workspace, message, *, leave_page):
     """
     headers = {"HX-Trigger": "postChanged", "X-JRC-Message": message}
     if leave_page and request.POST.get("landing") == "board" and django_apps.is_installed("apps.jrc_production"):
-        messages.success(request, message)
+        messages.success(request, notice or message)
         headers["X-JRC-Redirect"] = reverse("jrc_production:board") + f"?client={workspace.id}"
     return HttpResponse(status=204, headers=headers)
 
@@ -2833,6 +2833,7 @@ def post_delete(request, workspace_id, post_id):
     workspace = _get_workspace(request, workspace_id)
     post = get_object_or_404(Post, id=post_id, workspace=workspace)
     account_id = request.GET.get("account") or request.POST.get("account")
+    notice = None
     if account_id:
         # Lock content first, then its copies, in the same order as the publisher (P1-B37).
         lock_copies([post.pk])
@@ -2867,16 +2868,19 @@ def post_delete(request, workspace_id, post_id):
         message = "Channel removed."
     else:
         from apps.jrc_production.trash import trash_content
+        from apps.jrc_production.trash_views import trash_message, trash_ticket
 
         try:
-            trash_content(post, request.user)
+            post = trash_content(post, request.user)
         except PermissionDenied as exc:
             return _deletion_forbidden(request, str(exc))
         except ValidationError as exc:
             return JsonResponse({"error": " ".join(exc.messages)}, status=409)
         message = "Content moved to Trash. You can restore it from the content board."
+        membership = effective_workspace_membership(request.user, workspace)
+        notice = trash_message(message, trash_ticket("content", post, post, membership))
 
-    return deletion_response(request, workspace, message, leave_page=not account_id)
+    return deletion_response(request, workspace, message, leave_page=not account_id, notice=notice)
 
 
 @login_required

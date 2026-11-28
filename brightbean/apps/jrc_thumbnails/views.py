@@ -76,13 +76,16 @@ def copy(request, workspace_id, post_id, platform_post_id, thumbnail_id):
 @login_required
 @require_POST
 def trash(request, workspace_id, post_id, platform_post_id, thumbnail_id):
-    _workspace, _membership, post, variant = _context(request, workspace_id, post_id, platform_post_id)
+    from apps.jrc_production.trash_views import trash_message, trash_ticket
+
+    _workspace, membership, post, variant = _context(request, workspace_id, post_id, platform_post_id)
     thumbnail = get_object_or_404(ChannelThumbnail, pk=thumbnail_id, post=post, platform_post=variant)
     try:
-        services.trash_thumbnail(thumbnail, request.user)
+        thumbnail = services.trash_thumbnail(thumbnail, request.user)
     except ChannelThumbnail.DoesNotExist as exc:
         raise Http404 from exc
-    messages.success(request, f"Thumbnail version {thumbnail.number} moved to Trash.")
+    ticket = trash_ticket("thumbnail", post, thumbnail, membership)
+    messages.success(request, trash_message(f"Thumbnail version {thumbnail.number} moved to Trash.", ticket))
     detail = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace_id, "post_id": post_id})
     return redirect(f"{detail}?tab=thumbnails&output={variant.pk}")
 

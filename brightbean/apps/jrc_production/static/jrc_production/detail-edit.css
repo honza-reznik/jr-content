@@ -34,9 +34,6 @@
 .channel-field-input::placeholder { color:#a8a29e; }
 /* 16 px keeps phones from zooming into the field on focus. */
 @media (max-width:1023px) { .channel-field-input { font-size:16px; } }
-.stage-status { margin:.25rem 0 0; font-size:.75rem; color:#78716c; }
-.stage-status:empty { display:none; }
-.stage-status[data-jrc-notice=error] { color:#b91c1c; }
 .channel-options .jrc-select-group { display:flex; align-items:center; gap:.4rem; }
 .channel-options .jrc-select-option[aria-selected=true],
 .channel-options .jrc-select-option[aria-selected=true]:hover { background:var(--accent-soft); color:inherit; font-weight:inherit; }

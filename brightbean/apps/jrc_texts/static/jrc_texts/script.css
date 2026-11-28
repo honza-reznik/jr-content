@@ -8,7 +8,6 @@
 #script-panel button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 #script-panel button:disabled { opacity: .5; cursor: default; }
 #script-panel #script-message { margin: 0; font-size: .875rem; color: #57534e; min-height: 1.25rem; flex: 1 1 14rem; min-width: 0; }
-#script-panel #script-message.script-error { color: #b91c1c; }
 /* P2-B08: status line of the automatic saving under the heading. */
 .script-statusbar { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1rem; margin: .75rem 0 1rem; }
 #script-panel #script-status { font-size: .8125rem; }
@@ -129,9 +128,6 @@
 [data-caption-channel] .script-layout { gap: 1rem; }
 [data-caption-latest] { margin-bottom: .5rem; }
 
-#script-panel .jrc-notice-close { border: 0; background: transparent; padding: 0; min-height: 28px; min-width: 28px; width: 28px; height: 28px; top: -.1rem; font-size: 18px; }
-#script-panel #script-message[data-jrc-notice] { min-height: 28px; }
-.jrc-toast-action { min-height: 36px; padding: .35rem .65rem; margin-top: .4rem; border: 1px solid var(--primary); border-radius: .4rem; color: var(--accent-link); }
 [data-caption-channel] .script-layout { align-items: start; }
 [data-caption-notice][data-jrc-notice=info] { color: #57534e; }
 [data-caption-notice][data-jrc-notice=error] { color: #b91c1c; }

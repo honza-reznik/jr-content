@@ -157,7 +157,7 @@ Obsah vzniká vždy v aktuálním workspace (``new_ctx.fixed``). Expects ``new_c
         dialog.close();
         reset();
         // JRC-51: stay on this page; the notice names the content and links to it.
-        window.jrcUI.toast({ title: 'New content created:', links: [{ url: data.url, label: data.title }] });
+        window.jrcUI.toast({ title: 'New content created:', tone: 'success', links: [{ url: data.url, label: data.title }] });
         document.dispatchEvent(new CustomEvent('jrc:content-created', { detail: data }));
         return;
       }

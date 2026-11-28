@@ -57,7 +57,17 @@
         box.innerHTML = result.html;
         window.htmx?.process(box);
         updateTrashCount(result.trash_count);
-        say(result.message || result.error || "", !response.ok);
+        if (result.undo) {
+            const ui = window.jrcUI;
+            ui.toast({ title: result.message, tone: "success", actions: [ui.trashUndo(result.undo, title => {
+                document.body.dispatchEvent(new CustomEvent("jrc:trash-changed", { bubbles: true, detail: { type: "output" } }));
+                ui.toast({ title, tone: "success" });
+            })] });
+        } else if (response.ok && result.message) {
+            window.jrcUI.toast({ title: result.message, tone: "success" });
+        } else {
+            say(result.error || "", !response.ok);
+        }
         if (response.ok && panel && CHANNEL_TABS.has(panel.dataset.tab) && window.jrcTabs) window.jrcTabs.reload();
         if (response.ok && removing) box.querySelector("[data-channel-input], .channel-tag-remove button")?.focus();
         return response.ok;

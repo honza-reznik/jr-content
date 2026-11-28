@@ -6,7 +6,7 @@ import pytest
 from django.urls import reverse
 from django.utils import timezone
 
-from apps.composer.models import PlatformPost
+from apps.composer.models import PlatformPost, Post
 from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production.services import create_content
 from apps.members.models import OrgMembership, WorkspaceMembership
@@ -391,3 +391,31 @@ def test_migration_refuses_to_drop_saved_output_dates(outputs):
         executor.migrate(executor.loader.graph.leaf_nodes())
     reel.refresh_from_db()
     assert reel.proposed_publish_at == datetime(2035, 5, 10, tzinfo=ZoneInfo("UTC"))
+
+
+@pytest.mark.django_db
+def test_undo_calendar_move_restores_the_inherited_date_and_rejects_a_stale_move(client, workspace, user, outputs):
+    post, reel, sibling = outputs
+    old = datetime(2035, 5, 8, 9, tzinfo=ZoneInfo("UTC"))
+    Post.objects.filter(pk=post.pk).update(proposed_publish_at=old)
+    client.force_login(user)
+    url = reverse("calendar:reschedule", args=[workspace.pk])
+    common = {"platform_post_id": reel.pk, "date_only": "1"}
+    move = {**common, "new_datetime": "2035-05-10T09:00:00+00:00", "with_undo": "1"}
+    first = client.post(url, move).json()
+    reel.refresh_from_db()
+    assert reel.proposed_publish_at != old and reel.proposed_publish_at is not None
+    undo = {**common, "action": "undo_date", "token": first["undo"]}
+    assert client.post(url, undo).status_code == 200
+    for output in (reel, sibling):
+        output.refresh_from_db()
+        assert output.proposed_publish_at is None
+        assert output.publication_timing.at == old
+        assert output.status == "draft"
+    assert client.post(url, undo).status_code == 409
+
+    stale = client.post(url, move).json()["undo"]
+    assert client.post(url, {**move, "new_datetime": "2035-05-11T09:00:00+00:00"}).status_code == 200
+    response = client.post(url, {**undo, "token": stale})
+    assert response.status_code == 409
+    assert "changed since this move" in response.json()["error"]

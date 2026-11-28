@@ -255,6 +255,7 @@ def caption_versions(request, workspace_id, post_id, platform_post_id):
 @require_POST
 def version_action(request, workspace_id, post_id, version_id):
     from apps.approvals.edits import review_return_notice
+    from apps.jrc_production.trash_views import restore_trashed, trash_ticket
 
     post = get_object_or_404(Post.objects.select_related("workspace"), pk=post_id, workspace_id=workspace_id)
     membership = content_membership(post.workspace, request.user)
@@ -279,7 +280,10 @@ def version_action(request, workspace_id, post_id, version_id):
             services.name_version(version.pk, request.user, data.get("name", ""))
             returned = []
         elif action == "restore":
-            services.manage_version_trash(version.pk, request.user)
+            if "token" in data:
+                restore_trashed(request.user, data["token"], expected=("version", str(post.pk), str(version.pk)))
+            else:
+                services.manage_version_trash(version.pk, request.user)
             returned = []
         else:
             version, returned = services.version_action(version.pk, request.user, action, device=data.get("device"))
@@ -287,6 +291,8 @@ def version_action(request, workspace_id, post_id, version_id):
         result = _snapshot(post, request.user, membership, kind=document.kind, platform_post=document.platform_post)
         result["notice"] = review_return_notice(returned, "caption")
         result["acted_version"] = str(version.pk)
+        if action == "trash" and (ticket := trash_ticket("version", post, version, membership)):
+            result["undo"] = ticket["token"]
         return JsonResponse(result)
     except services.ConflictError as exc:
         return JsonResponse({"error": str(exc)}, status=409)
