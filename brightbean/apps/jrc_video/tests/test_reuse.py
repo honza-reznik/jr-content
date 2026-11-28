@@ -145,16 +145,16 @@ def test_output_without_video_gets_a_ready_version_sharing_the_file(client, ff, 
     assert response.status_code == 200, response.content
     body = response.json()
     assert body["number"] == 1 and body["target"] == str(world["shorts"].pk)
-    assert body["target_label"] == "YouTube · Shorts · Ella YouTube" and body["comments_copied"] is None
+    assert body["target_label"] == "YouTube · Shorts · Ella" and body["comments_copied"] is None
     # One call, as the person, naming the source version; a new FreeFrame asset for the output.
     assert len(ff.calls) == 1
     caller, method, path, payload = ff.calls[0]
     assert caller == user.pk and method == "POST"
     assert path == f"/jrc/versions/{world['v2'].ff_version_id}/duplicate"
-    assert payload == {"copy_comments": False, "asset_name": "Garden tour · YouTube · Shorts · Ella YouTube"}
+    assert payload == {"copy_comments": False, "asset_name": "Garden tour · YouTube · Shorts · Ella"}
     copy = VideoVersion.objects.get(pk=body["version"])
     assert copy.video.platform_post == world["shorts"] and copy.status == "ready"  # no second conversion
-    assert copy.copied_from == world["v2"] and copy.copied_from_label == "v2 · YouTube · Video · Ella YouTube"
+    assert copy.copied_from == world["v2"] and copy.copied_from_label == "v2 · YouTube · Video · Ella"
     assert copy.uploaded_by == user and copy.comments_copied is None
     for field in ("original_filename", "size_bytes", "duration_s", "fps", "width", "height"):
         assert getattr(copy, field) == getattr(world["v2"], field), field
@@ -190,7 +190,7 @@ def test_branches_evolve_separately(client, ff, workspace, user, world):
     # Deleting the source output locally keeps the copy; it only loses the link, not its name.
     world["video_output"].delete()
     copy.refresh_from_db()
-    assert copy.copied_from is None and copy.copied_from_label == "v2 · YouTube · Video · Ella YouTube"
+    assert copy.copied_from is None and copy.copied_from_label == "v2 · YouTube · Video · Ella"
 
 
 @pytest.mark.parametrize("keep", [None, "yes", 1])
@@ -308,7 +308,7 @@ def test_video_tab_feed_offers_the_action_and_names_the_source(client, ff, works
     source_rows = by_output[str(world["video_output"].pk)]["versions"]
     assert all(row["can_reuse"] for row in source_rows)
     copy_row = by_output[str(world["shorts"].pk)]["versions"][0]
-    assert copy_row["copied_from"] == "v2 · YouTube · Video · Ella YouTube" and copy_row["comments_copied"] == 4
+    assert copy_row["copied_from"] == "v2 · YouTube · Video · Ella" and copy_row["comments_copied"] == 4
     page = client.get(
         reverse("jrc_production:content_detail", args=[workspace.id, world["post"].pk]), {"tab": "video"}
     ).content.decode()
@@ -351,14 +351,8 @@ def test_history_names_both_outputs(client, ff, workspace, user, world):
     history = client.get(
         reverse("jrc_production:content_detail", args=[workspace.id, world["post"].pk]), {"tab": "history"}
     ).content.decode()
-    assert (
-        "Used video v2 · YouTube · Video · Ella YouTube for YouTube · Shorts · Ella YouTube as v1 · comments kept"
-        in history
-    )
-    assert (
-        "Used video v1 · YouTube · Video · Ella YouTube for Instagram · Reel · Ella Instagram as v1 · without comments"
-        in history
-    )
+    assert "Used video v2 · YouTube · Video · Ella for YouTube · Shorts · Ella as v1 · comments kept" in history
+    assert "Used video v1 · YouTube · Video · Ella for Instagram · Reel · Ella as v1 · without comments" in history
     assert "Uploaded video v2 · YouTube · Video" in history  # the upload itself stays listed
 
 
@@ -370,7 +364,7 @@ def test_notification_says_the_file_was_reused(client, ff, workspace, user, worl
     with django_capture_on_commit_callbacks(execute=True):
         use(client, workspace, world)
     note = Notification.objects.filter(user=teammate).latest("created_at")
-    assert "used video v2 · YouTube · Video · Ella YouTube as version 1 for YouTube · Shorts" in note.body
+    assert "used video v2 · YouTube · Video · Ella as version 1 for YouTube · Shorts" in note.body
     assert "uploaded" not in note.body
 
 

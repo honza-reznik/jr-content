@@ -154,13 +154,8 @@ def _keep_planned_time_as_proposal(post, planned_times):
     post.save(update_fields=["proposed_publish_at", "updated_at"])
 
 
-def _label(pp):
-    account = pp.social_account
-    return f"{account.get_platform_display()} · {account.account_name}"
-
-
 def _names(copies):
-    labels = [_label(pp) for pp in copies]
+    labels = [pp.output_title for pp in copies]
     return labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
 
 

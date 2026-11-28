@@ -1,11 +1,16 @@
 {% load static jrc_thumbnails tz version_comments %}{% comment %}P2-B08: the active tab's panel. The detail page includes it; switching tabs fetches only
 this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its scripts.{% endcomment %}
-<section class="mt-5 rounded-2xl border border-stone-200 bg-white p-4 sm:p-6{% if active_tab == 'content' %} jrc-video-drop-root{% endif %}" role="tabpanel" id="content-tabpanel" aria-labelledby="content-tab-{{ active_tab }}" data-tab="{{ active_tab }}" tabindex="-1"{% if active_tab == 'content' %} data-content-drop-root{% endif %}>
+<section class="mt-5 rounded-2xl border border-stone-200 bg-white p-4 sm:p-6{% if active_tab == 'content' %} jrc-video-drop-root{% endif %}" role="tabpanel" id="content-tabpanel" aria-labelledby="content-tab-{{ active_tab }}" data-tab="{{ active_tab }}" data-output="{{ selected_output.pk|default_if_none:'' }}" tabindex="-1"{% if active_tab == 'content' %} data-content-drop-root{% endif %}>
+        <div class="jrc-panel-heading">
+            <h2 class="text-lg font-semibold text-stone-900">{% if active_tab == "caption" %}Captions{% elif active_tab == "publish" %}Publish outputs{% else %}{{ active_tab|capfirst }}{% endif %}</h2>
+            <button type="button" class="jrc-copy-link" data-copy-tab-link aria-label="Copy link to this tab"><svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8.5 11.5a3.5 3.5 0 0 0 5 0l2.5-2.5a3.5 3.5 0 0 0-5-5l-1 1"/><path d="M11.5 8.5a3.5 3.5 0 0 0-5 0L4 11a3.5 3.5 0 0 0 5 5l1-1"/></svg><span data-copy-tab-link-label>Copy link</span></button>
+        </div>
+        {% include "jrc_production/_output_tabs.html" %}
         {% if needs_channel %}
             <p class="text-sm text-stone-500">Add a channel first</p>
             {% if can_manage_channels %}<a href="#content-channels" data-open-channels class="mt-3 inline-flex rounded-lg bg-accent-600 px-4 py-2 text-sm font-semibold text-on-accent">Add channel</a>{% else %}<p class="mt-3 text-sm text-stone-500">Ask an editor to add a channel.</p>{% endif %}
         {% elif active_tab == "discussion" %}
-            <div class="mb-5"><h2 class="text-lg font-semibold text-stone-900">Discussion</h2><p class="mt-1 text-sm text-stone-500">Discuss this content with your team{% if is_client %}.{% else %}. Team only comments are not visible to the client.{% endif %}</p></div>
+            <div class="mb-5"><p class="mt-1 text-sm text-stone-500">Discuss this content with your team{% if is_client %}.{% else %}. Team only comments are not visible to the client.{% endif %}</p></div>
             {% if can_comment %}<form method="post" action="{% url 'jrc_production:add_content_comment' workspace_id=workspace.id post_id=post.id %}" class="mb-6 rounded-xl border border-stone-200 bg-stone-50 p-3 sm:p-4">
                 {% csrf_token %}
                 <label for="new-comment" class="sr-only">Write a comment</label>
@@ -17,7 +22,7 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
             </form>{% endif %}
             <ol class="space-y-4">
                 {% for comment in comments %}
-                <li class="rounded-xl border {% if comment.visibility == 'internal' %}border-amber-200 bg-amber-50/60{% else %}border-stone-200 bg-white{% endif %} p-3 sm:p-4">
+                <li id="comment-{{ comment.pk }}" class="rounded-xl border {% if comment.visibility == 'internal' %}border-amber-200 bg-amber-50/60{% else %}border-stone-200 bg-white{% endif %} p-3 sm:p-4">
                     <article>
                         <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between"><div class="flex flex-wrap items-center gap-2"><p class="text-sm font-semibold text-stone-800">{% if comment.author %}{{ comment.author.display_name|default:comment.author.email }}{% else %}Former member{% endif %}</p><time class="text-xs text-stone-400">{{ comment.created_at|date:"M j, Y · g:i A" }}</time>{% if comment.visibility == 'internal' %}<span class="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">Team only</span>{% else %}<span class="rounded-full bg-teal-50 px-2 py-0.5 text-xs font-medium text-teal-800">Team and client</span>{% endif %}</div>
                             {% if can_resolve_comments %}<form method="post" action="{% url 'jrc_production:resolve_content_comment' workspace_id=workspace.id post_id=post.id comment_id=comment.id %}">{% csrf_token %}<input type="hidden" name="resolved" value="{% if comment.is_resolved %}false{% else %}true{% endif %}"><button class="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50">{% if comment.is_resolved %}Reopen{% else %}Mark resolved{% endif %}</button></form>{% elif comment.is_resolved %}<span class="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-medium text-emerald-800">Resolved</span>{% endif %}</div>
@@ -30,7 +35,7 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                 {% empty %}<li class="rounded-xl border border-dashed border-stone-300 px-4 py-8 text-center text-sm text-stone-500">No comments yet. Start the conversation.</li>{% endfor %}
             </ol>
         {% elif active_tab == "history" %}
-            <div class="mb-5"><h2 class="text-lg font-semibold text-stone-900">History</h2><p class="mt-1 text-sm text-stone-500">Saved text versions, stage changes, approval decisions, carousel changes, videos and shotlist changes for this content.</p></div>
+            <div class="mb-5"><p class="mt-1 text-sm text-stone-500">Saved text versions, stage changes, approval decisions, carousel changes, videos and shotlist changes for this content.</p></div>
             <ol class="space-y-0">
                 {% for item in history %}
                 <li class="relative border-l border-stone-200 pb-6 pl-5 last:border-transparent last:pb-0">
@@ -43,10 +48,8 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
             </ol>
         {% elif active_tab == "concept" %}
             {% include "jrc_texts/script.html" with text_kind="concept" %}
-            {% version_comments "concept" %}
         {% elif active_tab == "script" %}
             {% include "jrc_texts/script.html" with text_kind="script" %}
-            {% version_comments "script" %}
         {% elif active_tab == "shotlist" %}
             <div id="shotlist" class="shotlist" data-shotlist>{% include "jrc_production/_shotlist.html" %}</div>
             <p class="sr-only" role="status" data-shotlist-status></p>
@@ -71,9 +74,9 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                 <form method="post" action="{% url 'video_sso' %}" target="jrc-publish-frame" data-publish-sso class="hidden">{% csrf_token %}<input type="hidden" name="next" value=""></form>
                 <iframe name="jrc-publish-frame" title="Final video player" data-publish-frame allow="fullscreen; autoplay" allowfullscreen></iframe>
             </dialog>
-            <div class="mb-5"><h2 class="text-lg font-semibold text-stone-900">Publish outputs</h2><p class="mt-1 text-sm text-stone-500">Each output (channel and format) is published on its own. Download the final content items and the thumbnail, copy the saved caption, then record when you publish it manually.</p></div>
+            <div class="mb-5"><p class="mt-1 text-sm text-stone-500">Each output (channel and format) is published on its own. Download the final content items and the thumbnail, copy the saved caption, then record when you publish it manually.</p></div>
             <div class="space-y-4">
-                {% for item in publish_channels %}
+                {% for item in publish_channels %}{% if item.variant == selected_output %}
                 <article class="rounded-xl border border-stone-200 p-4 sm:p-5" id="publish-output-{{ item.variant.pk }}" aria-labelledby="publish-channel-{{ forloop.counter }}">
                     <div class="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
                         <h3 id="publish-channel-{{ forloop.counter }}" class="font-semibold text-stone-900">{% include "jrc_channels/icon.html" with account=item.variant.social_account %} {{ item.label }}</h3>
@@ -85,7 +88,7 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                     {% if item.can_schedule %}
                     <details class="mt-3" {% if item.date_open %}open{% endif %}>
                         <summary class="cursor-pointer text-sm text-accent-700 underline">{% if item.scheduled_at %}Change date{% else %}Set date{% endif %}</summary>
-                        <form method="post" action="?tab=publish" class="mt-3 max-w-sm space-y-3">
+                        <form method="post" action="{{ detail_tab_query }}" class="mt-3 max-w-sm space-y-3">
                             {% csrf_token %}<input type="hidden" name="platform_post" value="{{ item.variant.pk }}">
                             <label for="{{ item.date_form.scheduled_at.id_for_label }}" class="block text-sm font-medium">Publication date and time ({{ workspace.effective_timezone }})</label>
                             {{ item.date_form.scheduled_at }}
@@ -142,22 +145,22 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                     </form>
                     {% elif item.missing %}<p class="mt-4 text-sm text-stone-500" data-publish-blocker>To mark this channel as published: {{ item.missing|join:" " }}</p>{% elif not item.can_publish %}<p class="mt-4 text-sm text-stone-500">Members with publishing rights can mark this channel as published.</p>{% endif %}
                 </article>
-                {% empty %}<div class="rounded-xl border border-dashed border-stone-300 px-4 py-10 text-center text-sm text-stone-500">No outputs on enabled channels for this content.</div>{% endfor %}
+                {% endif %}{% empty %}<div class="rounded-xl border border-dashed border-stone-300 px-4 py-10 text-center text-sm text-stone-500">No outputs on enabled channels for this content.</div>{% endfor %}
             </div>
         {% elif active_tab == "thumbnails" %}
             {% thumbnail_tab %}
         {% elif active_tab == "caption" %}
             <style>.jrc-caption-preview .preview-card{background:#fff;border:1px solid #e7e5e4;border-radius:14px;overflow:hidden}</style>
-            <div class="mb-5"><h2 class="text-lg font-semibold text-stone-900">Captions</h2><p class="mt-1 text-sm text-stone-500">Each output (channel and format) has its own plain text caption. Changes save automatically; every saved version is kept.</p></div>
+            <div class="mb-5"><p class="mt-1 text-sm text-stone-500">Each output (channel and format) has its own plain text caption. Changes save automatically; every saved version is kept.</p></div>
             {% if caption_error %}<p role="alert" class="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{{ caption_error }}</p>{% endif %}
             <div class="space-y-5">
-                {% for item in caption_channels %}
+                {% for item in caption_channels %}{% if item.variant == selected_output %}
                 <article class="rounded-xl border border-stone-200 p-4 sm:p-5" aria-labelledby="caption-title-{{ forloop.counter }}" data-caption-channel data-versions-url="{% url 'jrc_texts:caption_versions' workspace_id=workspace.id post_id=post.id platform_post_id=item.variant.pk %}" data-version-base="{% url 'jrc_production:content_detail' workspace_id=workspace.id post_id=post.id %}"{% if can_edit_captions and item.variant %} data-autosave-url="{% url 'jrc_production:caption_autosave' workspace_id=workspace.id post_id=post.id platform_post_id=item.variant.pk %}" data-base="{{ item.latest.pk|default:'' }}" data-revision="{{ item.latest.revision|default:0 }}"{% endif %}>
                     <div class="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
                         <h3 id="caption-title-{{ forloop.counter }}" class="min-w-0 break-words font-semibold text-stone-900">{% include "jrc_channels/icon.html" with account=item.account %} {{ item.label }}</h3>
                         <p class="text-xs text-stone-500" data-caption-version>{% if item.latest %}<span data-version-label="{{ item.latest.pk }}">V{{ item.latest.number }}{% if item.latest.name %} – {{ item.latest.name }}{% endif %}</span> · {{ item.latest.created_by.display_name|default:"Former member" }} · {{ item.latest.finalized_at|date:"M j, Y · g:i A" }}{% else %}No saved version yet{% endif %}</p>
                     </div>
-                    <div class="script-layout mt-3"><form method="post" class="script-paper caption-paper">
+                    <div class="script-layout mt-3"><form method="post" action="{{ detail_tab_query }}" class="script-paper caption-paper">
                         {% csrf_token %}
                         <input type="hidden" name="action" value="save_caption">
                         <input type="hidden" name="platform_post" value="{{ item.key }}">
@@ -172,10 +175,10 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                         <p class="mt-1 hidden text-xs font-medium text-amber-800" role="alert" data-caption-notice></p>
                         {% if can_edit_captions %}<noscript><button type="submit" class="mt-2 rounded-lg bg-accent-600 px-4 py-2 text-sm font-semibold text-on-accent hover:bg-accent-700">Save version</button></noscript>{% if caption_error %}<button type="submit" class="mt-2 rounded-lg bg-accent-600 px-4 py-2 text-sm font-semibold text-on-accent hover:bg-accent-700">Save version</button>{% endif %}{% endif %}
                     </form>
-                    <div data-caption-versions>{% include "jrc_production/_caption_versions.html" %}</div></div>
-                    {% if item.variant %}{% version_comments "caption" output=item.variant.pk %}{% endif %}
+                    <div class="script-sidebar" data-caption-versions>{% include "jrc_production/_caption_versions.html" %}</div>
+                    <div class="script-followup">{% version_comments "caption" output=item.variant.pk %}</div></div>
                 </article>
-                {% empty %}<div class="rounded-xl border border-dashed border-stone-300 px-4 py-10 text-center text-sm text-stone-500">No channels yet. Add a channel before writing a caption.</div>{% endfor %}
+                {% endif %}{% empty %}<div class="rounded-xl border border-dashed border-stone-300 px-4 py-10 text-center text-sm text-stone-500">No channels yet. Add a channel before writing a caption.</div>{% endfor %}
             </div>
         {% else %}
             {% include "jrc_production/_approval_tab.html" %}

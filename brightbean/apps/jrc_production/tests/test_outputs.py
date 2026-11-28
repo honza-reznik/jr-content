@@ -404,7 +404,8 @@ def test_shotlist_has_one_list_per_format(client, two_outputs, user):
     response = _tab(client, post, "shotlist", format="short_form")
     html = response.content.decode()
     assert "Vertical hook" in html and "Wide establishing shot" not in html
-    assert "Shotlist · Short form" in html
+    assert 'data-shotlist-format="short_form" aria-current="page">Short form' in html
+    assert 'aria-label="Shotlist items · Short form"' in html
     # The thumbnail item (no format) shows in the first list only.
     assert "Thumbnail photo" not in html
     assert short_item.output_format == "short_form"

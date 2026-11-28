@@ -49,6 +49,7 @@ from apps.workspaces.models import Workspace
 
 from . import shotlist as shotlist_services
 from .approval import approval_context, is_waiting_for
+from .detail_navigation import OUTPUT_TABS, detail_return_to, enabled_outputs, output_tabs, selected_output, tab_query
 from .forms import ProposedDateForm, PublicationDateForm
 from .models import (
     ContentCategoryChange,
@@ -234,7 +235,7 @@ def _card_channels(variants):
             account.pk,
             {
                 "account": account,
-                "name": getattr(getattr(account, "jrc_channel", None), "display_name", "") or account.account_name,
+                "name": account.jrc_channel_name or account.jrc_platform_name,
                 "formats": [],
             },
         )
@@ -440,6 +441,9 @@ def _new_content_page(request, *, values=None, error="", status=200):
     if not options["clients"]:
         raise PermissionDenied("You cannot create content.")
     values = values or {}
+    active_tab = values.get("creation_tab") or "concept"
+    if active_tab not in TABS:
+        active_tab = "concept"
     chosen = values.get("channels") or []
     accounts = {str(account.pk): account for account in options["fixed"]["channels"]}
     chosen_outputs = []
@@ -457,6 +461,8 @@ def _new_content_page(request, *, values=None, error="", status=200):
             "chosen_channels": chosen_outputs,
             "error": error,
             "board_url": _board_url(request),
+            "tabs": TABS,
+            "active_tab": active_tab,
         },
         status=status,
     )
@@ -521,6 +527,9 @@ def create(request):
     values = {
         "title": request.POST.get("title", ""),
         "description": request.POST.get("description", ""),
+        "script": request.POST.get("script", ""),
+        "shotlist": request.POST.get("shotlist", ""),
+        "creation_tab": request.POST.get("creation_tab", "concept"),
         "stage": request.POST.get("stage", "") or ProductionStage.IDEA,
         "publish_at": request.POST.get("publish_at", ""),
         # The window sends outputs (channel:format); the New content page channels (default format).
@@ -535,8 +544,8 @@ def create(request):
             description=values["description"],
             stage=values["stage"],
             publish_at=_publish_at(workspace, values["publish_at"]),
-            script=request.POST.get("script", ""),
-            shotlist=request.POST.get("shotlist", "").splitlines(),
+            script=values["script"],
+            shotlist=values["shotlist"].splitlines(),
         )
     except ValidationError as exc:
         error = " ".join(exc.messages)
@@ -550,7 +559,7 @@ def create(request):
     if from_page:
         # The page opens the new content itself; the notice says where it went.
         messages.success(request, f"Content created in {PipelineStage(pipeline_stage(post)).label}.")
-        return redirect(detail_url)
+        return redirect(detail_url + "?" + urlencode({"return": _board_url(request)}))
     if in_place:
         # P2-B23 (JRC-51): the window stays on the page it was opened from; the page announces the
         # content itself ("New content created: <title>") and the board adds its card in place.
@@ -690,22 +699,6 @@ def _thumbnail_previews():
     return ChannelThumbnail.objects.select_related("platform_post__social_account__jrc_channel")
 
 
-def enabled_outputs(post):
-    """The content's outputs (channel + format) on enabled channels, by channel name and format (P2-B14).
-
-    The one list behind the Video, Caption, Publish and Approval tabs: each output is its own channel
-    copy with its own video, caption, thumbnail and date. Switched-off channels keep their stored work
-    but are not listed; a channel is never attached implicitly.
-    """
-    variants = [
-        variant
-        for variant in post.platform_posts.select_related("social_account__jrc_channel")
-        if variant.social_account.workspace_id == post.workspace_id
-        and getattr(getattr(variant.social_account, "jrc_channel", None), "is_enabled", True)
-    ]
-    return sorted(variants, key=lambda variant: variant.output_sort_key)
-
-
 def _caption_channels(post, submitted=None):
     channels = []
     for variant in enabled_outputs(post):
@@ -791,6 +784,8 @@ def content_detail(request, workspace_id, post_id):
     if active_tab not in TABS:
         # P2-B25 (JRC-28): without a chosen tab the detail opens on the last phase reached.
         active_tab = latest_phase_tab(post)
+    return_to = detail_return_to(request)
+    output_key = request.GET.get("output", "")
 
     is_client = membership.workspace_role in (
         WorkspaceMembership.WorkspaceRole.CLIENT,
@@ -811,6 +806,7 @@ def content_detail(request, workspace_id, post_id):
         except ValidationError:
             raise Http404 from None
         date_target = str(variant.pk)
+        output_key = date_target
         date_form = PublicationDateForm(request.POST, auto_id=f"date-{variant.pk}-%s")
         with timezone.override(ZoneInfo(workspace.effective_timezone)):
             valid = date_form.is_valid()
@@ -830,7 +826,7 @@ def content_detail(request, workspace_id, post_id):
                     if request.POST["action"] == "change_proposed_output_date"
                     else "Publication date saved. Publish this channel manually at the planned time.",
                 )
-                return redirect(f"{request.path}?tab=publish")
+                return redirect(request.path + tab_query("publish", output=variant.pk, return_to=return_to))
     elif request.method == "POST" and request.POST.get("action") in {"add_channel", "remove_channel"}:
         notice = "Content channels updated."
         try:
@@ -851,13 +847,16 @@ def content_detail(request, workspace_id, post_id):
             channel_error = str(exc) or "You cannot change channels for this content."
         else:
             messages.success(request, notice)
-            return redirect(f"{request.path}?tab={active_tab}#content-channels")
+            return redirect(
+                request.path + tab_query(active_tab, output=output_key, return_to=return_to) + "#content-channels"
+            )
     elif request.method == "POST":
         if request.POST.get("action") != "save_caption":
             return HttpResponseBadRequest("Unknown action.")
         if not can_edit_captions:
             raise PermissionDenied("You cannot edit captions for this content.")
         target = request.POST.get("platform_post", "")
+        output_key = target
         variant = None
         if not target.startswith("new:"):
             try:
@@ -898,9 +897,30 @@ def content_detail(request, workspace_id, post_id):
             else:
                 notice = review_return_notice(result.returned, "caption")
                 messages.success(request, f"Caption saved as a new version. {notice}".strip())
-                return redirect(f"{request.path}?tab=caption")
+                return redirect(request.path + tab_query("caption", output=variant.pk, return_to=return_to))
 
     caption_channels = _caption_channels(post, request.POST if request.method == "POST" else None)
+    outputs = []
+    if active_tab == "caption":
+        outputs = [item["variant"] for item in caption_channels]
+        version_key = request.GET.get("version", "")
+        if not output_key and _UUID_RE.fullmatch(version_key):
+            # Older comment links identify the caption by its saved version alone.
+            output_key = str(
+                TextVersion.objects.filter(
+                    pk=version_key, document__post=post, document__kind=TextDocument.Kind.CAPTION
+                )
+                .values_list("document__platform_post_id", flat=True)
+                .first()
+                or ""
+            )
+    elif active_tab == "publish":
+        outputs = enabled_outputs(post)
+    elif active_tab == "thumbnails":
+        from apps.jrc_thumbnails.services import video_outputs
+
+        outputs = video_outputs(post)
+    output = selected_output(outputs, output_key)
     can_view_internal_notes = membership.workspace_role not in ("client", "viewer")
     comments = [
         c
@@ -1109,9 +1129,18 @@ def content_detail(request, workspace_id, post_id):
         from apps.jrc_video.presentation import content_outputs
 
         video_cards = video_uploads.channel_cards(request.user, post, membership)
+        append_actions = {
+            card["output_key"]: card["key"]
+            for card in video_cards
+            if card["key"].startswith("append:") and card["can_upload"]
+        }
+        carousel_groups = content_outputs(post, request.user, membership)
+        for group in carousel_groups:
+            group["add_video_key"] = append_actions.get(str(group["output"].pk))
         video_context = {
-            "carousel_groups": content_outputs(post, request.user, membership),
+            "carousel_groups": carousel_groups,
             "video_cards": video_cards,
+            "video_tabs": [card for card in video_cards if not card["key"].startswith("append:")],
             "video_open": video_uploads.opening_output(video_cards),
             "video_accept": video_uploads.allowed_extensions_attr(),
             "video_max_bytes": video_uploads.max_upload_bytes(),
@@ -1126,6 +1155,7 @@ def content_detail(request, workspace_id, post_id):
             membership,
             enabled_outputs(post),
             can_view_internal_notes=can_view_internal_notes,
+            return_to=return_to,
         )
     script_sections = []
     if active_tab == "script":
@@ -1140,7 +1170,11 @@ def content_detail(request, workspace_id, post_id):
     shotlist_ctx = {}
     if active_tab == "shotlist":
         shotlist_ctx = _shotlist_context(
-            post, membership, focus=request.GET.get("focus", ""), output_format=request.GET.get("format", "")
+            post,
+            membership,
+            focus=request.GET.get("focus", ""),
+            output_format=request.GET.get("format", ""),
+            return_to=return_to,
         )
     publish_channels = []
     can_publish = can_publish_directly(membership)
@@ -1160,7 +1194,7 @@ def content_detail(request, workspace_id, post_id):
         publications = {
             item.platform_post_id: item for item in ManualPublication.objects.filter(platform_post__post=post)
         }
-        for variant in enabled_outputs(post):
+        for variant in outputs:
             account = variant.social_account
             video = videos.get(variant.pk)
             publication = publications.get(variant.pk)
@@ -1263,7 +1297,16 @@ def content_detail(request, workspace_id, post_id):
             "text_colors": TEXT_COLORS,
             "highlight_colors": HIGHLIGHT_COLORS,
             "script_sections": script_sections,
-            "tabs": TABS,
+            "tab_links": [
+                (tab, tab_query(tab, output=output.pk if output and tab in OUTPUT_TABS else None, return_to=return_to))
+                for tab in TABS
+            ],
+            "output_tab_names": OUTPUT_TABS,
+            "return_to": return_to,
+            "detail_tab_query": tab_query(active_tab, output=output.pk if output else None, return_to=return_to),
+            "tab_outputs": outputs,
+            "output_links": output_tabs(outputs, output, active_tab, return_to),
+            "selected_output": output,
             "history": history[:100],
             "empty_initial_text": TextVersion.objects.filter(
                 document__post=post, document__kind=active_tab, state=TextVersion.State.FINAL, number=1, text=""
@@ -1372,12 +1415,18 @@ def channels(request, workspace_id, post_id):
     except PermissionDenied as exc:
         status, message = 403, str(exc) or "You cannot change channels for this content."
     post = Post.objects.prefetch_related("platform_posts__social_account__jrc_channel").get(pk=post.pk)
+    detail_url = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.pk, "post_id": post.pk})
     html = render_to_string(
         "jrc_production/_channel_tags.html",
         {
             "post": post,
             "workspace": workspace,
-            "active_tab": request.POST.get("tab", ""),
+            "detail_url": detail_url,
+            "detail_tab_query": tab_query(
+                request.POST.get("tab", ""),
+                output=request.POST.get("output"),
+                return_to=detail_return_to(request, detail_url),
+            ),
             **_channel_tags_context(post, membership),
         },
         request=request,
@@ -1475,7 +1524,9 @@ _SHOTLIST_HISTORY_LABELS = {
 }
 
 
-def _shotlist_context(post, membership, *, focus="", error="", new_text="", new_note="", output_format=""):
+def _shotlist_context(
+    post, membership, *, focus="", error="", new_text="", new_note="", output_format="", return_to=""
+):
     # P2-B14: one list per format of the content; an unknown format opens the first list.
     formats = shotlist_services.shotlist_formats(post)
     try:
@@ -1487,7 +1538,11 @@ def _shotlist_context(post, membership, *, focus="", error="", new_text="", new_
     content = [{"id": str(item.pk), "text": item.text, "note": item.note, "done": item.is_done} for item in items]
     return {
         "shotlist_formats": [
-            {"value": value, "label": OutputFormat(value).label if value in OutputFormat.values else value}
+            {
+                "value": value,
+                "label": OutputFormat(value).label if value in OutputFormat.values else value,
+                "url": tab_query("shotlist", output_format=value, return_to=return_to),
+            }
             for value in formats
         ],
         "shotlist_format": current,
@@ -1572,6 +1627,8 @@ def shotlist_action(request, workspace_id, post_id):
         error, status = str(exc), 409
     except ValidationError as exc:
         error, status = " ".join(exc.messages), 400
+    detail_url = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.id, "post_id": post.id})
+    return_to = detail_return_to(request, detail_url)
     if request.headers.get("X-JRC-Shotlist") == "1":
         context = _shotlist_context(
             post,
@@ -1581,19 +1638,21 @@ def shotlist_action(request, workspace_id, post_id):
             new_text=(text or "") if error and action == "add" else "",
             new_note=(note or "") if error and action == "add" else "",
             output_format=output_format,
+            return_to=return_to,
         )
         return render(
             request, "jrc_production/_shotlist.html", {**context, "workspace": workspace, "post": post}, status=status
         )
     if error:
         messages.error(request, error)
-    url = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.id, "post_id": post.id})
-    format_query = f"&format={output_format}" if output_format in OutputFormat.values else ""
+    query = tab_query(
+        "shotlist", output_format=output_format if output_format in OutputFormat.values else "", return_to=return_to
+    )
     if focus == "add" and not error:
         # No fragment here: browsers skip autofocus when the URL targets an element.
-        return redirect(f"{url}?tab=shotlist{format_query}&focus=add")
+        return redirect(f"{detail_url}{query}&focus=add")
     anchor = f"#shotlist-{focus}" if focus and not error else "#shotlist"
-    return redirect(f"{url}?tab=shotlist{format_query}{anchor}")
+    return redirect(f"{detail_url}{query}{anchor}")
 
 
 @login_required
@@ -1614,9 +1673,10 @@ def mark_published(request, workspace_id, post_id):
         messages.error(request, " ".join(exc.messages))
     else:
         messages.success(request, "Channel marked as published.")
-    return redirect(
-        f"{reverse('jrc_production:content_detail', kwargs={'workspace_id': workspace.id, 'post_id': post.id})}?tab=publish"
-    )
+    detail_url = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.id, "post_id": post.id})
+    output_key = request.POST.get("platform_post", "")
+    output = output_key if _UUID_RE.fullmatch(output_key) else None
+    return redirect(detail_url + tab_query("publish", output=output, return_to=detail_return_to(request, detail_url)))
 
 
 def _comment_post_for_member(request, workspace_id, post_id):
