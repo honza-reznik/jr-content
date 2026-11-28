@@ -705,6 +705,18 @@ def channel_cards(user, post, membership):
         percents = _progress(rows)
         versions = [_version_row(v, user, percents.get(v.pk)) for v in rows]
         for row, version in zip(rows, versions, strict=True):
+            version["action_url"] = reverse(
+                "jrc_video:version_action",
+                kwargs={"workspace_id": post.workspace_id, "post_id": post.pk, "version_id": row.pk},
+            )
+            version["poster_url"] = (
+                reverse(
+                    "jrc_video:version_poster",
+                    kwargs={"workspace_id": post.workspace_id, "post_id": post.pk, "version_id": row.pk},
+                )
+                if row.status == VideoVersion.Status.READY
+                else ""
+            )
             # P2-B15: "Use for another output…" needs the upload right and a second output.
             version["can_trash"] = can_trash and row.status != VideoVersion.Status.UPLOADING
             version["can_reuse"] = editor and len(outputs) > 1 and row.status == VideoVersion.Status.READY
@@ -747,16 +759,7 @@ def channel_cards(user, post, membership):
                     else None
                 ),
                 "versions": versions,
-                # P2-B25 (JRC-69): an uploaded video, also while it converts; not an upload still running.
-                "has_video": any(
-                    row.status in (VideoVersion.Status.PROCESSING, VideoVersion.Status.READY) for row in rows
-                ),
                 "unfinished": next((v for v in versions if v["mine"] and v["status"] == "uploading"), None),
             }
         )
     return cards
-
-
-def opening_output(cards):
-    """The output the Video tab opens on (JRC-69): the first one with a video, else the first one."""
-    return next((card["key"] for card in cards if card["has_video"]), cards[0]["key"] if cards else "")

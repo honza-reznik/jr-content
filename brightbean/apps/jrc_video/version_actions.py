@@ -81,8 +81,12 @@ def change_version(post, user, kind, version_id, action, *, output_id=None):
     before = reviewed_content(post)
     version.trashed_at = timezone.now()
     version.trashed_by = user
-    version.save(update_fields=["trashed_at", "trashed_by"])
-    if isinstance(version, VideoVersion) and version.video.final_version_id == version.pk:
+    fields = ["trashed_at", "trashed_by"]
+    if isinstance(version, VideoVersion):
+        version.trashed_as_final = version.video.final_version_id == version.pk
+        fields.append("trashed_as_final")
+    version.save(update_fields=fields)
+    if isinstance(version, VideoVersion) and version.trashed_as_final:
         video = version.video
         video.final_version = video.final_by = video.final_at = None
         video.save(update_fields=["final_version", "final_by", "final_at"])
@@ -128,10 +132,16 @@ def manage_media_version(kind, version_id, user, *, permanently=False):
             )
             transaction.on_commit(lambda: delete_remote_version(remote_id))
         version.delete()
-    else:
-        version.trashed_at = version.trashed_by = None
-        version.save(update_fields=["trashed_at", "trashed_by"])
-    return post
+        return ""
+    version.trashed_at = version.trashed_by = None
+    fields = ["trashed_at", "trashed_by"]
+    choose_final = False
+    if isinstance(version, VideoVersion):
+        choose_final = version.trashed_as_final and not version.video.final_version_id
+        version.trashed_as_final = False
+        fields.append("trashed_as_final")
+    version.save(update_fields=fields)
+    return "Choose the final version again." if choose_final else ""
 
 
 def media_version_trash(kind, membership, post_id=None):

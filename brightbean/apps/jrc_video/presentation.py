@@ -14,9 +14,10 @@ from .downloads import can_download_final, channel_caption
 from .models import ContentItem, VideoAccount, VideoProject, VideoVersion
 from .player import can_mark_final
 from .uploads import can_upload
+from .version_actions import latest_first
 
 
-def content_outputs(post, user, membership, *, outputs=None):
+def content_outputs(post, user, membership, *, outputs=None, for_content=False):
     from apps.jrc_production.detail_navigation import enabled_outputs
 
     comments = get_comments_for_post(post, user)
@@ -93,9 +94,8 @@ def content_outputs(post, user, membership, *, outputs=None):
             else:
                 row["video_key"] = "item:" + str(item.pk)
                 final = item.video.final_version
-                thumbnail = (
-                    final if ready(item) else item.video.versions.filter(status=VideoVersion.Status.READY).first()
-                )
+                latest_ready = latest_first(item.video.versions.filter(status=VideoVersion.Status.READY), "uploaded_at")
+                thumbnail = final if not for_content and row["ready"] else latest_ready.first()
                 if thumbnail and player_ready:
                     row["preview_url"] = reverse(
                         "jrc_video:version_poster",
@@ -151,7 +151,7 @@ def content_panel(post, user, membership, output, query, return_to):
 
     uploads.refresh_on_open(user, post)
     cards = uploads.channel_cards(user, post, membership)
-    group = content_outputs(post, user, membership, outputs=[output])[0]
+    group = content_outputs(post, user, membership, outputs=[output], for_content=True)[0]
     content = group["items"]
     item_key = query.get("item", "")
     current = next((row for row in content if str(row["item"].pk) == item_key), content[0] if content else None)

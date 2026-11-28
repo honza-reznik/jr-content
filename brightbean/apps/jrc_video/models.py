@@ -137,6 +137,7 @@ class VideoVersion(MediaVersion):
     comments_copied = models.PositiveIntegerField(null=True, blank=True)
     transcript = models.FileField(upload_to="jrc_video_transcripts/", max_length=255, blank=True)
     transcript_filename = models.CharField(max_length=200, blank=True)
+    trashed_as_final = models.BooleanField(default=False)
 
     class Meta(MediaVersion.Meta):
         constraints = [models.UniqueConstraint(fields=["video", "number"], name="jrc_video_version_number_uniq")]

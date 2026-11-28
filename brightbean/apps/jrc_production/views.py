@@ -1036,7 +1036,7 @@ def content_detail(request, workspace_id, post_id):
             "note": "",
             "can_view_note": True,
         }
-        for version in VideoVersion.objects.filter(video__platform_post__post=post)
+        for version in VideoVersion.all_objects.filter(video__platform_post__post=post)
         .exclude(status=VideoVersion.Status.UPLOADING)
         .select_related("uploaded_by", "video__platform_post__social_account__jrc_channel")
     )

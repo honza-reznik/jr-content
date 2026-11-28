@@ -470,6 +470,7 @@
   var overlay = root.querySelector("[data-video-overlay]");
   var dragLifetime = new AbortController();
   var dragOptions = {capture: true, signal: dragLifetime.signal};
+  var dragTimer;
   function fileDrag(event) {
     return event.dataTransfer && Array.from(event.dataTransfer.types).includes("Files");
   }
@@ -478,12 +479,19 @@
       root.querySelector('[data-video-channel="' + CSS.escape(root.dataset.addVideo) + '"]');
   }
   function resetDrag() {
+    clearTimeout(dragTimer);
     dragRoot.classList.remove("jrc-media-dragging");
     if (overlay) overlay.hidden = true;
     root.querySelectorAll('[data-dragging="1"]').forEach(function (el) { delete el.dataset.dragging; });
   }
   function srtTarget(event) { return event.target.closest("[data-transcript]"); }
   function destination(event) { return srtTarget(event) || event.target.closest("[data-video-drop-kind], [data-video-drop]"); }
+  function keepDragActive() {
+    dragRoot.classList.add("jrc-media-dragging");
+    // A file drag cancelled outside the window may deliver no final event.
+    clearTimeout(dragTimer);
+    dragTimer = setTimeout(resetDrag, 300);
+  }
   function showOverlay(card) {
     var data = lastChannels.find(function (entry) { return entry.key === card.dataset.videoChannel; });
     if (!data) return;
@@ -491,7 +499,7 @@
       data.versions.length ? "Video → upload version" : "Video → add item";
     overlay.querySelector("[data-srt-drop-label]").textContent = card.dataset.selectedNumber
       ? "SRT → subtitles for v" + card.dataset.selectedNumber : "SRT → open a video version first";
-    dragRoot.classList.add("jrc-media-dragging");
+    keepDragActive();
     overlay.hidden = false;
   }
   function handleDocumentDrag(event) {
@@ -503,7 +511,7 @@
     var target = destination(event);
     if (srtTarget(event) || target?.hasAttribute("data-video-drop")) {
       overlay.hidden = true;
-      dragRoot.classList.add("jrc-media-dragging");
+      keepDragActive();
     } else showOverlay(card);
     root.querySelectorAll('[data-dragging="1"]').forEach(function (el) { delete el.dataset.dragging; });
     if (target) target.dataset.dragging = "1";

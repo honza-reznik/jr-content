@@ -172,8 +172,9 @@ def restore_trashed(user, token, *, expected=None):
     row = next((row for row in loader(membership, post.pk) if str(row["id"]) == change["id"]), None)
     if row is None or row["date"].isoformat() != change["date"]:
         raise ValidationError("This item has changed since it was moved to Trash. Check its current state.")
-    manager(row["id"], user)
-    return f"{label} restored from Trash."
+    notice = manager(row["id"], user)
+    message = f"{label} restored from Trash."
+    return f"{message} {notice}" if kind == "video_version" and notice else message
 
 
 @login_required
@@ -307,16 +308,21 @@ def action(request):
         if ctx["cards"] and not manageable:
             raise PermissionDenied("You cannot change these items in Trash.")
         failures = 0
+        final_notice = ""
         for row in manageable:
             try:
-                TRASH_TYPES[row["type"]][2](row["id"], request.user, permanently=permanently)
+                notice = TRASH_TYPES[row["type"]][2](row["id"], request.user, permanently=permanently)
+                if row["type"] == "video_version" and notice:
+                    final_notice = notice
             except (ObjectDoesNotExist, PermissionDenied, ValidationError):
                 failures += 1
         response = panel(
             request,
             post_required=not permanently,
             message=(
-                "Items were permanently deleted." if permanently else "Items restored without starting publication."
+                "Items were permanently deleted."
+                if permanently
+                else f"Items restored without starting publication. {final_notice}".strip()
             )
             if failures < len(manageable)
             else "",
@@ -333,17 +339,18 @@ def action(request):
     if not row["can_manage"]:
         raise PermissionDenied("You cannot change this item in Trash.")
     try:
-        TRASH_TYPES[kind][2](item_id, request.user, permanently=operation == "purge")
+        notice = TRASH_TYPES[kind][2](item_id, request.user, permanently=operation == "purge")
     except ObjectDoesNotExist as exc:
         raise Http404 from exc
     except ValidationError as exc:
         return panel(request, error=" ".join(exc.messages))
+    restored = "Restored. Publication will not start automatically."
+    if kind == "video_version" and notice:
+        restored = f"{restored} {notice}"
     response = panel(
         request,
         post_required=operation != "purge",
-        message="Restored. Publication will not start automatically."
-        if operation == "restore"
-        else "Permanently deleted.",
+        message=restored if operation == "restore" else "Permanently deleted.",
     )
     response["HX-Trigger"] = "jrc:trash-changed"
     return response

@@ -139,6 +139,7 @@
         row.appendChild(body);
       }
       row.dataset.status = v.status; row.dataset.mine = v.mine ? "1" : "0";
+      row.dataset.actionUrl = v.action_url;
       row.dataset.name = v.filename; row.dataset.size = String(v.size_bytes);
       row.querySelector("[data-version-title]").textContent = "v" + v.number + " · " + v.filename;
       row.querySelector("[data-version-meta]").textContent = [v.uploaded_by, v.uploaded_at, v.duration, v.resolution].filter(Boolean).join(" · ");
@@ -188,6 +189,7 @@
   }
 
   function render(c) {
+    updatePoster(c);
     var panel = panelOf(c.key);
     if (!panel) return;
     var toolbar = panel.querySelector("[data-video-toolbar]");
@@ -239,6 +241,19 @@
     }
     if (c.key === activeKey && version && version.status === "ready") loadFrame(c, version);
     else unloadFrame(c.key);
+  }
+
+  function updatePoster(c) {
+    if (!playerReady || !c.key.startsWith("item:")) return;
+    var tile = root.querySelector('[data-item="' + CSS.escape(c.key.slice(5)) + '"] [data-video-poster]');
+    if (!tile) return;
+    var poster = c.versions.find(function (version) { return version.poster_url; })?.poster_url;
+    var img = tile.querySelector("img");
+    if (poster && img.getAttribute("src") !== poster) img.setAttribute("src", poster);
+    if (!poster) img.removeAttribute("src");
+    img.hidden = !poster;
+    tile.querySelector("[data-video-play-icon]").hidden = !poster;
+    tile.querySelector("[data-video-poster-label]").hidden = !!poster;
   }
 
   function showChannel(key) {
@@ -297,7 +312,8 @@
     }
     var panel = button.closest("[data-video-channel]");
     var key = panel.dataset.videoChannel;
-    var id = button.closest("[data-version]").dataset.version;
+    var row = button.closest("[data-version]");
+    var id = row.dataset.version;
     if (button.hasAttribute("data-video-read")) {
       chosen[key] = id;
       render(card(key));
@@ -308,7 +324,7 @@
     if (window.jrcAutosave && !(await window.jrcAutosave.canLeave())) return;
     button.disabled = true;
     try {
-      var response = await fetch(finalUrl(id).replace(/final\/$/, "action/"), {
+      var response = await fetch(row.dataset.actionUrl, {
         method: "POST", credentials: "same-origin",
         headers: { "X-CSRFToken": csrf, "Content-Type": "application/json" },
         body: JSON.stringify({action: trash ? "trash" : "latest"})
@@ -318,13 +334,15 @@
       button.closest("details").open = false;
       if (trash) {
         window.jrcUI.flash({title: data.message, tone: "success", trashUndo: data.undo});
-        var url = new URL(location.href);
-        url.searchParams.delete("version");
-        location.replace(url);
       } else {
         window.jrcUI.toast({title: data.message, tone: "success"});
-        root.dispatchEvent(new CustomEvent("jrc-video:refresh"));
       }
+      var url = new URL(location.href);
+      url.searchParams.delete("version");
+      if (!trash && window.jrcTabs) {
+        history.replaceState(history.state, "", url);
+        await window.jrcTabs.reload();
+      } else location.replace(url);
     } catch (error) { finalError(panel, error.message); }
     finally { button.disabled = false; }
   });
