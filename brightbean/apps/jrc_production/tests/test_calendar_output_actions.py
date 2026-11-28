@@ -110,7 +110,8 @@ def outputs(workspace, user):
         ("admin", True, True),
         ("manager", True, True),
         ("editor", False, True),
-        ("client", False, True),
+        ("contributor", False, False),
+        ("client", True, True),
         ("viewer", False, False),
     ],
 )
@@ -157,6 +158,94 @@ def test_calendar_selection_actions_follow_workspace_rights(
         response = client.post(trash_url, {"platform_post_ids": selected, "action": "restore"})
         assert response.status_code == 200
     assert set(post.platform_posts.values_list("pk", flat=True)) == {reel.pk, sibling.pk}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("status", ["draft", "pending_client", "scheduled"])
+def test_client_changes_existing_output_date_without_changing_workflow(
+    client, workspace, outputs, status, django_user_model
+):
+    post, reel, sibling = outputs
+    workspace.approval_workflow_mode = "required_internal_and_client"
+    workspace.save(update_fields=["approval_workflow_mode"])
+    actor = django_user_model.objects.create_user(email="dates@example.invalid", tos_accepted_at=timezone.now())
+    WorkspaceMembership.objects.create(workspace=workspace, user=actor, workspace_role="client")
+    client.force_login(actor)
+
+    tz = ZoneInfo(workspace.effective_timezone)
+    old = datetime(2035, 5, 8, 9, tzinfo=tz)
+    new = datetime(2035, 5, 10, 11, tzinfo=tz)
+    reel.status = status
+    if status == "scheduled":
+        reel.scheduled_at = post.scheduled_at = old
+    else:
+        post.proposed_publish_at = old
+    post.save(update_fields=["scheduled_at", "proposed_publish_at"])
+    reel.save(update_fields=["status", "scheduled_at"])
+
+    calendar = reverse("calendar:calendar", args=[workspace.pk])
+    for view in ("month", "week", "day"):
+        response = client.get(calendar, {"mode": "calendar", "view": view, "date": old.date(), "tz": tz.key})
+        assert f'data-platform-post-id="{reel.pk}"' in response.content.decode()
+
+    url = reverse("calendar:reschedule", args=[workspace.pk])
+    fields = {"platform_post_id": reel.pk, "date_only": "1", "timezone": tz.key}
+    moved = client.post(url, dict(fields, new_date=new.date().isoformat(), with_undo="1"), HTTP_HX_REQUEST="true")
+    assert moved.status_code == 200, moved.content
+    reel.refresh_from_db()
+    assert reel.status == status and reel.publication_timing.at == new.replace(hour=old.hour)
+    undone = client.post(url, dict(fields, action="undo_date", token=moved.json()["undo"]))
+    assert undone.status_code == 200, undone.content
+    reel.refresh_from_db()
+    assert reel.status == status and reel.publication_timing.at == old
+
+    detail = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
+    response = client.get(detail)
+    if status == "scheduled":
+        assert f"output={reel.pk}&change_date=1" in response.context["change_date_url"]
+    else:
+        header = reverse("jrc_production:proposed_date", args=[workspace.pk, post.pk])
+        assert response.context["can_edit_proposal"]
+        assert client.post(header, {"proposed_publish_at": new.strftime("%Y-%m-%dT%H:%M")}).status_code == 200
+        sibling = PlatformPost.objects.get(pk=sibling.pk)
+        assert sibling.publication_timing.at == new and sibling.scheduled_at is None
+
+    data = {"platform_post": reel.pk, "scheduled_at": "2035-05-11T13:30"}
+    publish = f"{detail}?tab=publish&output={reel.pk}"
+    response = client.get(publish)
+    action = "change_output_date" if status == "scheduled" else "change_proposed_output_date"
+    assert f'value="{action}"' in response.content.decode()
+    assert b'value="set_date"' not in response.content
+    assert client.post(publish, dict(data, action="set_date")).status_code == 403
+    assert client.post(publish, dict(data, action=action)).status_code == 302
+    reel.refresh_from_db()
+    assert reel.status == status and reel.publication_timing.at == datetime(2035, 5, 11, 13, 30, tzinfo=tz)
+    assert (reel.scheduled_at is not None) == (status == "scheduled")
+
+    bulk = reverse("calendar:bulk_platform_action", args=[workspace.pk])
+    assert client.post(bulk, {"action": "publish", "platform_post_ids": reel.pk}).status_code == 403
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("blocked", ["on_hold", "published", "publishing", "undated"])
+def test_client_cannot_change_ineligible_dates(client, workspace, outputs, blocked, django_user_model):
+    post, reel, sibling = outputs
+    actor = django_user_model.objects.create_user(email="date-blocked@example.invalid", tos_accepted_at=timezone.now())
+    WorkspaceMembership.objects.create(workspace=workspace, user=actor, workspace_role="client")
+    client.force_login(actor)
+    old = datetime(2035, 5, 8, 9, tzinfo=ZoneInfo("UTC"))
+    reel.status = "draft" if blocked == "undated" else blocked
+    reel.proposed_publish_at = None if blocked == "undated" else old
+    reel.save(update_fields=["status", "proposed_publish_at"])
+    sibling.proposed_publish_at = old
+    sibling.save(update_fields=["proposed_publish_at"])
+    response = client.post(
+        reverse("calendar:reschedule", args=[workspace.pk]),
+        {"date_only": "1", "platform_post_ids": [reel.pk, sibling.pk], "new_datetime": "2035-05-10T11:00"},
+    )
+    assert response.status_code == 400
+    sibling.refresh_from_db()
+    assert sibling.proposed_publish_at == old
 
 
 @pytest.mark.django_db

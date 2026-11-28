@@ -310,17 +310,34 @@ def test_moving_a_planned_date_is_planning_too(client, setup, organization, role
             assert variant.status == "scheduled", path
 
 
-def test_a_viewer_never_plans_even_with_a_custom_role(setup, organization):
-    workspace, _account, _owner, actor = setup("none", "viewer")
-    role = CustomRole.objects.create(
-        organization=organization, name="Viewer planner", permissions={"create_posts": True, "publish_directly": True}
+@pytest.mark.parametrize("role", ["viewer", "client"])
+def test_external_roles_cannot_schedule_even_with_custom_grants(setup, organization, role):
+    workspace, account, _owner, actor = setup("none", role)
+    custom_role = CustomRole.objects.create(
+        organization=organization, name="Planner", permissions={"create_posts": True, "publish_directly": True}
     )
     membership = WorkspaceMembership.objects.get(workspace=workspace, user=actor)
-    membership.custom_role = role
+    membership.custom_role = custom_role
     membership.save(update_fields=["custom_role"])
     membership = WorkspaceMembership.objects.select_related("custom_role", "workspace", "user").get(pk=membership.pk)
     assert membership.effective_permissions["publish_directly"] is True
     assert can_schedule(membership) is False
+    api = _key_client(workspace, account, actor, organization)
+    draft, output = _content(workspace, account, actor, "draft", "No direct scheduling")
+    scheduled, planned_output = _content(workspace, account, actor, "scheduled", "No REST re-timing")
+    previous = planned_output.scheduled_at
+    when = (timezone.now() + timedelta(days=2)).isoformat()
+    data = json.dumps({"scheduled_at": when})
+    for method, path in [
+        (api.post, f"/api/v1/posts/{draft.pk}/schedule"),
+        (api.patch, f"/api/v1/posts/{scheduled.pk}"),
+    ]:
+        response = method(path, data=data, content_type="application/json", secure=True)
+        assert response.status_code == 403, response.content
+    assert not _mcp(api, "schedule_draft", {"post_id": str(draft.pk), "scheduled_at": when})
+    output.refresh_from_db()
+    planned_output.refresh_from_db()
+    assert output.status == "draft" and planned_output.scheduled_at == previous
 
 
 @pytest.mark.parametrize("role", ROLES)

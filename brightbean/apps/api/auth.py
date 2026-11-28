@@ -56,9 +56,10 @@ class VirtualMembership:
     effective_permissions: dict[str, bool]
     workspace: Any
     user: Any  # ``api_key.issued_by`` or AnonymousUser if the user was deleted
+    workspace_role: str | None = None
 
 
-def _resolve_effective_permissions(api_key: ApiKey) -> dict[str, bool]:
+def _resolve_key_permissions(api_key: ApiKey, membership) -> dict[str, bool]:
     """Intersection of (key.permissions) ∩ (issuer's current perms).
 
     The issuer-membership existence check has already happened inside
@@ -67,13 +68,7 @@ def _resolve_effective_permissions(api_key: ApiKey) -> dict[str, bool]:
     Demoting the issuer mid-life therefore shrinks the key silently,
     which is the documented contract.
     """
-    from apps.members.access import effective_workspace_membership
-
     granted = set(api_key.permissions or [])
-    if not granted or api_key.issued_by_id is None:
-        return {k: False for k in granted}
-    # P2-B30: the issuer's effective membership, so an organization owner/admin's key keeps owner rights.
-    membership = effective_workspace_membership(api_key.issued_by, api_key.workspace_id)
     if membership is None:
         # verify_token already rejects this path, but defend in depth.
         return {k: False for k in granted}
@@ -136,8 +131,13 @@ class ApiKeyAuth(HttpBearer):
             record_failed_auth(request)
             return None
 
-        # Resolve effective permissions and attach the membership shim.
-        effective = _resolve_effective_permissions(api_key)
+        from apps.members.access import effective_workspace_membership
+
+        # Carry the issuer's current role alongside the key's narrowed grants.
+        membership = (
+            effective_workspace_membership(api_key.issued_by, api_key.workspace_id) if api_key.issued_by_id else None
+        )
+        effective = _resolve_key_permissions(api_key, membership)
         user = api_key.issued_by if api_key.issued_by_id is not None else AnonymousUser()
         request.api_key = api_key  # type: ignore[attr-defined]
         request.workspace = api_key.workspace  # type: ignore[attr-defined]
@@ -145,6 +145,7 @@ class ApiKeyAuth(HttpBearer):
             effective_permissions=effective,
             workspace=api_key.workspace,
             user=user,
+            workspace_role=getattr(membership, "workspace_role", None),
         )
         # ``request.user`` lets downstream code (e.g. audit logging,
         # author attribution on Post) treat the issuer as the actor.
@@ -236,6 +237,7 @@ class OAuthMcpActor:
         # Read by ``McpAuth`` to build the request's ``VirtualMembership`` — the
         # single source of truth for this caller's permissions.
         self.effective_permissions = membership.effective_permissions
+        self.workspace_role = membership.workspace_role
 
 
 def _resolve_active_membership(user: Any):
@@ -342,6 +344,7 @@ class McpAuth(ApiKeyAuth):
             effective_permissions=actor.effective_permissions,
             workspace=actor.workspace,
             user=actor.issued_by,
+            workspace_role=actor.workspace_role,
         )
         # Lets audit logging / author attribution treat the OAuth user as the
         # actor, exactly as the key path treats ``api_key.issued_by``.
