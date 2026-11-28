@@ -21,9 +21,9 @@
   .board-secondary { background:white; border:1px solid #d6d3d1; color:#292524; }
   .board-secondary:hover, .board-link:hover { border-color:#a8a29e; }
   .board-link { color:#44403c; border:1px solid transparent; }
-  .board-filter .jrc-select, .board-filter select { width:170px; }
+  .board-filter .jrc-select, .board-filter select { width:155px; }
   .board-search { display:flex; align-items:center; gap:6px; }
-  .board-search input { width:220px; }
+  .board-search input { width:185px; }
   .board-help-toggle { width:36px; padding:0 !important; border:1px solid #d6d3d1 !important; background:white; border-radius:50% !important; color:#57534e; }
   .board-help-toggle[aria-expanded=true] { border-color:var(--primary) !important; color:var(--primary-text); }
   .board-help { color:#57534e; font-size:12px; margin:0 0 8px; line-height:1.5; background:#fafaf9; border:1px solid #e7e5e4; border-radius:8px; padding:8px 12px; }
@@ -66,18 +66,18 @@
   .board-format { white-space:nowrap; border-radius:4px; padding:0 4px; font-size:10px; font-weight:600; line-height:15px; }
   .board-channel-none { color:#a8a29e; font-style:italic; font-size:10px; }
   .board-comments { display:inline-flex; align-items:center; gap:3px; min-width:0; max-width:100%; }
-  .board-comments > span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .board-comments > span:last-child, .board-card-detail { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; }
   .board-status { color:#a16207; }
   .mobile-stage { display:none; }
-  @media(max-width:1180px) {
+  @media(max-width:1400px) {
     .board-bar { flex-wrap:wrap; }
     .board-controls { flex-wrap:wrap; margin-left:0; flex:1 1 100%; }
   }
   @media(max-width:767px) {
     .board-bar h1 { font-size:19px; }
-    /* Phone: "+ New"; then channel, Trash and "?" in one row; then the search with Find more. */
+    /* Phone: "+ New"; filters and quick actions; then the search with Find more. */
     .board-controls .board-primary { flex:1 1 100%; min-height:44px; order:-1; }
-    .board-filter { flex:1 1 150px; order:1; } .board-filter .jrc-select, .board-filter select { width:100%; }
+    .board-filter { flex:1 1 100px; min-width:0; order:1; } .board-filter .jrc-select, .board-filter select { width:100%; }
     .board-controls .board-link { order:2; flex:none; }
     .board-help-toggle { order:3; flex:none; width:44px; }
     .board-search { flex:1 1 100%; order:4; } .board-search input { flex:1; width:auto; min-width:0; font-size:16px; }
@@ -91,18 +91,13 @@
     .board-card { padding:9px 12px; } .board-card h3 { font-size:15px; }
     .board-client, .board-meta { font-size:12px; } .board-format { font-size:11px; line-height:18px; padding:0 6px; }
     .mobile-stage { display:block; margin-bottom:10px; } .mobile-stage select, .mobile-stage .jrc-select { width:100%; }
-    .board-grid[data-mobile-stage] .board-column { display:none; }
-    .board-grid[data-mobile-stage="idea"] [data-stage="idea"], .board-grid[data-mobile-stage="script"] [data-stage="script"],
-    .board-grid[data-mobile-stage="shooting"] [data-stage="shooting"], .board-grid[data-mobile-stage="editing"] [data-stage="editing"],
-    .board-grid[data-mobile-stage="review"] [data-stage="review"], .board-grid[data-mobile-stage="approved"] [data-stage="approved"],
-    .board-grid[data-mobile-stage="ready"] [data-stage="ready"], .board-grid[data-mobile-stage="published"] [data-stage="published"] { display:block; }
   }
 </style>
 <link rel="stylesheet" href="{% static 'jrc_production/board.css' %}">
 <link rel="stylesheet" href="{% static 'jrc_production/stage-move.css' %}">
 {% endblock %}
 {% block content %}
-<div class="content-board-page" data-board-actions="{% url 'jrc_production:board_actions' %}" data-board-channel="{{ selected_channel }}" data-board-query="{{ search_query }}">
+<div class="content-board-page" data-board-actions="{% url 'jrc_production:board_actions' %}" data-board-channel="{{ selected_channel }}" data-board-query="{{ search_query }}" data-board-properties="{{ visible_properties }}" data-board-user="{{ user.pk }}">
   {% csrf_token %}
   <span id="board-card-selected" hidden>Selected</span>
   <span id="board-card-unselected" hidden>Not selected</span>
@@ -112,13 +107,18 @@
       {% if can_create %}<button type="button" class="board-primary" data-open-new-content>+ New</button>{% endif %}
       {% if workspace %}<input type="hidden" name="client" value="{{ selected_client }}">{% endif %}
       <div class="board-filter"><label class="board-sr" for="filter-channel">Channel</label><select id="filter-channel" name="channel" data-board-channel-filter><option value="">All channels</option><option value="none" {% if selected_channel == "none" %}selected{% endif %}>No channel</option>{% for channel in channels %}<option value="{{ channel.id }}" {% if selected_channel == channel.id|stringformat:"s" %}selected{% endif %}>{{ channel.jrc_channel.display_name|default:channel.account_name }}</option>{% endfor %}</select></div>
-      <div class="board-search"><label class="board-sr" for="quick-search">Find a title on this board</label><input id="quick-search" name="q" type="search" maxlength="200" value="{{ search_query }}" placeholder="Find a title on this board" autocomplete="off" enterkeyhint="search"><button type="submit" class="board-secondary" title="Search titles, texts, captions and comments of all content">Find more</button></div>
+      {% if workspace %}<button type="button" class="board-secondary board-filters-toggle" data-open-board-panel="board-filters" aria-haspopup="dialog" aria-controls="board-filters">Filters{% if advanced_filter_count %} <span class="stage-count">{{ advanced_filter_count }}</span>{% endif %}</button>{% endif %}
+      <div class="board-search"><label class="board-sr" for="quick-search">Find a title on this board</label><input id="quick-search" name="q" type="search" maxlength="200" value="{{ quick_query }}" placeholder="Find a title on this board" autocomplete="off" enterkeyhint="search"><button type="submit" class="board-secondary" title="Search titles, texts, captions and comments of all content">Find more</button></div>
       {% if can_view_trash %}<a class="board-link" href="{% url 'jrc_production:trash' %}">Trash</a>{% endif %}
       <button type="button" class="board-help-toggle" aria-expanded="false" aria-controls="board-help" aria-label="How the board works" title="How the board works">?</button>
     </form>
   </header>
+  {% if workspace %}
+    {% include "jrc_production/_board_views.html" %}
+    {% include "jrc_production/_board_filters.html" %}
+  {% endif %}
   <p id="board-help" class="board-help" hidden>Click a card to open it. Drag a card to another column to move it. Shift-click selects a range of cards, Cmd/Ctrl-click adds or removes one; Esc clears the selection. Right-click a card for its actions. On a phone, hold a card to start selecting, then tap to add more; move a held card to drag it. “Find a title on this board” filters as you type; Find more searches the texts, captions and comments of all content too. Dates use the client’s time zone{% if workspace %} ({{ workspace.effective_timezone }}){% endif %}.</p>
-  {% if search_query %}<p class="board-note" data-board-search-result>Found {{ total }} item{{ total|pluralize }} for “{{ search_query }}” in titles, texts, captions and comments. <a href="?{% if workspace %}client={{ selected_client }}&amp;{% endif %}channel={{ selected_channel|urlencode }}">Clear search</a></p>{% endif %}
+  {% if search_query %}<p class="board-note" data-board-search-result>Found {{ total }} item{{ total|pluralize }} for “{{ search_query }}” in titles, texts, captions and comments. <a href="{{ clear_search_url }}" data-clear-board-search>Clear search</a></p>{% endif %}
   {% if search_warning %}<p class="board-note" role="alert">{{ search_warning }}</p>{% endif %}
   {% if waiting_for_you %}
   <section class="board-waiting" aria-label="Waiting for you" data-waiting-for-you>
@@ -131,10 +131,10 @@
   </section>
   {% endif %}
   <p id="board-no-results" class="board-note" {% if total %}hidden{% endif %}>No content matches these filters.</p>
-  <div class="mobile-stage"><label class="board-sr" for="mobile-stage">Show stage</label><select id="mobile-stage"><option value="">All stages</option>{% for column in columns %}<option value="{{ column.value }}" data-label="{{ column.label }}">{{ column.label }} ({{ column.cards|length }})</option>{% endfor %}</select></div>
+  <div class="mobile-stage"><label class="board-sr" for="mobile-stage">Show stage</label><select id="mobile-stage"><option value="">All stages</option>{% for column in columns %}<option value="{{ column.value }}" data-label="{{ column.label }}"{% if column.value == selected_stage %} selected{% endif %}>{{ column.label }}{% if not selected_stage or column.value == selected_stage %} ({{ column.cards|length }}){% endif %}</option>{% endfor %}</select></div>
   <div class="board-grid">
   {% for column in columns %}
-    <section class="board-column{% if not column.cards %} is-empty{% endif %}" data-stage="{{ column.value }}" aria-label="{{ column.label }}"><h2><span class="stage-name">{{ column.label }}</span> <span class="stage-count" data-stage-count>{{ column.cards|length }}</span>{% if column.can_add %}<a class="board-column-add" href="{% url 'jrc_production:new_content' %}?stage={{ column.value }}{% if workspace %}&amp;client={{ workspace.id }}{% endif %}" aria-label="New content in {{ column.label }}" title="New content in {{ column.label }}">+</a>{% endif %}</h2>
+    <section class="board-column{% if not column.cards %} is-empty{% endif %}" data-stage="{{ column.value }}" aria-label="{{ column.label }}"{% if selected_stage and column.value != selected_stage %} hidden{% endif %}><h2><span class="stage-name">{{ column.label }}</span> <span class="stage-count" data-stage-count>{{ column.cards|length }}</span>{% if column.can_add %}<a class="board-column-add" href="{% url 'jrc_production:new_content' %}?stage={{ column.value }}{% if workspace %}&amp;client={{ workspace.id }}{% endif %}" aria-label="New content in {{ column.label }}" title="New content in {{ column.label }}">+</a>{% endif %}</h2>
       <div class="board-cards">
       {% for card in column.cards %}{% include "jrc_production/_board_card.html" %}{% empty %}<p class="board-empty">Empty</p>{% endfor %}
       </div>
@@ -154,4 +154,5 @@
 <script src="{% static 'jrc_production/stage-move.js' %}" defer nonce="{{ request.csp_nonce }}"></script>
 <script src="{% static 'jrc_ui/card-selection.js' %}" defer nonce="{{ request.csp_nonce }}"></script>
 <script src="{% static 'jrc_production/board.js' %}" defer nonce="{{ request.csp_nonce }}"></script>
+{% if workspace %}<script src="{% static 'jrc_production/board-presets.js' %}" defer nonce="{{ request.csp_nonce }}"></script>{% endif %}
 {% endblock %}

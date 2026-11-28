@@ -100,7 +100,7 @@ _rules(
 _rules(
     "jrc_production",
     "create move content_detail rename proposed_date shotlist_action mark_published approval_decision "
-    "channels caption_autosave",
+    "channels caption_autosave save_board_preset",
     domain="service",
 )
 _rules("jrc_production", "board_actions trash_action trash_undo", domain="content_batch")

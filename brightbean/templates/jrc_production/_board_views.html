@@ -1,0 +1,56 @@
+<div class="board-views" data-view="{{ board_view_key }}" data-client="{{ workspace.pk }}" data-save-url="{% url 'jrc_production:save_board_preset' %}">
+  <nav class="board-view-list" aria-label="Board views">
+    <a class="board-link" href="?client={{ workspace.pk }}&amp;view=board"{% if not active_preset %} aria-current="page"{% endif %}>Board</a>
+    {% for preset in board_presets %}
+    <a class="board-link" href="?client={{ workspace.pk }}&amp;view={{ preset.pk }}"{% if active_preset.pk == preset.pk %} aria-current="page"{% endif %} title="{{ preset.name }} · {% if preset.owner_id %}Personal{% else %}Shared{% endif %}{% if default_preset.pk == preset.pk %} · Default{% endif %}">
+      <span>{{ preset.name }}</span>{% if default_preset.pk == preset.pk %}<span class="board-sr"> (default)</span>{% endif %}
+    </a>
+    {% endfor %}
+  </nav>
+  <div class="board-view-actions">
+    {% if can_save_board_view %}
+    <button type="button" class="board-secondary board-icon-button" data-view-action="create" aria-label="Save as new view" title="Save as new view">+</button>
+    {% if active_preset %}
+    <details class="board-view-menu">
+      <summary class="board-secondary board-icon-button" aria-label="View options" title="View options">⋯</summary>
+      <div class="board-view-options">
+        <p>{% if active_preset.owner_id %}Personal view{% else %}Shared with this client{% endif %}</p>
+        <button type="button" data-view-action="rename">Rename</button>
+        <button type="button" data-view-action="update">Save current settings</button>
+        {% if active_preset.is_default %}
+        <button type="button" data-view-action="default" data-enabled="0">Remove {% if not active_preset.owner_id %}shared {% endif %}default</button>
+        {% else %}
+        <button type="button" data-view-action="default" data-enabled="1">Set as {% if not active_preset.owner_id %}shared {% endif %}default</button>
+        {% endif %}
+        <button type="button" data-view-action="delete">Delete view</button>
+      </div>
+    </details>
+    {% endif %}
+    {% endif %}
+    <button type="button" class="board-secondary" data-open-board-panel="board-properties" aria-haspopup="dialog" aria-controls="board-properties">Properties</button>
+  </div>
+</div>
+<dialog id="board-properties" class="board-panel" aria-labelledby="board-properties-title">
+  <header><h2 id="board-properties-title">Properties</h2><button type="button" class="board-link" data-close-board-panel aria-label="Close properties">×</button></header>
+  <div class="board-property-list">
+    {% for key, label, visible in board_properties %}
+    <label class="board-check"><input type="checkbox" value="{{ key }}" data-property-toggle{% if visible %} checked{% endif %}>{{ label }}</label>
+    {% endfor %}
+  </div>
+  <footer><button type="button" class="board-secondary" data-close-board-panel>Done</button></footer>
+</dialog>
+{% if can_save_board_view %}
+<dialog id="board-save-view" class="board-panel board-save-view" aria-labelledby="board-save-view-title">
+  <form data-board-view-form>
+    <header><h2 id="board-save-view-title">Save view</h2><button type="button" class="board-link" data-close-board-panel aria-label="Close view editor">×</button></header>
+    <label>View name<input name="name" type="text" required maxlength="80" autofocus value="{{ active_preset.name }}"></label>
+    <fieldset data-view-scope>
+      <legend>Who can use this view?</legend>
+      <label class="board-check"><input type="radio" name="scope" value="personal" checked>Only me</label>
+      <label class="board-check"><input type="radio" name="scope" value="shared">Everyone in this client</label>
+    </fieldset>
+    <p class="board-view-error" role="alert" hidden></p>
+    <footer><button type="button" class="board-link" data-close-board-panel>Cancel</button><button type="submit" class="board-secondary">Save view</button></footer>
+  </form>
+</dialog>
+{% endif %}

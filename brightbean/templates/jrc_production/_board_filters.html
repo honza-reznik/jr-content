@@ -1,0 +1,22 @@
+<dialog id="board-filters" class="board-panel" aria-labelledby="board-filters-title">
+  <form data-board-filter-form>
+  <header><h2 id="board-filters-title">Filters</h2><button type="button" class="board-link" data-close-board-panel aria-label="Close filters">×</button></header>
+  <div class="board-filter-fields">
+    <div>{{ board_filter_form.category.label_tag }}{{ board_filter_form.category }}</div>
+    <div>{{ board_filter_form.stage.label_tag }}{{ board_filter_form.stage }}</div>
+    <div>{{ board_filter_form.author.label_tag }}{{ board_filter_form.author }}</div>
+    <label class="board-check">{{ board_filter_form.only_mine }}{{ board_filter_form.only_mine.label }}</label>
+    <fieldset class="board-filter-dates">
+      <legend>Publication date</legend>
+      <div>
+        <label>{{ board_filter_form.date_from.label }}{{ board_filter_form.date_from }}</label>
+        <label>{{ board_filter_form.date_to.label }}{{ board_filter_form.date_to }}</label>
+      </div>
+    </fieldset>
+  </div>
+  <footer>
+    <button type="button" class="board-link" data-clear-board-filters>Reset</button>
+    <button type="submit" class="board-secondary">Apply</button>
+  </footer>
+  </form>
+</dialog>
