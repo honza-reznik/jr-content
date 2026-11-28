@@ -320,8 +320,8 @@ def test_untargeted_post_to_any_org_route_is_refused(two_orgs, client):
 # until it is shown to be safe here.
 SESSION_KEYS = {
     '"active_organization_id"': "display selection only; writes are bound to the organization the page names",
-    '"jrc_board_query"': "channel filter for the detail's link back to the board (display); used only for the page's "
-    "own workspace and validated again by the board (P2-B13)",
+    '"jrc_board_query"': "board query state for display and return navigation; workspace-scoped and validated by the board",
+    "BOARD_QUERY_KEY": "board filters for display and return navigation only; workspace-scoped and validated by the board",
     '"connection_link_error"': "flash message for the connection-link page",
     '"connection_link_token"': "stored only; the OAuth target comes from the signed state",
     '"connection_link_oauth"': "nonce/PKCE check; target from the signed state and link token",

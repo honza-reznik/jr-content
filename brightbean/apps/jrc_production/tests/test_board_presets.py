@@ -93,7 +93,9 @@ def test_personal_views_and_defaults_are_private_and_override_shared_default(wor
     assert change(client, last, "default", enabled="1").status_code == 200
     first.refresh_from_db()
     assert not first.is_default
-    assert client.get(BOARD).context["active_preset"] == last
+    personal_default_page = client.get(BOARD)
+    assert personal_default_page.context["active_preset"] == last
+    assert b'<span class="board-sr"> (default)</span>' in personal_default_page.content
     assert owner.get(BOARD).context["active_preset"] == shared
     assert last not in owner.get(BOARD).context["board_presets"]
     unavailable = owner.get(BOARD, {"view": last.pk, "filters": "1", "only_mine": "1", "properties": ""})
@@ -227,6 +229,7 @@ def test_board_can_be_the_personal_default_even_with_a_shared_default(workspace,
     assert page.context["board_view_key"] == "board"
     assert page.context["board_presets"] == [personal, shared]
     assert b"Remove personal default" in page.content
+    assert b'<span class="board-sr"> (default)</span>' in page.content
     assert owner.get(BOARD).context["active_preset"] == shared
     assert change(viewer, personal, "default", enabled="1").status_code == 200
     assert not BoardPreset.objects.filter(workspace=workspace, owner=viewer_user, is_builtin=True).exists()
