@@ -112,6 +112,20 @@ def test_select_uses_pure_accent_for_frame_and_selected_item():
     assert "padding: .45rem .8rem .45rem .65rem" in css
 
 
+def test_channel_combobox_active_option_stays_soft_highlighted():
+    """The channel combobox uses aria-selected for keyboard focus, not a saved selection."""
+    from pathlib import Path
+
+    css = (
+        Path(__file__).resolve().parents[3] / "apps/jrc_production/static/jrc_production/detail-edit.css"
+    ).read_text()
+    assert ".channel-options .jrc-select-option[aria-selected=true]" in css
+    active = _rule(css, ".channel-options .jrc-select-option[aria-selected=true]:hover")
+    assert "background:var(--accent-soft)" in active
+    assert "color:inherit" in active
+    assert "font-weight:inherit" in active
+
+
 def test_no_frame_or_outline_uses_the_darkened_link_colour():
     """P2-B34: borders, outlines and rings use --primary; --primary-text / --accent-link stay for writing."""
     import re
