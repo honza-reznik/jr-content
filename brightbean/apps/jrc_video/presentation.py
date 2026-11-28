@@ -1,28 +1,42 @@
 """Shared ordered items for Content, Approval and Publish."""
 
+from django.db.models import Prefetch, prefetch_related_objects
 from django.urls import reverse
 
 from apps.approvals.comments import get_comments_for_post, section_key
-from apps.jrc_production.services import is_client
-from apps.members.permissions import can_comment, can_moderate_comments, can_move_to_trash, can_publish_directly
+from apps.members.permissions import (
+    can_comment,
+    can_moderate_comments,
+    can_move_to_trash,
+    can_publish_directly,
+    is_client,
+)
 
-from .carousel import allows_carousel, items, ready
-from .downloads import can_download_final, channel_caption
+from .carousel import active_items, allows_carousel, ready
+from .downloads import can_download_final, channel_captions
 from .models import VideoAccount, VideoProject
 from .player import can_mark_final
 from .uploads import can_upload
 
 
-def content_outputs(post, user, membership):
+def content_outputs(post, user, membership, *, outputs=None):
     from apps.jrc_production.detail_navigation import enabled_outputs
 
+    if outputs is None:
+        outputs = enabled_outputs(post)
+    captions = channel_captions(outputs)
+    prefetch_related_objects(
+        outputs,
+        Prefetch("content_items", queryset=active_items(with_image_versions=True), to_attr="active_content_items"),
+    )
     comments = get_comments_for_post(post, user)
     project = VideoProject.objects.filter(workspace=post.workspace).first()
     player_ready = project and VideoAccount.objects.filter(user=user).exists()
     rows = []
-    for output in enabled_outputs(post):
-        content = list(items(output, with_image_versions=True))
-        download = can_download_final(membership, output, caption=channel_caption(output), video=None, content=content)
+    for output in outputs:
+        content = output.active_content_items
+        caption = captions[output.pk]
+        download = can_download_final(membership, output, caption=caption, video=None, content=content)
         image_download = (
             can_publish_directly(membership)
             and not post.workspace.is_archived
@@ -31,6 +45,7 @@ def content_outputs(post, user, membership):
         )
         entry = {
             "output": output,
+            "caption": caption,
             "items": [],
             "allows_images": allows_carousel(output),
             "can_edit": can_upload(post, membership),
