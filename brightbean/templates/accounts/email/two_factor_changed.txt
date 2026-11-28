@@ -1,0 +1,12 @@
+{% autoescape off %}Hi {{ name }},
+
+Two-factor authentication on your JR Content account was {{ state }}.
+
+When: {{ when }}
+{% if by_owner %}Changed by an owner of your organization.{% else %}Device: {{ device }}{% endif %}
+{% if enabled %}
+Other devices were signed out. You stayed signed in on the device where you made this change. The next sign-in will require your second factor.
+{% else %}
+Your second factor is no longer required at sign-in. You can turn it on again in Settings > Security.
+{% endif %}
+If this was not you{% if by_owner %} and you did not request the change{% endif %}, reset your password right away{% if reset_url %} at {{ reset_url }}{% endif %}. Check Settings > Security{% if security_url %} at {{ security_url }}{% endif %} and tell your team admin.{% endautoescape %}

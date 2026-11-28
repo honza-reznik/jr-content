@@ -81,9 +81,13 @@ def issue_ticket(user, *, audience, next_path=None, now=None):
     if next_path is not None and (audience != "web" or not is_safe_next(next_path)):
         raise ValueError("next_path must be a FreeFrame web path and is allowed only for web tickets.")
     secret = _secret()
-    # Re-read from the database: a blocked user never gets a ticket, even with a stale object.
-    if not get_user_model().objects.filter(pk=user.pk, is_active=True).exists():
-        raise TicketError("Inactive or deleted users cannot sign in to FreeFrame.")
+    # Check again for a request that loaded the user just before a block or 2FA enrollment.
+    if (
+        not get_user_model()
+        .objects.filter(pk=user.pk, is_active=True, session_auth_version=user.session_auth_version)
+        .exists()
+    ):
+        raise TicketError("The account is no longer active for this request.")
     account = VideoAccount.objects.filter(user_id=user.pk).first()
     if account is None:
         raise TicketError("The user has no FreeFrame account yet; synchronize it first.")

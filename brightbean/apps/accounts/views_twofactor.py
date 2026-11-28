@@ -5,13 +5,16 @@ from urllib.parse import quote
 
 from allauth.account.stages import LoginStageController
 from django.contrib import messages
+from django.contrib.auth import update_session_auth_hash
 from django.contrib.auth.decorators import login_required
+from django.db import transaction
 from django.shortcuts import redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_http_methods
+from oauth2_provider.models import get_access_token_model, get_grant_model, get_refresh_token_model
 
-from apps.accounts import twofactor
+from apps.accounts import security_notices, twofactor
 from apps.accounts.qr import qr_svg
 from apps.accounts.stages import TwoFactorStage
 
@@ -102,14 +105,26 @@ def security_settings(request):
             twofactor.cancel_setup(user)
             return redirect(request.path)
         if action == "confirm" and not twofactor.is_enabled(user):
-            result, codes = twofactor.confirm_setup(
-                user,
-                request.POST.get("code", ""),
-                request=request,
-                password=request.POST.get("password", ""),
-                check_password=True,
-            )
+            with transaction.atomic():
+                result, codes = twofactor.confirm_setup(
+                    user,
+                    request.POST.get("code", ""),
+                    request=request,
+                    password=request.POST.get("password", ""),
+                    check_password=True,
+                )
+                if result.ok:
+                    # Invalidate both existing MCP tokens and credentials that could issue new ones.
+                    get_grant_model().objects.filter(user=user).delete()
+                    get_refresh_token_model().objects.filter(user=user).delete()
+                    get_access_token_model().objects.filter(user=user).delete()
+                    # Commit the new credentials of this browser together with the account change.
+                    update_session_auth_hash(request, user)
+                    request.session.save()
+                    security_notices.revoke_video_sessions_after_commit(user)
+                    security_notices.send_two_factor_notice(user, enabled=True, request=request)
             if result.ok:
+                messages.success(request, "Other devices were signed out.")
                 return _codes_page(request, codes, heading="Two-factor authentication is on")
             errors["confirm"] = twofactor.ERROR_MESSAGES[result]
         elif action == "regenerate" and twofactor.is_enabled(user):
@@ -119,9 +134,12 @@ def security_settings(request):
                 return _codes_page(request, codes, heading="New recovery codes")
             errors["regenerate"] = twofactor.ERROR_MESSAGES[result]
         elif action == "disable" and twofactor.is_enabled(user):
-            result = twofactor.disable_with_code(
-                user, request.POST.get("password", ""), request.POST.get("code", ""), request=request
-            )
+            with transaction.atomic():
+                result = twofactor.disable_with_code(
+                    user, request.POST.get("password", ""), request.POST.get("code", ""), request=request
+                )
+                if result.ok:
+                    security_notices.send_two_factor_notice(user, enabled=False, request=request)
             if result.ok:
                 messages.success(request, "Two-factor authentication is off.")
                 return redirect(request.path)

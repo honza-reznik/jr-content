@@ -102,6 +102,14 @@ def test_stale_user_object_cannot_bypass_block(user, account):
         issue_ticket(user, audience="api")
 
 
+def test_stale_user_object_cannot_get_ticket_after_other_sessions_are_revoked(user, account):
+    type(user).objects.filter(pk=user.pk).update(session_auth_version=uuid.uuid4())
+    with pytest.raises(TicketError):
+        issue_ticket(user, audience="web")
+    user.refresh_from_db()
+    assert issue_ticket(user, audience="web")
+
+
 def test_deleted_user_gets_no_ticket(user, account):
     stale = type(user).objects.get(pk=user.pk)
     user.delete()

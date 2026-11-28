@@ -76,11 +76,14 @@ def end_video_sessions(user, client):
 
 
 def revoke_session_request(request, api):
-    """Do one queued revocation; the marker goes away only if no newer sign-out arrived meanwhile."""
-    api.request("POST", f"/jrc-sync/accounts/{request.source_user_id}/revoke-sessions")
-    VideoSessionRevocation.objects.filter(
+    """Revoke once even if the web process and the worker picked up the same marker."""
+    pending = VideoSessionRevocation.objects.filter(
         source_user_id=request.source_user_id, requested_at=request.requested_at
-    ).delete()
+    )
+    with transaction.atomic():
+        if pending.select_for_update(skip_locked=True).exists():
+            api.request("POST", f"/jrc-sync/accounts/{request.source_user_id}/revoke-sessions")
+            pending.delete()
 
 
 def try_revoke_account(user_id):

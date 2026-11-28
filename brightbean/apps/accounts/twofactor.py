@@ -29,6 +29,7 @@ import hmac
 import secrets
 import struct
 import time
+import uuid
 from urllib.parse import quote, urlencode
 
 from django.core.cache import cache
@@ -246,7 +247,14 @@ def _locked_row(user):
 
 
 def _refresh(user, row) -> None:
-    for field in ("totp_secret", "totp_recovery_codes", "totp_enabled", "totp_enabled_at", "totp_last_counter"):
+    for field in (
+        "totp_secret",
+        "totp_recovery_codes",
+        "totp_enabled",
+        "totp_enabled_at",
+        "totp_last_counter",
+        "session_auth_version",
+    ):
         setattr(user, field, getattr(row, field))
 
 
@@ -317,8 +325,16 @@ def _confirm_body(row, code, request, password=None, check_password=False):
     row.totp_enabled_at = timezone.now()
     row.totp_last_counter = counter
     row.totp_recovery_codes = hashes
+    row.session_auth_version = uuid.uuid4()
     row.save(
-        update_fields=["totp_enabled", "totp_enabled_at", "totp_last_counter", "totp_recovery_codes", "updated_at"]
+        update_fields=[
+            "totp_enabled",
+            "totp_enabled_at",
+            "totp_last_counter",
+            "totp_recovery_codes",
+            "session_auth_version",
+            "updated_at",
+        ]
     )
     log_event(row, Action.ENABLED, actor=row, request=request)
     return Result.TOTP, codes
