@@ -328,6 +328,34 @@ def test_team_can_change_an_existing_date_on_an_automatic_channel(client, worksp
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("status", ["draft", "approved"])
+def test_team_with_schedule_rights_can_schedule_output_with_fixed_proposal(
+    client, workspace, user, outputs, status, django_user_model
+):
+    post, reel, _ = outputs
+    actor = django_user_model.objects.create_user(email="scheduler@example.invalid", tos_accepted_at=timezone.now())
+    custom = CustomRole.objects.create(
+        organization=workspace.organization,
+        name="Scheduler without edit rights",
+        permissions={"publish_directly": True},
+    )
+    WorkspaceMembership.objects.create(workspace=workspace, user=actor, workspace_role="editor", custom_role=custom)
+    reel.status = status
+    reel.proposed_publish_at = datetime(2035, 5, 8, 9, tzinfo=ZoneInfo(workspace.effective_timezone))
+    reel.save(update_fields=["status", "proposed_publish_at"])
+    client.force_login(actor)
+
+    detail = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
+    page = client.get(detail, {"tab": "publish", "output": reel.pk})
+
+    assert page.status_code == 200
+    channel = page.context["publish_channels"][0]
+    assert channel["date_action"] == "set_date"
+    assert b'value="set_date"' in page.content
+    assert b'value="change_proposed_output_date"' not in page.content
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("blocked", ["on_hold", "published", "publishing", "undated"])
 def test_client_cannot_change_ineligible_dates(client, workspace, outputs, blocked, django_user_model):
     post, reel, sibling = outputs

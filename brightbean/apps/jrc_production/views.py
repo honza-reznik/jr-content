@@ -1252,10 +1252,14 @@ def content_detail(request, workspace_id, post_id):
                 and account.jrc_channel.kind in {"manual", "custom"}
             )
             date_action = ""
-            if scheduled_at:
-                if drop_refusal(variant, membership, date_only=True) is None:
-                    date_action = "change_proposed_output_date" if proposed_date else "change_output_date"
-            elif may_schedule and not schedule_blocker:
+            if scheduled_at and drop_refusal(variant, membership, date_only=True) is None:
+                date_action = "change_proposed_output_date" if proposed_date else "change_output_date"
+            if (
+                not date_action
+                and (proposed_date or variant.status != "scheduled")
+                and may_schedule
+                and not schedule_blocker
+            ):
                 date_action = "set_date"
             missing = missing_for_publication(variant, caption=caption, video=video, content=content)
             download_missing = missing_for_publication(
