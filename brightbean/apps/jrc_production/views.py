@@ -196,7 +196,7 @@ def _board_card(post, membership, comment_count=0):
 
     stage = pipeline_stage(post)
     variants = post.platform_posts.all()
-    planned = post.scheduled_at
+    timing = post.publication_timing
     # P2-B25: one rule for the stages a card offers and the detail's Stage field.
     moves = stage_moves(post, membership)
     can_approve = can_approve_now(post, membership, moves)
@@ -216,8 +216,8 @@ def _board_card(post, membership, comment_count=0):
         # Ready needs a date; offered from Approved, and from a draft where approval is not required (P1-B27).
         "can_plan": PipelineStage.READY in moves,
         "client_review": any(pp.status == "pending_client" for pp in variants),
-        "date": planned or post.proposed_publish_at,
-        "date_label": "Planned" if planned else "Proposed",
+        "date": timing.at,
+        "date_label": "Proposed" if timing.proposed else "Planned",
         "comment_count": comment_count,
         "content_item_count": sum(v.content_item_count for v in variants),
         "channels": _card_channels(variants),
@@ -1162,8 +1162,9 @@ def content_detail(request, workspace_id, post_id):
             document = TextDocument.objects.filter(platform_post=variant, kind=TextDocument.Kind.CAPTION).first()
             latest_caption = document.versions.filter(state="final").order_by("-number").first() if document else None
             caption = latest_caption.text if latest_caption else (variant.effective_caption or "")
-            proposed_date = not variant.scheduled_at and bool(variant.proposed_publish_at)
-            scheduled_at = variant.scheduled_at or variant.proposed_publish_at
+            timing = variant.publication_timing
+            proposed_date = timing.proposed
+            scheduled_at = timing.at
             if scheduled_at:
                 scheduled_at = timezone.localtime(scheduled_at, ZoneInfo(workspace.effective_timezone or "UTC"))
             video_final = bool(

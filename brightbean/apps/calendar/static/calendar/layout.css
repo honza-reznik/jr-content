@@ -72,7 +72,7 @@
     .calendar-output--month .calendar-output-recurrence { grid-area: 1 / 2; }
 }
 .calendar-output--agenda time { flex: none; font-variant-numeric: tabular-nums; }
-.calendar-output.is-selected { outline: 2px solid var(--primary-text); outline-offset: 1px; }
+.calendar-output.is-selected { outline: 2px solid var(--primary); outline-offset: 1px; }
 .calendar-output-menu-button { flex: none; display: grid; place-items: center; width: 23px; min-height: 26px; border-radius: 5px; color: inherit; cursor: pointer; font-size: 16px; line-height: 1; }
 .calendar-output-menu-button:hover, .calendar-output-menu-button[aria-expanded=true] { background: #ffffff45; }
 .calendar-output-menu-button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }

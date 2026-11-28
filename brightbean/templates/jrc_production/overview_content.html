@@ -49,7 +49,7 @@
     <dl class="ovc-facts">
       <div><dt>Stage:</dt> <dd><span class="ovc-stage">{{ stage_label }}</span></dd></div>
       <div><dt>Channels:</dt> <dd>{% for variant in variants %}{% include "jrc_channels/icon.html" with account=variant.social_account %} {{ variant.output_title }} ({{ variant.get_status_display }}){% if not forloop.last %}, {% endif %}{% empty %}No channel{% endfor %}</dd></div>
-      {% if post.scheduled_at %}<div><dt>Planned:</dt> <dd>{{ post.scheduled_at|date:"M j, Y H:i T" }}</dd></div>{% elif post.proposed_publish_at %}<div><dt>Proposed:</dt> <dd>{{ post.proposed_publish_at|date:"M j, Y H:i T" }}</dd></div>{% endif %}
+      {% with timing=post.publication_timing %}{% if timing.at %}<div><dt>{% if timing.proposed %}Proposed{% else %}Planned{% endif %}:</dt> <dd>{{ timing.at|date:"M j, Y H:i T" }}</dd></div>{% endif %}{% endwith %}
       {% if post.category %}<div><dt>Category:</dt> <dd>{{ post.category.name }}</dd></div>{% endif %}
       <div><dt>Created:</dt> <dd>{{ post.created_at|date:"M j, Y" }}{% if post.author %} by {{ post.author.name|default:post.author.email }}{% endif %}</dd></div>
     </dl>

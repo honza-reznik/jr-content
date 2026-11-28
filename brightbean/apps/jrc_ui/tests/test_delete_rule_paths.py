@@ -89,7 +89,8 @@ def test_the_guard_sees_the_known_deletion_paths():
     # Calendar deletion is reversible and must use the same authorization service as the board.
     tree = next(tree for rel, tree in _source_files() if rel == "calendar/views.py")
     functions = dict(_functions(tree))
-    assert _calls(functions["bulk_platform_action"], "trash_output")
+    assert _calls(functions["bulk_platform_action"], "_calendar_output_action")
+    assert _calls(functions["_calendar_output_action"], "trash_output")
 
 
 def test_deselection_helper_is_only_called_after_the_rule():

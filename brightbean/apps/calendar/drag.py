@@ -4,11 +4,11 @@ One rule for the chip offered as draggable and for the drop endpoint (``reschedu
 calendar never offers a drag the server refuses.
 """
 
-from django.db.models import Case, F, When
+from django.db.models import Case, F, Q, When
 from django.db.models.functions import Coalesce
 
 from apps.composer.models import PlatformPost
-from apps.members.permissions import can_schedule, content_delete_blocker
+from apps.members.permissions import can_schedule, can_unschedule, content_delete_blocker, is_planned
 
 # Statuses a calendar drop promotes to ``scheduled`` (implicit schedule / retry) rather than merely
 # re-timing; that promotion also has to pass the approval workflow.
@@ -48,7 +48,7 @@ def output_date_expression():
         "scheduled_at",
         "proposed_publish_at",
         "post__scheduled_at",
-        Case(When(status=PlatformPost.Status.DRAFT, then=F("post__proposed_publish_at"))),
+        Case(When(~Q(status__in=PlatformPost.PROTECTED_STATUSES), then=F("post__proposed_publish_at"))),
     )
 
 
@@ -56,6 +56,38 @@ def output_trash_refusal(output, membership):
     if output.status in PlatformPost.PROTECTED_STATUSES:
         return "A published or publishing output cannot be moved to Trash."
     return content_delete_blocker(membership, output.post, [output])
+
+
+def may_edit_bulk_output(output, membership):
+    permissions = membership.effective_permissions if membership else {}
+    return permissions.get("create_posts", False) and (
+        output.post.author_id == membership.user_id or permissions.get("edit_others_posts", False)
+    )
+
+
+def can_bulk_draft(output, membership):
+    return (
+        output.can_transition_to("draft")
+        and may_edit_bulk_output(output, membership)
+        and (not is_planned(output) or can_unschedule(membership, output.post))
+    )
+
+
+def promotes_to_scheduled(output):
+    """The Publish action either promotes an eligible output or retimes a scheduled one."""
+    return (
+        output.status not in PlatformPost.PROTECTED_STATUSES
+        and output.status != PlatformPost.Status.SCHEDULED
+        and output.can_transition_to("scheduled")
+    )
+
+
+def can_bulk_publish(output, membership):
+    return (
+        (output.status == PlatformPost.Status.SCHEDULED or promotes_to_scheduled(output))
+        and can_schedule(membership)
+        and may_edit_bulk_output(output, membership)
+    )
 
 
 def change_output_proposal(output, membership, new_dt):
@@ -67,7 +99,7 @@ def change_output_proposal(output, membership, new_dt):
 
     with transaction.atomic():
         copies = lock_copies([output.post_id], [output.pk])
-        if not copies or copies[0].scheduled_at or not copies[0].proposed_publish_at:
+        if not copies or not copies[0].publication_timing.proposed:
             raise ValidationError("This output's proposed date changed. Refresh and try again.")
         locked = copies[0]
         if refusal := drop_refusal(locked, membership, date_only=True):
@@ -87,13 +119,14 @@ def change_output_dates(outputs, new_dt):
         by_parent.setdefault(output.post_id, []).append(output)
     for siblings in by_parent.values():
         post = siblings[0].post
-        committed = [pp for pp in siblings if pp.scheduled_at or pp.status == PlatformPost.Status.SCHEDULED]
+        committed = {pp.pk for pp in siblings if pp.scheduled_at or pp.status == PlatformPost.Status.SCHEDULED}
+        others = post.platform_posts.exclude(pk__in=[pp.pk for pp in siblings])
+        all_selected = not others.exists()
         if committed:
             # The parent date is also a cache of its earliest scheduled output. Before it changes,
             # preserve an inherited date for outputs the user is leaving in place.
             inherited = (
-                post.platform_posts.exclude(pk__in=[pp.pk for pp in siblings])
-                .filter(scheduled_at__isnull=True, proposed_publish_at__isnull=True)
+                others.filter(scheduled_at__isnull=True, proposed_publish_at__isnull=True)
                 .annotate(calendar_date=output_date_expression())
                 .exclude(calendar_date__isnull=True)
             )
@@ -105,12 +138,19 @@ def change_output_dates(outputs, new_dt):
                     sibling.proposed_publish_at = sibling.calendar_date
                     sibling.save(update_fields=["proposed_publish_at"])
         for output in siblings:
-            if output in committed:
+            if output.pk in committed:
                 output.scheduled_at = new_dt
-                output.save(update_fields=["scheduled_at", "updated_at"])
                 queue_entries_of(output).update(assigned_slot_datetime=new_dt)
-            else:
-                output.proposed_publish_at = new_dt
-                output.save(update_fields=["proposed_publish_at", "updated_at"])
+            output.proposed_publish_at = None if all_selected or output.pk in committed else new_dt
+            fields = ["scheduled_at", "proposed_publish_at", "updated_at"]
+            if output.status == PlatformPost.Status.FAILED:
+                output.next_retry_at = None
+                output.retry_count = 0
+                fields += ["next_retry_at", "retry_count"]
+            output.save(update_fields=fields)
         if committed:
             sync_post_scheduled_at(post)
+        elif all_selected:
+            post.scheduled_at = None
+            post.proposed_publish_at = new_dt
+            post.save(update_fields=["scheduled_at", "proposed_publish_at", "updated_at"])

@@ -24,7 +24,7 @@ Context: week_days, week_slots, workspace.
         </div>
         {% for cell in day_cells %}
         <div class="border-r border-stone-100 last:border-r-0 p-1 cal-add-cell cal-drop {% if cell.posts or cell.slots %}has-posts{% endif %} {% if cell.day == today %}bg-accent-50/30{% endif %}"
-             data-date="{{ cell.compose_date }}" data-time="{{ cell.compose_time }}" data-drop-datetime="{{ cell.drop_datetime }}">
+             data-date="{{ cell.compose_date }}" data-time="{{ cell.compose_time }}" {% if cell.day > today or cell.day == today and hour > current_hour %}data-drop-datetime="{{ cell.drop_datetime }}"{% endif %}>
             {% if cell.day > today or cell.day == today and hour >= current_hour %}
             <a href="{% url 'jrc_production:new_content' %}?client={{ workspace.id }}&date={{ cell.compose_date }}&time={{ cell.compose_time }}" class="cal-add-btn" title="Create post" aria-label="Create post">
                 <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>

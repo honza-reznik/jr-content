@@ -9,7 +9,7 @@ Toolbar: nav arrows + period + Today + view dropdown | right: filter dropdowns.
      data-calendar-view="{{ view_type }}" data-calendar-day="{{ target_date|date:'Y-m-d' }}"
      data-calendar-tz="{{ display_timezone }}" data-calendar-query="{{ calendar_query }}"
      data-calendar-date-url="{% url 'calendar:reschedule' workspace_id=workspace.id %}"
-     data-calendar-trash-url="{% url 'calendar:bulk_platform_action' workspace_id=workspace.id %}"
+     data-calendar-bulk-url="{% url 'calendar:bulk_platform_action' workspace_id=workspace.id %}"
      @calendar-refresh.window="reloadCalendar()">
 
     <!-- Toolbar -->
@@ -113,6 +113,8 @@ Toolbar: nav arrows + period + Today + view dropdown | right: filter dropdowns.
     <span id="calendar-output-selected" class="sr-only">Selected</span>
     <div class="calendar-bulk" data-calendar-bulk role="toolbar" aria-label="Selected outputs" hidden>
         <span data-calendar-count aria-live="polite"></span>
+        <button type="button" data-calendar-bulk-draft>Draft</button>
+        <button type="button" data-calendar-bulk-publish>Publish</button>
         <button type="button" data-calendar-bulk-date>Change date</button>
         <button type="button" data-calendar-bulk-trash>Move to Trash</button>
         <button type="button" data-calendar-clear>Cancel</button>

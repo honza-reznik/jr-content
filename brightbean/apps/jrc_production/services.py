@@ -933,9 +933,9 @@ def change_proposed_date(post, proposed_at, user):
         raise ValidationError("This content already has a publication schedule. Change it in Publish.")
     if proposed_at is not None and timezone.is_naive(proposed_at):
         raise ValidationError("Choose a date and time with a timezone.")
-    if locked.proposed_publish_at != proposed_at:
-        ContentProposalChange.objects.create(
-            post=locked, old_at=locked.proposed_publish_at, new_at=proposed_at, user=user
-        )
+    old_at = locked.publication_timing.at
+    overrides = locked.platform_posts.filter(proposed_publish_at__isnull=False).update(proposed_publish_at=None)
+    if locked.proposed_publish_at != proposed_at or overrides:
+        ContentProposalChange.objects.create(post=locked, old_at=old_at, new_at=proposed_at, user=user)
         locked.proposed_publish_at = proposed_at
         locked.save(update_fields=["proposed_publish_at", "updated_at"])

@@ -81,9 +81,9 @@ Shows all draft platform posts in a table. Loaded via HTMX into #tab-content.
                 </td>
                 <td class="px-4 py-3 text-xs text-stone-500 tabular-nums whitespace-nowrap">
                     {{ pp.post.updated_at|timesince }} ago
-                    {% if pp.post.proposed_publish_at %}
-                    <span class="block text-[0.6875rem] text-accent-500" title="Proposed publishing time">Proposed Publishing {% timezone display_timezone %}{{ pp.post.proposed_publish_at|date:"M j, g:i A" }}{% endtimezone %}</span>
-                    {% endif %}
+                    {% with timing=pp.publication_timing %}{% if timing.at %}
+                    <span class="block text-[0.6875rem] text-accent-500" title="Publication date">{% if timing.proposed %}Proposed Publishing{% else %}Scheduled publication{% endif %} {% timezone display_timezone %}{{ timing.at|date:"M j, g:i A" }}{% endtimezone %}</span>
+                    {% endif %}{% endwith %}
                 </td>
                 <td class="px-4 py-3 text-right" @click.stop>
                     {% include "calendar/partials/_post_actions_menu.html" with post_id=pp.post_id output_id=pp.id output_title=pp.output_title %}

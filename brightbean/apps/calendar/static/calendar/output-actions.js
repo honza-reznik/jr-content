@@ -16,9 +16,12 @@ window.jrcCalendarActions = (root, { refresh }) => {
   const linkOf = output => output.querySelector('.calendar-output-link');
   const canDate = output => output.dataset.canDate === '1';
   const canTrash = output => output.dataset.canTrash === '1';
-  const selectable = output => canDate(output) || canTrash(output);
+  const canDraft = output => output.dataset.canDraft === '1';
+  const canPublish = output => output.dataset.canPublish === '1';
+  const selectable = output => canDate(output) || canTrash(output) || canDraft(output) || canPublish(output);
+  const mobile = matchMedia('(max-width: 767px)');
   let busy = false, touchSelecting = false, press, heldOutput, lastPointerType;
-  let menuSource, menuButton, dateTargets = [], dateTrigger;
+  let menuSource, menuButton, menuAnchor, dateTargets = [], dateTrigger;
   let dragged = false, dragMarker, dropTarget, sortables = [];
 
   const selection = window.jrcCardSelection({
@@ -33,6 +36,8 @@ window.jrcCalendarActions = (root, { refresh }) => {
       bar.querySelector('[data-calendar-count]').textContent = `${chosen.length} selected`;
       bar.querySelector('[data-calendar-bulk-date]').hidden = !chosen.some(canDate);
       bar.querySelector('[data-calendar-bulk-trash]').hidden = !chosen.some(canTrash);
+      bar.querySelector('[data-calendar-bulk-draft]').hidden = !chosen.some(canDraft);
+      bar.querySelector('[data-calendar-bulk-publish]').hidden = !chosen.some(canPublish);
       if (!chosen.length) touchSelecting = false;
     },
   });
@@ -47,6 +52,7 @@ window.jrcCalendarActions = (root, { refresh }) => {
   function showMenu(output, source, x, y) {
     closeMenu();
     menuSource = source;
+    menuAnchor = source.getBoundingClientRect();
     menuButton = output.querySelector('[data-output-menu]');
     menuButton.setAttribute('aria-expanded', 'true');
     open.href = linkOf(output).href;
@@ -164,17 +170,17 @@ window.jrcCalendarActions = (root, { refresh }) => {
       method: 'POST', body, headers: { 'X-CSRFToken': csrf, 'X-Requested-With': 'XMLHttpRequest' },
     });
     if (response.status === 204) return {};
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok || !result.ids) throw new Error(result.error || 'The server could not complete this action.');
+    const result = await response.json().catch(() => null);
+    if (!response.ok || !result) throw new Error(result?.error || 'The server could not complete this action.');
     return result;
   }
 
-  async function changeDate(targets, value) {
+  async function changeDate(targets, fields) {
     if (busy) return;
     busy = true;
     try {
       await send(root.dataset.calendarDateUrl, targets.map(target => target.dataset.calendarOutput),
-        { date_only: '1', new_datetime: value, timezone: targets[0].dataset.outputTimezone });
+        { date_only: '1', timezone: targets[0].dataset.outputTimezone, ...fields });
       selection.clear();
       await refresh();
       ui.toast({ title: 'Publication date updated' });
@@ -202,13 +208,13 @@ window.jrcCalendarActions = (root, { refresh }) => {
     if (!await ui.confirm(`Move ${label} to Trash?`, { title: 'Move to Trash', confirmLabel: 'Move to Trash' }) || busy) return;
     busy = true;
     try {
-      const result = await send(root.dataset.calendarTrashUrl, chosen.map(target => target.dataset.calendarOutput), { action: 'trash' });
+      const result = await send(root.dataset.calendarBulkUrl, chosen.map(target => target.dataset.calendarOutput), { action: 'trash' });
       selection.clear();
       await refresh();
       ui.toast({
         title: chosen.length === 1 ? 'Output moved to Trash' : `${label} moved to Trash`,
         actions: [{ label: 'Undo', async run() {
-          await send(root.dataset.calendarTrashUrl, result.ids, { action: 'restore' });
+          await send(root.dataset.calendarBulkUrl, result.ids, { action: 'restore' });
           // The view may have switched to List since the notice was shown.
           window.dispatchEvent(new CustomEvent('post-deleted'));
           if (root.isConnected) await refresh();
@@ -222,7 +228,30 @@ window.jrcCalendarActions = (root, { refresh }) => {
     }
   }
 
+  async function changeStatus(action, allowed) {
+    const chosen = selection.selected().filter(allowed);
+    if (!chosen.length || busy) return;
+    const label = chosen.length === 1 ? 'output' : `${chosen.length} outputs`;
+    if (action === 'publish' &&
+        !await ui.confirm(`Publish ${label} now?`, { title: 'Publish now', confirmLabel: 'Publish' })) return;
+    if (busy) return;
+    busy = true;
+    try {
+      const { count } = await send(root.dataset.calendarBulkUrl,
+        chosen.map(output => output.dataset.calendarOutput), { action });
+      selection.clear();
+      await refresh();
+      ui.toast({ title: action === 'publish' ? `${count} queued for publication` : `${count} moved to Draft` });
+    } catch (error) {
+      ui.toast({ tone: 'error', title: 'Could not complete that action', body: error.message });
+    } finally {
+      busy = false;
+    }
+  }
+
   on(bar.querySelector('[data-calendar-clear]'), 'click', selection.clear);
+  on(bar.querySelector('[data-calendar-bulk-draft]'), 'click', () => changeStatus('draft', canDraft));
+  on(bar.querySelector('[data-calendar-bulk-publish]'), 'click', () => changeStatus('publish', canPublish));
   on(bar.querySelector('[data-calendar-bulk-date]'), 'click', event => showDate(selection.selected(), event.target));
   on(bar.querySelector('[data-calendar-bulk-trash]'), 'click', () => trash(selection.selected()));
   on(menu.querySelector('[data-calendar-menu-date]'), 'click', () => {
@@ -253,7 +282,7 @@ window.jrcCalendarActions = (root, { refresh }) => {
   on(dialog, 'submit', event => {
     event.preventDefault();
     dialog.close();
-    changeDate(dateTargets, dateInput.value);
+    changeDate(dateTargets, { new_datetime: dateInput.value });
   });
 
   function clearDropTarget() {
@@ -287,6 +316,7 @@ window.jrcCalendarActions = (root, { refresh }) => {
       onMove(event) {
         clearDropTarget();
         if (busy || touchSelecting && lastPointerType === 'touch') return false;
+        if (!event.to.dataset.dropDate && !event.to.dataset.dropDatetime) return false;
         dropTarget = event.to;
         dropTarget.classList.add('cal-drop-active');
         return true;
@@ -298,9 +328,10 @@ window.jrcCalendarActions = (root, { refresh }) => {
         // The server owns chip order and the month limit. Restore the origin while saving.
         if (dragMarker?.isConnected) dragMarker.replaceWith(event.item);
         dragMarker = null;
-        if (event.to !== event.from && event.to.dataset.dropDatetime) {
-          changeDate([event.item], event.to.dataset.dropDatetime);
-        }
+        if (event.to === event.from) return;
+        const { dropDate, dropDatetime } = event.to.dataset;
+        if (dropDate) changeDate([event.item], { new_date: dropDate });
+        else if (dropDatetime) changeDate([event.item], { new_datetime: dropDatetime });
       },
     }));
   }
@@ -315,8 +346,13 @@ window.jrcCalendarActions = (root, { refresh }) => {
   on(grid, 'htmx:beforeSwap', event => { if (event.detail.target === grid && event.detail.shouldSwap) beforeSwap(); });
   on(grid, 'htmx:afterSettle', event => { if (event.detail.target === grid && !sortables.length) initDrag(); });
   on(document.body, 'calendarRefresh', () => refresh());
-  on(window, 'resize', () => { closeMenu(); selection.clear(); });
-  on(document, 'scroll', () => closeMenu(), { capture: true });
+  on(window, 'resize', () => closeMenu());
+  on(mobile, 'change', selection.clear);
+  on(document, 'scroll', () => {
+    if (menu.hidden) return;
+    const { left, top } = menuSource.getBoundingClientRect();
+    if (left !== menuAnchor.left || top !== menuAnchor.top) closeMenu();
+  }, { capture: true });
   initDrag();
   return () => {
     beforeSwap();

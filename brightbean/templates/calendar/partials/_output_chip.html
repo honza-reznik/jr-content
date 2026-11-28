@@ -1,9 +1,11 @@
 {% load calendar_drag jrc_thumbnails tz %}
-{% with movable=pp|can_drop:request.workspace_membership trashable=pp|can_trash_output:request.workspace_membership title=pp.post.title|default:pp.post.caption_snippet|default:"Untitled content" count=pp.content_item_count %}
+{% with membership=calendar_membership|default:"" %}
+{% with movable=pp|can_drop:membership trashable=pp|can_trash_output:membership title=pp.post.title|default:pp.post.caption_snippet|default:"Untitled content" count=pp.content_item_count %}
 <div class="post-chip calendar-output calendar-output--{{ chip_layout }} pipeline-stage-{{ pp.pipeline_stage }}{% if movable and chip_layout != 'agenda' %} is-draggable{% endif %}"
      style="{% if pp.social_account %}background:{{ pp.social_account.jrc_accent_color }};color:{{ pp.social_account.jrc_accent_text_color }}{% endif %}"
      {% if pp.social_account_id %}data-calendar-output="{{ pp.id }}" data-can-date="{% if movable %}1{% endif %}"
      data-can-trash="{% if trashable %}1{% endif %}"
+     data-can-draft="{{ pp|can_draft_output:membership|yesno:'1,0' }}" data-can-publish="{{ pp|can_publish_output:membership|yesno:'1,0' }}"
      data-output-timezone="{{ display_timezone }}" data-output-date="{{ pp.effective_at|timezone:display_timezone|date:'Y-m-d\TH:i' }}"{% endif %}
      {% if movable and chip_layout != 'agenda' %}draggable="true" data-platform-post-id="{{ pp.id }}"{% endif %}>
     <a href="{% url 'jrc_production:content_detail' workspace_id=workspace.id post_id=pp.post_id %}"
@@ -45,4 +47,5 @@
     <button type="button" class="calendar-output-menu-button" data-output-menu aria-label="Actions for {{ title }} · {{ pp.output_label }}" aria-haspopup="menu" aria-expanded="false">⋯</button>
     {% endif %}
 </div>
+{% endwith %}
 {% endwith %}

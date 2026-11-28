@@ -12,6 +12,8 @@ Models:
 """
 
 import uuid
+from datetime import datetime
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from django.conf import settings
@@ -24,6 +26,11 @@ from apps.common.validators import validate_hex_color
 from . import output_formats
 from .managers import ActivePlatformPostManager, ActivePostManager
 from .output_formats import OutputFormat, OutputFormatField
+
+
+class PublicationTiming(NamedTuple):
+    at: datetime | None
+    proposed: bool
 
 
 class ContentCategory(models.Model):
@@ -303,6 +310,19 @@ class Post(models.Model):
         return dict(PlatformPost.Status.choices).get(self.status, self.status)
 
     @property
+    def publication_timing(self):
+        """The earliest dated active output, or the content date for a channel-less idea."""
+        outputs = list(self.platform_posts.all())
+        if not outputs:
+            return PublicationTiming(self.scheduled_at or self.proposed_publish_at, not self.scheduled_at)
+        timings = (output.publication_timing for output in outputs)
+        return min(
+            (timing for timing in timings if timing.at is not None),
+            key=lambda timing: (timing.at, timing.proposed),
+            default=PublicationTiming(None, False),
+        )
+
+    @property
     def status_color(self):
         return PlatformPost.STATUS_COLORS.get(self.status, "gray")
 
@@ -405,9 +425,8 @@ class PlatformPost(models.Model):
     # user's call and intentionally bypasses this.
     PROTECTED_STATUSES = (Status.PUBLISHED, Status.PUBLISHING)
 
-    # Statuses whose scheduled time may be changed by a calendar drag-and-drop.
-    # A dropped draft/failed chip becomes ``scheduled`` (an implicit
-    # (re)schedule / retry); the others just move in time, keeping their status.
+    # Statuses whose date may be changed by a calendar drag-and-drop.
+    # Calendar moves keep the status; explicit scheduling and retry may change it.
     # ``published`` and ``publishing`` are excluded — the post is done or in
     # flight and must not be dragged. Shared by the calendar chip templates and
     # the reschedule endpoint so both agree on what's draggable.
@@ -608,6 +627,19 @@ class PlatformPost(models.Model):
     def is_reschedulable(self):
         """Whether this chip may be dragged to a new date on the calendar."""
         return self.status in self.RESCHEDULABLE_STATUSES
+
+    @property
+    def publication_timing(self):
+        """The date shown for this output, including dates inherited from its content."""
+        # Keep the priority in step with calendar.drag.output_date_expression.
+        if self.scheduled_at:
+            return PublicationTiming(self.scheduled_at, False)
+        if self.proposed_publish_at:
+            return PublicationTiming(self.proposed_publish_at, True)
+        if self.post.scheduled_at:
+            return PublicationTiming(self.post.scheduled_at, False)
+        proposal = self.post.proposed_publish_at if self.status not in self.PROTECTED_STATUSES else None
+        return PublicationTiming(proposal, bool(proposal))
 
     @property
     def is_bulk_selectable(self):

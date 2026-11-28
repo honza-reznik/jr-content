@@ -30,8 +30,9 @@ from .drag import (
     IMPLICIT_SCHEDULE_STATUSES,
     change_output_dates,
     drop_refusal,
+    may_edit_bulk_output,
     output_date_expression,
-    output_trash_refusal,
+    promotes_to_scheduled,
 )
 from .holidays import get_holidays_for_range
 from .models import CustomCalendarEvent, PostingSlot, Queue, QueueEntry
@@ -912,6 +913,7 @@ def calendar_view(request, workspace_id):
         "show_holidays": show_holidays,
         "waiting_items": _waiting_for_me(workspace, request.user),
         "is_today_in_view": is_today_in_view,
+        "calendar_membership": effective_workspace_membership(request.user, workspace),
         "can_schedule": can_schedule(getattr(request, "workspace_membership", None)),
         **publish_ctx,
     }
@@ -1252,6 +1254,7 @@ def _day_view_data(request, workspace, target_date, context):
             ],
             "hours": hours,
             "target_date": target_date,
+            "today": now.date(),
             "is_today": target_date == now.date(),
             "is_past_day": target_date < now.date(),
             "current_hour": now.hour,
@@ -1430,9 +1433,6 @@ def reschedule_post(request, workspace_id):
 
 def _calendar_output_action(request, workspace, action):
     """Change dates, trash or restore a whole calendar selection atomically."""
-    from zoneinfo import ZoneInfo
-
-    from django.forms.utils import from_current_timezone
     from django.utils import timezone
 
     from apps.composer.services import lock_copies
@@ -1453,24 +1453,24 @@ def _calendar_output_action(request, workspace, action):
         with transaction.atomic():
             lock_copies(set(queryset.values_list("post_id", flat=True)), ids)
             outputs = list(queryset.select_related("post", "social_account__jrc_channel").order_by("post_id", "pk"))
-            if len(outputs) != len(ids):
+            if action == "delete":
+                # Compatibility for callers of the previous List action, which skipped ineligible rows.
+                outputs = [pp for pp in outputs if pp.is_bulk_selectable and may_edit_bulk_output(pp, membership)]
+            elif len(outputs) != len(ids):
                 return JsonResponse(
                     {"error": "Some outputs are no longer available. Refresh and try again."}, status=404
                 )
             if action == "date":
+                now = timezone.now()
                 try:
-                    new_dt = datetime.fromisoformat(request.POST.get("new_datetime", ""))
-                    if timezone.is_naive(new_dt):
-                        tz_name = _coerce_timezone(request.POST.get("timezone"), workspace.effective_timezone)
-                        with timezone.override(ZoneInfo(tz_name)):
-                            new_dt = from_current_timezone(new_dt)
+                    new_dt = _calendar_target_datetime(request, workspace, outputs, now)
                 except ValueError:
                     return JsonResponse({"error": "Choose a valid date and time."}, status=400)
                 except ValidationError:
                     return JsonResponse(
                         {"error": "Choose a time that occurs once in the selected time zone."}, status=400
                     )
-                if new_dt <= timezone.now():
+                if new_dt <= now:
                     return JsonResponse({"error": "Choose a future publication date and time."}, status=400)
                 for output in outputs:
                     if refusal := drop_refusal(output, membership, date_only=True):
@@ -1478,10 +1478,8 @@ def _calendar_output_action(request, workspace, action):
                         return JsonResponse({"error": message}, status=status)
                 change_output_dates(outputs, new_dt)
                 return HttpResponse(status=204)
-            if action == "trash":
+            if action in {"trash", "delete"}:
                 for output in outputs:
-                    if reason := output_trash_refusal(output, membership):
-                        raise PermissionDenied(reason)
                     trash_output(output, request.user)
             else:
                 for output in outputs:
@@ -1490,23 +1488,42 @@ def _calendar_output_action(request, workspace, action):
         return JsonResponse({"error": "Some outputs are no longer available. Refresh and try again."}, status=404)
     except (PermissionDenied, ValidationError) as exc:
         message = " ".join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
+        if action in {"trash", "delete"}:
+            message = f"Nothing was moved to Trash. {message}"
         return JsonResponse({"error": message}, status=403)
 
-    return JsonResponse({"ids": [str(output.pk) for output in outputs]})
+    result = {"action": action, "ids": [str(output.pk) for output in outputs], "count": len(outputs)}
+    if action in {"trash", "delete"}:
+        count = len(outputs)
+        result["message"] = "Output moved to Trash." if count == 1 else f"{count} outputs moved to Trash."
+    return JsonResponse(result)
 
 
-def _promotes_to_scheduled(pp) -> bool:
-    """Whether bulk publish moves ``pp`` into ``scheduled``, not just in time.
+def _calendar_target_datetime(request, workspace, outputs, now):
+    """Resolve a month drop from the current output time, or use the supplied cell/dialog time."""
+    from zoneinfo import ZoneInfo
 
-    Protected rows are never touched, and a row already ``scheduled`` only
-    moves in time. One predicate for the publishability check and the publish
-    loop, so the check refuses a batch only over rows the loop would promote.
-    """
-    return (
-        pp.status not in PlatformPost.PROTECTED_STATUSES
-        and pp.status != "scheduled"
-        and pp.can_transition_to("scheduled")
-    )
+    from django.forms.utils import from_current_timezone
+    from django.utils import timezone
+
+    tz = ZoneInfo(_coerce_timezone(request.POST.get("timezone"), workspace.effective_timezone))
+    if day := request.POST.get("new_date"):
+        if len(outputs) != 1 or (source := outputs[0].publication_timing.at) is None:
+            raise ValueError("A month drop needs one dated output.")
+        target_day = date.fromisoformat(day)
+        local_now = now.astimezone(tz)
+        wall_time = datetime.combine(target_day, source.astimezone(tz).time())
+        with timezone.override(tz):
+            target_dt = from_current_timezone(wall_time)
+        if target_day == local_now.date() and target_dt <= now:
+            # Advance on the real time line so the next hour also works on a DST change.
+            return now + timedelta(
+                hours=1, minutes=-local_now.minute, seconds=-local_now.second, microseconds=-local_now.microsecond
+            )
+        return target_dt
+
+    with timezone.override(tz):
+        return from_current_timezone(datetime.fromisoformat(request.POST.get("new_datetime", "")))
 
 
 def _bulk_save_platform_posts(rows):
@@ -1559,7 +1576,7 @@ def _sync_queue_entries(touched):
 def bulk_platform_action(request, workspace_id):
     """Bulk actions on the selected PlatformPosts.
 
-    The calendar selection uses reversible trash/restore; the Publish list supports draft, delete and publish. Only
+    The calendar and Publish list share draft, publish and reversible trash/restore. Only
     rows the user may edit are touched, and ``published``/``publishing`` rows
     are never deleted or moved. Returns the number of rows acted on.
 
@@ -1582,20 +1599,17 @@ def bulk_platform_action(request, workspace_id):
 
     workspace = _get_workspace(request, workspace_id)
     action = request.POST.get("action")
-    if action in {"trash", "restore"}:
+    if action in {"trash", "restore", "delete"}:
         return _calendar_output_action(request, workspace, action)
     pp_ids = request.POST.getlist("platform_post_ids")
-    if action not in ("draft", "delete", "publish") or not pp_ids:
+    if action not in ("draft", "publish") or not pp_ids:
         return JsonResponse({"error": "action and platform_post_ids required"}, status=400)
 
-    membership = getattr(request, "workspace_membership", None)
-    perms = membership.effective_permissions if membership else {}
+    membership = effective_workspace_membership(request.user, workspace)
     # Publishing now hands rows straight to the publisher's poll loop, skipping
     # the approval workflow — the privilege the composer's chip transition,
-    # save_post's publish-now branch and REST /schedule all gate on. Delete and
-    # Draft of unplanned rows stay under plain edit rights; Draft or Delete of a
-    # planned row takes it out of the plan, which needs the planning right
-    # (``can_unschedule``, ``content_delete_blocker``; checked below once the rows are known).
+    # save_post's publish-now branch and REST /schedule all gate on. Draft of an
+    # unplanned row stays under edit rights; a planned row needs ``can_unschedule``.
     if action == "publish" and not can_schedule(membership):
         return JsonResponse({"error": "You do not have permission to publish directly."}, status=403)
 
@@ -1615,8 +1629,7 @@ def bulk_platform_action(request, workspace_id):
         .annotate(effective_at=Coalesce("scheduled_at", "post__scheduled_at"))
         .order_by(F("effective_at").asc(nulls_last=True), "post__created_at", "id")
     )
-    can_edit_others = perms.get("edit_others_posts", False)
-    pps = [pp for pp in pps if pp.post.author_id == request.user.id or can_edit_others]
+    pps = [pp for pp in pps if may_edit_bulk_output(pp, membership)]
 
     if action == "draft":
         # P1-B36: refuse the whole batch (as Publish does) rather than silently skip
@@ -1640,27 +1653,13 @@ def bulk_platform_action(request, workspace_id):
                 status=403,
             )
 
-    if action == "delete":
-        from apps.jrc_production.trash import trash_output
-
-        eligible = [pp for pp in pps if pp.status not in PlatformPost.PROTECTED_STATUSES]
-        try:
-            with transaction.atomic():
-                for pp in sorted(eligible, key=lambda pp: (pp.post_id, pp.pk)):
-                    trash_output(pp, request.user)
-        except (PermissionDenied, ValidationError) as exc:
-            reason = " ".join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
-            return JsonResponse({"error": f"Nothing was moved to Trash. {reason}"}, status=403)
-        message = "Output moved to Trash." if len(eligible) == 1 else f"{len(eligible)} outputs moved to Trash."
-        return JsonResponse({"action": action, "count": len(eligible), "message": message})
-
     if action == "publish":
         # Refuse the whole batch rather than skip the rows that can't publish:
         # a skipped row would vanish from the count with no reason given, and
         # the bar keeps the selection on failure so they can be deselected.
         # Rows already ``scheduled`` are left alone — they were committed
         # before, and publishing now only moves them in time.
-        promoting = [pp for pp in pps if _promotes_to_scheduled(pp)]
+        promoting = [pp for pp in pps if promotes_to_scheduled(pp)]
         media_by_post = media_types_by_post({pp.post_id for pp in promoting})
         blocked = []
         for pp in promoting:
@@ -1707,7 +1706,7 @@ def bulk_platform_action(request, workspace_id):
                 # scheduled → scheduled is not a valid transition (the whole Queue
                 # tab is `scheduled`), so those rows only move in time — the
                 # publisher takes any scheduled row whose effective time passed.
-                if pp.status != "scheduled" and not _promotes_to_scheduled(pp):
+                if pp.status != "scheduled" and not promotes_to_scheduled(pp):
                     continue
                 slot = now + timedelta(minutes=per_channel.get(pp.social_account_id, 0))
                 per_channel[pp.social_account_id] = per_channel.get(pp.social_account_id, 0) + 1
