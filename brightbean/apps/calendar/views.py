@@ -22,7 +22,7 @@ from apps.jrc_thumbnails.models import ChannelThumbnail
 from apps.members.access import effective_workspace_membership
 from apps.members.decorators import require_permission
 from apps.members.models import WorkspaceMembership
-from apps.members.permissions import can_schedule, can_unschedule, is_planned
+from apps.members.permissions import can_move_to_trash, can_schedule, can_unschedule, is_planned
 from apps.social_accounts.models import SocialAccount
 from apps.workspaces.models import Workspace
 
@@ -663,6 +663,7 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
         "has_connected_accounts": has_connected_accounts,
         # P1-B32: offer Publish only with the planning right the server checks.
         "can_schedule": can_schedule(getattr(request, "workspace_membership", None)),
+        "can_move_to_trash": can_move_to_trash(None, getattr(request, "workspace_membership", None)),
     }
 
     platform_posts: QuerySet[PlatformPost]
@@ -915,6 +916,7 @@ def calendar_view(request, workspace_id):
         "is_today_in_view": is_today_in_view,
         "calendar_membership": effective_workspace_membership(request.user, workspace),
         "can_schedule": can_schedule(getattr(request, "workspace_membership", None)),
+        "can_move_to_trash": can_move_to_trash(None, getattr(request, "workspace_membership", None)),
         **publish_ctx,
     }
 

@@ -49,6 +49,7 @@ from apps.jrc_production.services import (
 from apps.jrc_texts import services as text_services
 from apps.jrc_texts.content import MAX_CONTENT_BYTES
 from apps.jrc_texts.models import TextDocument, TextVersion
+from apps.members.permissions import content_delete_blocker
 
 router = Router(tags=["content"])
 
@@ -720,14 +721,18 @@ def channel_add(request, post_id: uuid.UUID, payload: ChannelWrite):
     "/{post_id}/channels/{platform_post_id}",
     response=PostResponse,
     summary="Move one output to Trash, preserving its caption history, video, thumbnails and date",
+    description="Client keys need an explicit move_to_trash grant. Team keys can also use create_posts.",
 )
 def channel_remove(request, post_id: uuid.UUID, platform_post_id: uuid.UUID):
     enforce_http_rate_limits(request, is_write=True)
-    _require_perm(request, "create_posts")
     with transaction.atomic():
         post = _post(request, post_id, lock=True)
-        if not can_manage_channels(post, _membership(request, post)):
-            raise HttpError(403, "You cannot change channels for this content.")
+        membership = _membership(request, post)
+        blocker = content_delete_blocker(
+            membership, post, post.platform_posts.filter(pk=platform_post_id), move_to_trash=True
+        )
+        if blocker:
+            raise HttpError(403, blocker)
         with _http_errors():
             remove_content_channel(post, platform_post_id, request.user)
         post.refresh_from_db()

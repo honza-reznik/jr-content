@@ -139,9 +139,15 @@ def test_delete_and_channel_delete_cannot_mutate_foreign_content(client, workspa
     url = reverse("composer:post_delete", args=[workspace.pk, post.pk])
     if channel:
         url += f"?account={account.pk}"
-    assert client.post(url, HTTP_HX_REQUEST="true").status_code == (404 if role == "nonmember" else 403)
-    assert Post.objects.filter(pk=post.pk).exists()
-    assert PlatformPost.objects.filter(pk=variant.pk).exists()
+    response = client.post(url, HTTP_HX_REQUEST="true")
+    if role == "client" and not channel:
+        assert response.status_code == 204
+        assert Post.all_objects.get(pk=post.pk).trashed_by == user
+        assert PlatformPost.all_objects.filter(pk=variant.pk).exists()
+    else:
+        assert response.status_code == (404 if role == "nonmember" else 403)
+        assert Post.objects.filter(pk=post.pk).exists()
+        assert PlatformPost.objects.filter(pk=variant.pk).exists()
 
 
 @pytest.mark.django_db
@@ -195,6 +201,8 @@ def test_domain_writers_reject_role_at_real_http_boundary(client, workspace, use
             "jrc_production:mark_published",
             "jrc_production:approval_decision",
             "jrc_production:resolve_content_comment",
+            "composer:post_delete",
+            "calendar:bulk_platform_action",
         ):
             continue  # Action-dependent authorization is tested in production's role suite.
         kwargs = {
@@ -445,7 +453,7 @@ API_WRITE_POLICIES = {
     ("post", "/posts/{post_id}/stage"): ("create_posts|approve_posts",),
     ("post", "/posts/{post_id}/comments"): ("create_posts|approve_posts",),
     ("post", "/posts/{post_id}/channels"): ("create_posts",),
-    ("delete", "/posts/{post_id}/channels/{platform_post_id}"): ("create_posts",),
+    ("delete", "/posts/{post_id}/channels/{platform_post_id}"): ("create_posts|move_to_trash",),
     ("post", "/posts/{post_id}/shotlist"): ("create_posts",),
     ("patch", "/posts/{post_id}/shotlist/{item_id}"): ("create_posts",),
     ("delete", "/posts/{post_id}/shotlist/{item_id}"): ("create_posts",),

@@ -8,7 +8,7 @@ Without JavaScript the same forms post to the detail page (action add_channel / 
     {% for platform_post in content_outputs %}
     <li class="channel-tag" style="background:{{ platform_post.social_account.jrc_accent_color }};color:{{ platform_post.social_account.jrc_accent_text_color }}" data-output-label="{{ platform_post.output_title }}">
         <span class="channel-tag-name">{% include "jrc_channels/icon.html" with account=platform_post.social_account %} {{ platform_post.social_account.jrc_channel.display_name|default:platform_post.social_account.account_name }} · <span class="channel-tag-format">{{ platform_post.format_name }}</span></span>
-        {% if can_manage_channels and not channels_locked %}
+        {% if can_trash_outputs and not channels_locked %}
         <form method="post" action="?tab={{ active_tab }}" data-channel-remove class="channel-tag-remove">{% csrf_token %}<input type="hidden" name="action" value="remove_channel"><input type="hidden" name="platform_post" value="{{ platform_post.id }}"><button type="submit" aria-label="Remove output {{ platform_post.output_title }}" title="Remove output">×</button></form>
         {% endif %}
     </li>
@@ -39,7 +39,6 @@ Without JavaScript the same forms post to the detail page (action add_channel / 
 </div>
 {% endif %}
 </div>
-{% if trash_count %}<a href="{% url 'jrc_production:trash' %}?client={{ post.workspace_id }}&amp;post={{ post.pk }}" data-open-trash hx-get="{% url 'jrc_production:trash' %}?client={{ post.workspace_id }}&amp;post={{ post.pk }}&amp;dialog=1" hx-target="#trash-dialog-body">Trash ({{ trash_count }})</a>{% endif %}
 {% if channel_error %}<p role="alert" class="channel-tags-error" data-channel-error>{{ channel_error }}</p>{% else %}<p role="status" aria-live="polite" class="channel-tags-status" data-channel-status></p>{% endif %}
 {% if can_manage_channels and channels_locked %}<p class="channel-tags-hint">Move the content back to Editing to change its channels.</p>
 {% elif can_manage_channels and not addable_outputs and not post.platform_posts.all %}<p class="channel-tags-hint">No enabled channels. Enable a channel in the client profile first.</p>

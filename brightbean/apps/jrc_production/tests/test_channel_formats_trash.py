@@ -199,7 +199,7 @@ def test_publishing_output_cannot_be_trashed(content, user):
 
 
 @pytest.mark.parametrize(
-    "role,allowed", [("owner", True), ("manager", True), ("editor", True), ("viewer", False), ("client", False)]
+    "role,allowed", [("owner", True), ("manager", True), ("editor", True), ("viewer", False), ("client", True)]
 )
 def test_trash_permissions(content, user, workspace, role, allowed):
     output = content.platform_posts.get()
@@ -248,9 +248,9 @@ def test_common_trash_filter_dialog_restore_and_nonmember(client, content, user,
     assert PlatformPost.all_objects.filter(pk=output.pk).exists()
 
 
-@pytest.mark.parametrize("role, permitted", [("client", False), ("viewer", False), ("editor", True)])
+@pytest.mark.parametrize("role, can_manage", [("client", True), ("viewer", False), ("editor", True)])
 def test_trash_visibility_on_board_detail_page_dialog_and_action(
-    client, content, user, workspace, django_user_model, role, permitted
+    client, content, user, workspace, django_user_model, role, can_manage
 ):
     output = content.platform_posts.get()
     trash_output(output, user)
@@ -261,16 +261,18 @@ def test_trash_visibility_on_board_detail_page_dialog_and_action(
     client.force_login(member)
     trash_url = reverse("jrc_production:trash")
     board = client.get(reverse("jrc_production:board"), {"client": workspace.pk})
-    assert (f'href="{trash_url}"'.encode() in board.content) == permitted
+    assert f'href="{trash_url}"'.encode() in board.content
     detail = client.get(reverse("jrc_production:content_detail", args=[workspace.pk, content.pk]))
-    assert (b"Trash (1)" in detail.content) == permitted
+    assert b"Trash (1)" in detail.content
     for query in ({}, {"client": workspace.pk}, {"client": workspace.pk, "post": content.pk, "dialog": "1"}):
-        assert client.get(trash_url, query).status_code == (200 if permitted else 404)
+        response = client.get(trash_url, query)
+        assert response.status_code == 200
+        assert (b"Empty trash" in response.content) == can_manage
     response = client.post(
         reverse("jrc_production:trash_action") + f"?client={workspace.pk}",
         {"type": "output", "id": output.pk, "action": "restore"},
     )
-    assert response.status_code == (200 if permitted else 404)
+    assert response.status_code == (200 if can_manage else 403)
 
 
 def test_output_purge_keeps_sibling_and_requests_remote_cleanup(

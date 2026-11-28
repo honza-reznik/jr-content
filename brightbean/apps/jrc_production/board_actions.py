@@ -23,7 +23,7 @@ from .services import (
     move_refusal,
     pipeline_stage,
 )
-from .trash import manage_trash, trash_content
+from .trash import TrashReadOnly, manage_trash, trash_content
 
 
 def can_request_approval(post, membership):
@@ -134,6 +134,7 @@ def batch(request):
     except (ValueError, TypeError, KeyError, AttributeError):
         return JsonResponse({"error": "Choose 1–100 distinct items and a valid action."}, status=400)
     results = []
+    read_only = 0
     for item, post_id in zip(items, ids, strict=True):
         result = {"id": str(post_id), "ok": False}
         try:
@@ -169,7 +170,8 @@ def batch(request):
         except Post.DoesNotExist:
             result["message"] = "Content not found or no longer available."
         except (PermissionDenied, ValidationError, ValueError) as exc:
+            read_only += isinstance(exc, TrashReadOnly)
             # Never disclose titles or bodies for ids outside the user's workspace.
             result["message"] = " ".join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
         results.append(result)
-    return JsonResponse({"results": results})
+    return JsonResponse({"results": results}, status=403 if read_only == len(ids) else 200)

@@ -38,10 +38,11 @@ from apps.members.access import accessible_workspaces, effective_memberships, ef
 from apps.members.models import WorkspaceMembership
 from apps.members.permissions import (
     can_comment,
-    can_delete_content,
     can_moderate_comments,
+    can_move_to_trash,
     can_publish_directly,
     can_schedule,
+    can_view_trash,
 )
 from apps.social_accounts.models import SocialAccount
 from apps.workspaces.models import Workspace
@@ -80,7 +81,7 @@ from .services import (
     request_content_changes,
     set_publication_date,
 )
-from .trash import can_view_trash
+from .trash import can_trash_content
 from .trash_views import content_trash_count
 
 BOARD_QUERY_KEY = "jrc_board_query"
@@ -200,7 +201,7 @@ def _board_card(post, membership, comment_count=0):
     # P2-B25: one rule for the stages a card offers and the detail's Stage field.
     moves = stage_moves(post, membership)
     can_approve = can_approve_now(post, membership, moves)
-    can_trash = can_delete_content(membership, post, list(variants)) and not any(
+    can_trash = can_trash_content(membership, post, list(variants)) and not any(
         pp.status == "publishing" for pp in variants
     )
     return {
@@ -842,6 +843,8 @@ def content_detail(request, workspace_id, post_id):
         except ValidationError as exc:
             channel_error = " ".join(exc.messages)
         except PermissionDenied as exc:
+            if request.POST["action"] == "remove_channel" and not can_move_to_trash(post, membership):
+                raise
             # P1-B37: the deletion rule explains itself (planned content needs the planning right).
             channel_error = str(exc) or "You cannot change channels for this content."
         else:
@@ -1284,8 +1287,9 @@ def content_detail(request, workspace_id, post_id):
             "publish_channels": publish_channels,
             "can_publish": can_publish,
             "board_url": _board_url(request),
-            # P2-B03: Delete moved here from the old composer; the one deletion rule decides (P1-B37).
-            "can_delete": can_delete_content(membership, post, list(post.platform_posts.all())),
+            "can_delete": can_trash_content(membership, post, list(post.platform_posts.all())),
+            "can_view_trash": can_view_trash(membership),
+            "trash_count": content_trash_count(post, membership) if not fragment else 0,
             **_channel_tags_context(post, membership),
         },
     )
@@ -1300,7 +1304,7 @@ def content_detail(request, workspace_id, post_id):
 def _channel_tags_context(post, membership):
     """The channel tags in the detail header (P2-B08); the same rules as the services that change them."""
     return {
-        "trash_count": content_trash_count(post, membership),
+        "can_trash_outputs": can_move_to_trash(post, membership),
         "can_manage_channels": can_manage_channels(post, membership),
         # ``_lock_channel_content``: channels change only while every copy is still in Editing.
         "channels_locked": post.platform_posts.exclude(status=PlatformPost.Status.DRAFT).exists(),
@@ -1333,9 +1337,13 @@ def channels(request, workspace_id, post_id):
     if membership is None:
         raise Http404
     post = get_object_or_404(Post.objects.filter(workspace=workspace), pk=post_id)
-    if request.method == "POST" and not can_manage_channels(post, membership):
-        return JsonResponse({"error": "You cannot change channels for this content."}, status=403)
     action = request.POST.get("action")
+    if request.method == "POST":
+        allowed = (
+            can_move_to_trash(post, membership) if action == "remove_channel" else can_manage_channels(post, membership)
+        )
+        if not allowed:
+            return JsonResponse({"error": "You cannot change channels for this content."}, status=403)
     status, message = 200, ""
     try:
         if request.method == "GET":
@@ -1371,7 +1379,9 @@ def channels(request, workspace_id, post_id):
         request=request,
     )
     key = "message" if status == 200 else "error"
-    return JsonResponse({"html": html, key: message}, status=status)
+    return JsonResponse(
+        {"html": html, "trash_count": content_trash_count(post, membership), key: message}, status=status
+    )
 
 
 @login_required

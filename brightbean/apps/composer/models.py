@@ -275,6 +275,9 @@ class Post(models.Model):
     # is actually scheduled.
     proposed_publish_at = models.DateTimeField(blank=True, null=True)
     trashed_at = models.DateTimeField(blank=True, null=True, db_index=True)
+    trashed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
 
     # Metadata
     created_at = models.DateTimeField(auto_now_add=True)
@@ -381,6 +384,9 @@ class PlatformPost(models.Model):
         return video
 
     trashed_at = models.DateTimeField(blank=True, null=True, db_index=True)
+    trashed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
     youtube_video_checked_at = models.DateTimeField(null=True, blank=True, db_index=True)
 
     """A per-platform variant of a Post.

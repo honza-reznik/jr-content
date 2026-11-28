@@ -10,12 +10,14 @@ from django.core.files import File
 from django.core.files.base import ContentFile
 from django.db import transaction
 from django.db.models import Max
+from django.utils import timezone
 from django.utils.text import slugify
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from apps.jrc_texts.services import can_edit_text
 from apps.jrc_video.downloads import channel_caption, downloadable_final, missing_for_publication
 from apps.members.access import effective_workspace_membership
+from apps.members.permissions import can_manage_trash, can_move_to_trash
 
 from .models import ChannelThumbnail
 
@@ -213,16 +215,15 @@ def copy_thumbnail(thumbnail, target, user):
 
 @transaction.atomic
 def trash_thumbnail(thumbnail, user):
-    from django.utils import timezone
-
     from apps.composer.models import Post
 
     post = Post.objects.select_for_update().select_related("workspace").get(pk=thumbnail.post_id)
-    if not can_upload(post, member(post.workspace, user)):
+    if not can_move_to_trash(post, member(post.workspace, user)):
         raise PermissionDenied("You cannot change thumbnails for this content.")
     thumbnail = ChannelThumbnail.objects.get(pk=thumbnail.pk, post=post, platform_post__trashed_at__isnull=True)
     thumbnail.trashed_at = timezone.now()
-    thumbnail.save(update_fields=["trashed_at"])
+    thumbnail.trashed_by = user
+    thumbnail.save(update_fields=["trashed_at", "trashed_by"])
     return thumbnail
 
 
@@ -232,7 +233,7 @@ def trash_items(membership, post_id=None):
         post__trashed_at__isnull=True,
         platform_post__trashed_at__isnull=True,
         trashed_at__isnull=False,
-    ).select_related("post__workspace", "platform_post__social_account__jrc_channel")
+    ).select_related("post__workspace", "platform_post__social_account__jrc_channel", "trashed_by")
     if post_id:
         thumbnails = thumbnails.filter(post_id=post_id)
     for thumbnail in thumbnails:
@@ -241,7 +242,7 @@ def trash_items(membership, post_id=None):
             "post": thumbnail.post,
             "title": f"{thumbnail.post.title} · {thumbnail.platform_post.output_label} · Thumbnail V{thumbnail.number}",
             "date": thumbnail.trashed_at,
-            "can_manage": can_upload(thumbnail.post, membership),
+            "actor": thumbnail.trashed_by,
         }
 
 
@@ -256,13 +257,14 @@ def manage_trash(thumbnail_id, user, *, permanently=False):
     thumbnail = ChannelThumbnail.all_objects.get(
         pk=thumbnail_id, post=post, trashed_at__isnull=False, platform_post__trashed_at__isnull=True
     )
-    if not can_upload(post, member(post.workspace, user)):
+    if not can_manage_trash(member(post.workspace, user), post):
         raise PermissionDenied("You cannot change thumbnails for this content.")
     if permanently:
         thumbnail.delete()
     else:
         thumbnail.trashed_at = None
-        thumbnail.save(update_fields=["trashed_at"])
+        thumbnail.trashed_by = None
+        thumbnail.save(update_fields=["trashed_at", "trashed_by"])
     return post
 
 

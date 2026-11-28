@@ -42,8 +42,8 @@
             headers: { "Content-Type": "application/json", "X-CSRFToken": csrf() },
             body: JSON.stringify({ action, items: chunk.map(item => ({ id: item.id, expected_stage: item.stage })), ...fields }),
           });
-          if (!response.ok) throw new Error("The action could not be completed. Refresh the page and check the items before trying again.");
-          const data = await response.json();
+          const data = await response.json().catch(() => null);
+          if (!Array.isArray(data?.results)) throw new Error("The action could not be completed. Refresh the page and check the items before trying again.");
           for (const row of data.results) rows.push({ ...row, title: chunk.find(item => item.id === row.id)?.title || "Content" });
         }
       } catch (error) {

@@ -43,7 +43,7 @@ def person(workspace, role, email):
     return user
 
 
-def batch(client, actor, posts, action, **extra):
+def batch(client, actor, posts, action, *, expected_status=200, **extra):
     client.force_login(actor)
     response = client.post(
         ACTIONS,
@@ -56,7 +56,7 @@ def batch(client, actor, posts, action, **extra):
         ),
         content_type="application/json",
     )
-    assert response.status_code == 200
+    assert response.status_code == expected_status
     return response.json()["results"]
 
 
@@ -161,8 +161,10 @@ def test_role_by_action_matrix(workspace, user, channel, client, actor_role):
     assert approved["ok"] is (actor_role in {"owner", "manager"})
     if not approved["ok"]:
         assert approved["message"] != GENERIC and "approve" in approved["message"]
-    trashed = batch(client, actor, [Post.objects.get(pk=first.pk)], "trash")[0]
-    may_trash = actor_role in {"owner", "manager", "editor"}
+    trashed = batch(
+        client, actor, [Post.objects.get(pk=first.pk)], "trash", expected_status=403 if actor_role == "viewer" else 200
+    )[0]
+    may_trash = actor_role in {"owner", "manager", "editor", "client"}
     assert trashed["ok"] is may_trash
     assert Post.all_objects.get(pk=first.pk).trashed_at is not None if may_trash else True
 

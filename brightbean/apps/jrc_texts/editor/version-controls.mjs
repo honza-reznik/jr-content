@@ -50,7 +50,7 @@ export function renderVersions(list, { state, selected, open, act, compare }) {
       add('Make latest', () => act(target, 'latest'), version.id === state.latest)
     }
     add('Compare', () => compare(target), state.versions.length < 2)
-    if (state.can_edit) add('Move to Trash', () => act(target, 'trash'), state.versions.length < 2)
+    if (state.can_trash) add('Move to Trash', () => act(target, 'trash'), state.versions.length < 2)
     trigger.addEventListener('click', () => {
       if (menu.matches(':popover-open')) { menu.hidePopover(); return }
       menu.showPopover()

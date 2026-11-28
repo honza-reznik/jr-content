@@ -63,3 +63,41 @@
   .jrc-copy-link [data-copy-tab-link-label] { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
   .jrc-copy-link { padding:.4rem .55rem; }
 }
+
+.content-trash-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 36px;
+    margin-top: 8px;
+    padding: 4px 10px;
+    border: 1px solid #d6d3d1;
+    border-radius: 8px;
+    color: #44403c;
+    font-size: 0.875rem;
+    font-weight: 500;
+}
+.content-trash-link:hover,
+.content-trash-link:focus-visible {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: var(--accent-text);
+}
+.content-trash-link:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+}
+.content-trash-dialog {
+    width: min(760px, calc(100% - 24px));
+    max-height: 85vh;
+    padding: clamp(12px, 3vw, 24px);
+    border: 1px solid #d6d3d1;
+    border-radius: 16px;
+}
+.content-trash-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+}

@@ -20,6 +20,7 @@ from apps.jrc_production.notifications import notify_text_version
 from apps.jrc_production.services import content_membership
 from apps.members.access import effective_workspace_membership
 from apps.members.models import WorkspaceMembership
+from apps.members.permissions import can_manage_trash, can_move_to_trash
 
 from .content import normalize_content
 from .models import TextDocument, TextVersion, TextVersionEvent
@@ -54,6 +55,7 @@ def _authorize(document, user, *, write=False):
     membership = content_membership(document.post.workspace, user)
     if write and not can_edit_text(document.post, membership):
         raise PermissionDenied("You cannot edit texts for this post.")
+    return membership
 
 
 def can_recover_orphan(draft, user):
@@ -681,7 +683,7 @@ def _record(version, user, action):
     )
 
 
-def _action_version(version_id, user, *, trashed=False):
+def _action_version(version_id, user, *, action):
     # Same lock order as all autosaves: post, then document, then version.
     try:
         document_id, post_id = (
@@ -690,7 +692,17 @@ def _action_version(version_id, user, *, trashed=False):
     except TextVersion.DoesNotExist as exc:
         raise ConflictError("This version no longer exists. Reload the text.") from exc
     Post.objects.select_for_update().get(pk=post_id)
-    document = _document(document_id, user, write=True)
+    document = (
+        TextDocument.objects.select_for_update(of=("self",))
+        .select_related("post__workspace", "platform_post")
+        .get(pk=document_id)
+    )
+    trashed = action in {"restore", "purge"}
+    membership = _authorize(document, user, write=not trashed and action != "trash")
+    if (trashed and not can_manage_trash(membership, document.post)) or (
+        action == "trash" and not can_move_to_trash(document.post, membership)
+    ):
+        raise PermissionDenied("You cannot change Trash for this content.")
     try:
         version = (
             TextVersion.all_objects.select_for_update(of=("self",))
@@ -733,7 +745,7 @@ def version_action(version_id, user, action, *, device=None):
     if not isinstance(action, str) or action not in {"duplicate", "latest", "trash"}:
         raise ValidationError("Choose a valid version action.")
     device = clean_device(device) if device is not None else ""
-    version = _action_version(version_id, user)
+    version = _action_version(version_id, user, action=action)
     document = version.document
     if (
         action == "latest"
@@ -772,8 +784,9 @@ def version_action(version_id, user, action, *, device=None):
 
 @transaction.atomic
 def manage_version_trash(version_id, user, *, permanently=False):
-    version = _action_version(version_id, user, trashed=True)
-    _record(version, user, "purge" if permanently else "restore")
+    action = "purge" if permanently else "restore"
+    version = _action_version(version_id, user, action=action)
+    _record(version, user, action)
     if permanently:
         # Clear references without modifying any saved content; the database trigger permits
         # precisely removing a link to a version already in Trash.

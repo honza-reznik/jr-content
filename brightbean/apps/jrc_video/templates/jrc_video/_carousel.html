@@ -13,7 +13,10 @@
 <p><strong data-item-position>{{ row.position }}</strong> · {{ row.item.get_kind_display }}{% if row.number %} · V{{ row.number }}{% endif %}</p>
 {% if row.item.kind == 'video' %}<button type="button" data-open-video="{{ row.video_key }}">Versions and comments</button>{% else %}<a href="#image-item-{{ row.item.pk }}">Versions and comments</a>{% endif %}
 {% if row.download_url %}<a href="{{ row.download_url }}" class="carousel-primary">Download item</a>{% endif %}
-{% if group.can_edit %}<div class="carousel-actions"><button type="button" data-item-up aria-label="Move item {{ row.position }} earlier" {% if forloop.first %}disabled{% endif %}>←</button><button type="button" data-item-down aria-label="Move item {{ row.position }} later" {% if forloop.last %}disabled{% endif %}>→</button><button type="button" data-item-trash>Move to Trash</button></div>{% endif %}
+{% if group.can_edit or group.can_trash %}<div class="carousel-actions">
+{% if group.can_edit %}<button type="button" data-item-up aria-label="Move item {{ row.position }} earlier" {% if forloop.first %}disabled{% endif %}>←</button><button type="button" data-item-down aria-label="Move item {{ row.position }} later" {% if forloop.last %}disabled{% endif %}>→</button>{% endif %}
+{% if group.can_trash %}<button type="button" data-item-trash>Move to Trash</button>{% endif %}
+</div>{% endif %}
 </li>{% empty %}<li class="text-sm text-stone-500">No content items yet.</li>{% endfor %}</ol>
 <div class="carousel-actions">{% if group.zip_url %}<a href="{{ group.zip_url }}" class="carousel-primary">Download all (ZIP)</a>{% endif %}</div>
 {% if group.can_edit and group.allows_images %}<form method="post" enctype="multipart/form-data" action="{% url 'jrc_video:items_action' workspace_id=workspace.pk post_id=post.pk platform_post_id=group.output.pk %}" class="mt-3">{% csrf_token %}<input type="hidden" name="action" value="image"><label class="text-sm">Add image (JPG, PNG, WebP · max. 20 MB)<input type="file" name="image" accept="image/jpeg,image/png,image/webp" required class="block mt-2 max-w-full"></label><button class="carousel-primary mt-2">Add image</button></form>{% elif not group.allows_images %}<p class="mt-2 text-sm text-stone-500">To add images or more carousel items, enable images for this format in channel settings.</p>{% endif %}

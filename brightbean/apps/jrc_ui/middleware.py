@@ -57,12 +57,12 @@ class RejectedPageMiddleware:
 
     def __call__(self, request):
         response = self.get_response(request)
-        if response.status_code in REJECTED_TITLES and self._is_page_navigation(request) and self._is_bare(response):
+        if response.status_code in REJECTED_TITLES and self.is_page_navigation(request) and self._is_bare(response):
             return self._page(request, response)
         return response
 
     @staticmethod
-    def _is_page_navigation(request):
+    def is_page_navigation(request):
         if request.headers.get("HX-Request") or request.headers.get("X-Requested-With") == "XMLHttpRequest":
             return False
         if "text/html" not in request.headers.get("Accept", ""):
