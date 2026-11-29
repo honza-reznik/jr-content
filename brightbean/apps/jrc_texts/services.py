@@ -23,7 +23,7 @@ from apps.members.models import WorkspaceMembership
 from apps.members.permissions import can_manage_trash, can_move_to_trash
 
 from .content import normalize_content
-from .models import TextDocument, TextVersion, TextVersionEvent
+from .models import TextDocument, TextVersion, TextVersionEvent, WorkspaceTextColors
 
 
 class ConflictError(Exception):
@@ -798,3 +798,33 @@ def manage_version_trash(version_id, user, *, permanently=False):
         # Restoring retains the version's number; restoring the newest also restores its text.
         _sync_caption(version.document)
     return version.document.post
+
+
+_HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
+
+
+def workspace_text_colors(workspace_id):
+    """The custom text colors of a workspace by slot (P2-B50); empty slots are not listed."""
+    row = WorkspaceTextColors.objects.filter(workspace_id=workspace_id).only("colors").first()
+    return list(row.colors) if row else []
+
+
+def add_workspace_text_color(workspace_id, color):
+    """Store a custom color in the first free slot, or over the oldest one when all slots are used."""
+    if not isinstance(color, str) or not _HEX_COLOR.fullmatch(color):
+        raise ValidationError("Enter a color as six hex digits, for example #1a2b3c.")
+    color = color.lower()
+    with transaction.atomic():
+        WorkspaceTextColors.objects.get_or_create(workspace_id=workspace_id)
+        row = WorkspaceTextColors.objects.select_for_update().get(workspace_id=workspace_id)
+        colors = list(row.colors)
+        if color in colors:
+            return colors
+        if len(colors) < WorkspaceTextColors.SLOTS:
+            colors.append(color)
+        else:
+            colors[row.cursor % WorkspaceTextColors.SLOTS] = color
+            row.cursor = (row.cursor + 1) % WorkspaceTextColors.SLOTS
+        row.colors = colors
+        row.save(update_fields=["colors", "cursor", "updated_at"])
+    return colors

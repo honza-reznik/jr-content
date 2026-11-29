@@ -120,6 +120,31 @@ function mount(panel) {
     return result
   }
 
+  // P2-B50: custom text colors of the workspace in their slots (the same for everyone; stored on the server).
+  const SLOTS = 6
+  function renderCustomColors() {
+    const holder = $('toolbar').querySelector('[data-custom-slots]')
+    if (!holder) return
+    const colors = state?.custom_colors || []
+    holder.replaceChildren(...Array.from({ length: SLOTS }, (_, index) => {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'script-swatch'
+      button.dataset.customSlot = String(index + 1)
+      if (colors[index]) {
+        Object.assign(button.dataset, { colorKind: 'text', color: colors[index] })
+        button.setAttribute('aria-label', `Custom color ${index + 1}: ${colors[index]}`)
+        button.style.setProperty('--swatch', colors[index])
+        button.setAttribute('aria-pressed', String(editor.getAttributes('textColor').color === colors[index]))
+      } else {
+        button.disabled = true
+        button.classList.add('script-swatch-empty')
+        button.setAttribute('aria-label', `Custom color slot ${index + 1}, empty`)
+      }
+      return button
+    }))
+  }
+
   function controls() {
     const on = editable()
     if (editor.isEditable !== on) editor.setEditable(on, false)
@@ -140,6 +165,7 @@ function mount(panel) {
       ? `${versionLabel(shown)} · ${shown.id === state.latest ? 'Latest' : 'Older version, read only'} · ${date(shown.saved_at)} · ${shown.author}`
       : (state.can_edit ? `No ${noun} yet. Start typing below; it saves automatically.` : (panel.dataset.empty || `No ${noun} yet.`))
     renderVersions()
+    renderCustomColors()
     controls()
   }
 
@@ -244,6 +270,20 @@ function mount(panel) {
         palette.style.top = `${Math.max(8, Math.min(rect.bottom + 4, innerHeight - palette.offsetHeight - 8))}px`
       }
     }
+    const customToggle = event.target.closest('[data-custom-open]')
+    if (customToggle && editable()) {
+      const form = $('toolbar').querySelector('[data-custom-form]')
+      form.hidden = !form.hidden
+      customToggle.setAttribute('aria-expanded', String(!form.hidden))
+      if (!form.hidden) {
+        const current = editor.getAttributes('textColor').color || '#7e22ce'
+        form.querySelector('[data-custom-picker]').value = current
+        form.querySelector('[data-custom-hex]').value = current
+        form.querySelector('[data-custom-error]').textContent = ''
+        form.querySelector('[data-custom-hex]').focus()
+      }
+    }
+    if (event.target.closest('[data-custom-apply]') && editable()) applyCustomColor()
     const choice = event.target.closest('[data-color-kind]')
     if (choice && editable()) {
       const mark = choice.dataset.colorKind === 'text' ? 'textColor' : 'highlightColor'
@@ -254,7 +294,31 @@ function mount(panel) {
       $('toolbar').querySelector(`[data-palette="${choice.dataset.colorKind}"]`).setAttribute('aria-expanded', 'false')
     }
   })
+  async function applyCustomColor() {
+    const form = $('toolbar').querySelector('[data-custom-form]')
+    const hex = form.querySelector('[data-custom-hex]'), error = form.querySelector('[data-custom-error]')
+    const value = hex.value.trim().replace(/^(?!#)/, '#').toLowerCase()
+    if (!/^#[0-9a-f]{6}$/.test(value)) { error.textContent = 'Enter six hex digits, for example #1a2b3c.'; hex.focus(); return }
+    error.textContent = ''
+    try {
+      const result = await autosave.postJSON(panel.dataset.url, { action: 'custom_color', color: value }, panel)
+      state = { ...state, custom_colors: result.custom_colors }
+    } catch (err) { error.textContent = err.message; return }
+    editor.chain().focus().setMark('textColor', { color: value }).run()
+    form.hidden = true
+    $('toolbar').querySelector('[data-custom-open]').setAttribute('aria-expanded', 'false')
+    $('toolbar').querySelector('[data-palette-content="text"]').hidden = true
+    $('toolbar').querySelector('[data-palette="text"]').setAttribute('aria-expanded', 'false')
+    renderCustomColors()
+  }
+  on($('toolbar'), 'input', event => {
+    const picker = event.target.closest('[data-custom-picker]'), hex = event.target.closest('[data-custom-hex]')
+    const form = $('toolbar').querySelector('[data-custom-form]')
+    if (picker) form.querySelector('[data-custom-hex]').value = picker.value
+    if (hex && /^#?[0-9a-fA-F]{6}$/.test(hex.value.trim())) form.querySelector('[data-custom-picker]').value = hex.value.trim().replace(/^(?!#)/, '#').toLowerCase()
+  })
   on($('toolbar'), 'keydown', event => {
+    if (event.key === 'Enter' && event.target.closest('[data-custom-hex]')) { event.preventDefault(); applyCustomColor() }
     if (event.key === 'Escape') {
       for (const palette of $('toolbar').querySelectorAll('[data-palette-content]')) palette.hidden = true
       for (const trigger of $('toolbar').querySelectorAll('[data-palette]')) trigger.setAttribute('aria-expanded', 'false')

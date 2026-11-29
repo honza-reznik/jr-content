@@ -130,7 +130,7 @@
 .script-color-letter { font-weight: 700; border-bottom: 3px solid var(--chosen-color, #292524); line-height: 1; padding: 0 2px 2px; }
 .script-highlight-letter { background: var(--chosen-color, transparent); color: #292524; border-bottom: 3px solid #78716c; line-height: 1; }
 .script-palette { position: absolute; top: 100%; left: 0; z-index: 20; display: grid; grid-template-columns: repeat(4, 36px); gap: .3rem; padding: .5rem; border: 1px solid #d6d3d1; border-radius: .6rem; background: white; box-shadow: 0 6px 20px #0002; }
-#script-panel .script-palette > button { min-height: 36px; padding: .2rem; }
+#script-panel .script-palette > button, #script-panel .script-custom-slots > button { min-height: 36px; padding: .2rem; }
 #script-panel .script-palette > button:first-child { grid-column: 1 / -1; }
 #script-panel .script-swatch { background: var(--swatch); border: 1px solid #a8a29e; }
 #script-panel .script-swatch:hover { background: var(--swatch); box-shadow: inset 0 0 0 2px #292524; }
@@ -141,3 +141,18 @@
 [data-caption-notice][data-jrc-notice=error] { color: #b91c1c; }
 /* Native mark resets text to black; highlighted text must keep the chosen text color. */
 #script-editor mark[data-jrc-highlight], .script-diff mark[data-jrc-highlight] { color: inherit; }
+
+/* P2-B50: the chosen swatch keeps its own color (the accent used to paint over it through the generic
+   aria-pressed rule): the choice is shown by a frame in the accent color and a check mark. */
+#script-panel #script-toolbar .script-swatch[aria-pressed=true] { position: relative; background: var(--swatch); border-color: var(--primary); box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--primary); color: #fff; }
+#script-panel #script-toolbar .script-swatch[aria-pressed=true]::after { content: "✓"; position: absolute; inset: 0; display: grid; place-items: center; font-size: 1rem; font-weight: 800; line-height: 1; color: #fff; text-shadow: 0 0 2px #000, 0 0 3px #000, 0 0 4px #000; }
+#script-panel .script-swatch-empty { background: #fafaf9; border: 1px dashed #d6d3d1; opacity: 1; }
+.script-palette-label { grid-column: 1 / -1; margin: .25rem 0 0; font-size: .7rem; color: #57534e; }
+.script-custom-slots { display: contents; }
+#script-panel .script-palette > .script-custom-open { grid-column: 1 / -1; }
+.script-custom-form { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
+.script-custom-form[hidden] { display: none; }
+.script-custom-form input[type=color] { width: 36px; height: 36px; padding: 0; border: 1px solid #a8a29e; border-radius: .35rem; background: #fff; }
+.script-custom-form input[type=text] { width: 5.5rem; min-height: 36px; border: 1px solid #a8a29e; border-radius: .35rem; padding: .2rem .4rem; font: inherit; font-size: .85rem; }
+.script-custom-error { flex-basis: 100%; margin: 0; font-size: .75rem; color: #b91c1c; }
+.script-custom-error:empty { display: none; }
