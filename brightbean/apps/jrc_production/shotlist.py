@@ -6,17 +6,19 @@ re-checks the member's rights and records added / checked / unchecked / removed 
 ``ShotlistChange`` for the History tab. Every content has one automatic "Thumbnail photo"
 item: it is a reminder for the shoot, checked off by hand, and cannot be deleted.
 
-P2-B14: each format of the content (long form, short form, story, post) has its own list. Items
-without a format (content without outputs, the thumbnail item) show in the first list.
+Each output has its own list. Lists written before an output exists and unmatched legacy lists
+remain available on the content.
 """
+
+from uuid import UUID
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import F, Max
 
-from apps.composer.models import Post
+from apps.composer.models import PlatformPost, Post
 
-from .models import ShotlistChange, ShotlistItem
+from .models import ShotlistChange, ShotlistItem, ShotlistVersion
 from .services import content_membership
 
 THUMBNAIL_TEXT = "Thumbnail photo"
@@ -47,43 +49,91 @@ def ensure_thumbnail_item(post):
     return item
 
 
-def shotlist_formats(post):
-    """The formats with their own shotlist, in display order (P2-B14).
+def shotlist_choices(post, *, include_trashed=True):
+    from apps.composer.output_formats import OutputFormat, format_sort_key
 
-    The formats of the content's outputs, plus any format that still has items (an output removed later
-    must not hide its list). Empty when the content has no outputs: then there is one list.
-    """
+    outputs = PlatformPost.all_objects.filter(post=post).select_related("social_account__jrc_channel")
+    if not include_trashed:
+        outputs = outputs.filter(trashed_at__isnull=True)
+    outputs = sorted(
+        outputs,
+        key=lambda output: (bool(output.trashed_at), format_sort_key(output.output_format), output.output_sort_key),
+    )
+    choices = {str(output.pk): output.output_title + (" (in Trash)" if output.trashed_at else "") for output in outputs}
+    orphaned = set()
+    for model in (ShotlistItem, ShotlistVersion):
+        orphaned.update(
+            model.objects.filter(post=post, platform_post__isnull=True)
+            .exclude(output_format="")
+            .values_list("output_format", flat=True)
+        )
+    choices.update((value, OutputFormat(value).label) for value in sorted(orphaned, key=format_sort_key))
+    if outputs and all(output.trashed_at for output in outputs):
+        choices = {"": "General", **choices}
+    return choices
+
+
+def shotlist_formats(post):
+    """Legacy format list for clients that still use a format instead of an output ID."""
     from apps.composer.output_formats import format_sort_key
 
     formats = set(post.platform_posts.values_list("output_format", flat=True))
-    formats |= set(
-        ShotlistItem.objects.filter(post_id=post.pk).exclude(output_format="").values_list("output_format", flat=True)
-    )
-    return sorted((value for value in formats if value), key=format_sort_key)
+    formats.update(key for key in shotlist_choices(post) if key and not _is_output_key(key))
+    return sorted(formats, key=format_sort_key)
 
 
-def _list_of(item_format, formats):
-    """The list an item shows in: its format, or the first list for an empty format."""
-    return item_format or (formats[0] if formats else "")
+def _is_output_key(value):
+    try:
+        UUID(value)
+    except ValueError:
+        return False
+    return True
+
+
+def list_key(item):
+    return str(item.platform_post_id or item.output_format)
+
+
+def is_archived(post, key):
+    return _is_output_key(key) and PlatformPost.all_objects.filter(post=post, pk=key, trashed_at__isnull=False).exists()
+
+
+def _list_fields(post, key, *, active=False):
+    if _is_output_key(key):
+        manager = PlatformPost.objects if active else PlatformPost.all_objects
+        output = manager.filter(post=post, pk=key).first()
+        if output is None:
+            raise ValidationError("Choose an active output of this content.")
+        return {"platform_post_id": output.pk, "output_format": output.output_format}
+    return {"platform_post_id": None, "output_format": key}
 
 
 def items_for(post, output_format=None, *, formats=None):
-    """All items (``output_format=None``, e.g. progress on the board), or the items of one format's list."""
-    items = list(ShotlistItem.objects.filter(post_id=post.pk).select_related("updated_by"))
+    """All current items for progress, or one list addressed by output ID."""
+    queryset = ShotlistItem.objects.filter(post_id=post.pk).select_related("updated_by")
     if output_format is None:
-        return items
-    formats = shotlist_formats(post) if formats is None else formats
-    return [item for item in items if _list_of(item.output_format, formats) == _list_of(output_format, formats)]
+        return list(queryset.filter(platform_post__trashed_at__isnull=True))
+    choices = shotlist_choices(post) if formats is None else formats
+    key = clean_format(post, output_format, choices)
+    # The content-level thumbnail reminder stays in the first active list.
+    first = next(iter(choices), "")
+    return [item for item in queryset if (list_key(item) or first) == key]
 
 
 def clean_format(post, output_format, formats=None):
-    """A format the content has a shotlist for, or the first list ("" when there are no formats)."""
-    formats = shotlist_formats(post) if formats is None else formats
-    if output_format and output_format in formats:
+    """Resolve an output UUID or an unambiguous legacy format to a list key."""
+    choices = shotlist_choices(post) if formats is None else formats
+    if not output_format:
+        return next(iter(choices), "")
+    output_format = str(output_format)
+    if output_format in choices:
         return output_format
-    if output_format:
-        raise ValidationError("Choose a format of this content.")
-    return formats[0] if formats else ""
+    matches = list(post.platform_posts.filter(output_format=output_format).values_list("pk", flat=True)[:2])
+    if len(matches) == 1:
+        return str(matches[0])
+    if matches:
+        raise ValidationError("Choose a specific output for this format.")
+    raise ValidationError("Choose an output of this content.")
 
 
 def progress(items):
@@ -121,7 +171,11 @@ def _lock(post, user, membership=None):
 
 def _item(post, item_id):
     try:
-        return ShotlistItem.objects.select_for_update().get(pk=item_id, post_id=post.pk)
+        return (
+            ShotlistItem.objects.select_for_update(of=("self",))
+            .filter(platform_post__trashed_at__isnull=True)
+            .get(pk=item_id, post_id=post.pk)
+        )
     except (ShotlistItem.DoesNotExist, ValueError, TypeError, ValidationError):
         raise ItemNotFoundError("This shotlist item no longer exists. Reload the page.") from None
 
@@ -145,7 +199,7 @@ def add_item(post, user, text, note="", *, membership=None, output_format=""):
         post=post,
         text=text,
         note=note,
-        output_format=output_format,
+        **_list_fields(post, output_format, active=True),
         position=0 if last is None else last + 1,
         created_by=user,
         updated_by=user,
@@ -175,7 +229,7 @@ def add_initial_items(post, user, lines):
         item = ShotlistItem.objects.create(
             post=post,
             text=text,
-            output_format=output_format,
+            **_list_fields(post, output_format),
             position=position + offset,
             created_by=user,
             updated_by=user,
@@ -212,7 +266,7 @@ def update_item(post, item_id, user, *, text=None, note=None, is_done=None, memb
     if action:
         _log(post, item, action, user)
     if fields:
-        snapshot(post, item.output_format)
+        snapshot(post, list_key(item))
     return item
 
 
@@ -224,12 +278,12 @@ def move_item(post, item_id, user, *, index=None, offset=None, membership=None):
     """
     post = _lock(post, user, membership)
     item = _item(post, item_id)
-    # P2-B14: an item moves within its own format's list.
-    formats = shotlist_formats(post)
+    key = clean_format(post, list_key(item))
+    first = clean_format(post, "")
     ordered = [
         other
         for other in ShotlistItem.objects.select_for_update().filter(post_id=post.pk)
-        if _list_of(other.output_format, formats) == _list_of(item.output_format, formats)
+        if (list_key(other) or first) == key
     ]
     current = next(i for i, other in enumerate(ordered) if other.pk == item.pk)
     try:
@@ -251,7 +305,7 @@ def move_item(post, item_id, user, *, index=None, offset=None, membership=None):
         item.save(update_fields=["updated_by", "updated_at"])
     item.refresh_from_db()
     if changed:
-        snapshot(post, item.output_format)
+        snapshot(post, list_key(item))
     return item
 
 
@@ -262,7 +316,7 @@ def delete_item(post, item_id, user, *, membership=None):
     if item.kind == ShotlistItem.Kind.THUMBNAIL:
         raise ValidationError("The thumbnail photo item cannot be deleted. Check it off when the photo is taken.")
     _log(post, item, ShotlistChange.Action.DELETED, user)
-    output_format = item.output_format
+    output_format = list_key(item)
     item.delete()
     snapshot(post, output_format)
 
@@ -286,47 +340,32 @@ def state_token(post, output_format, content=None):
 
 def current_version(post, output_format="", *, content=None):
     """Read only: a fresh/legacy list need not have a saved snapshot yet."""
-    from .models import ShotlistVersion
-
     output_format = clean_format(post, output_format)
-    latest = ShotlistVersion.objects.filter(post=post, output_format=output_format).order_by("-number").first()
+    latest = ShotlistVersion.objects.filter(post=post, **_list_fields(post, output_format)).last()
     content = snapshot_content(post, output_format) if content is None else content
     return latest if latest and latest.content == content else None
 
 
-def adopt_unformatted_versions(post, output_format):
-    """Caller holds the Post lock. Keep references/content when the first output adopts the list.
-
-    A re-added format may already have history. Append the unformatted history after it so its
-    version numbers cannot collide, while the original format's numbers stay unchanged.
-    """
-    from .models import ShotlistVersion
-
-    unformatted = ShotlistVersion.objects.filter(post=post, output_format="")
-    if output_format and unformatted.exists():
-        offset = (
-            ShotlistVersion.objects.filter(post=post, output_format=output_format).aggregate(last=Max("number"))["last"]
-            or 0
-        )
-        unformatted.update(output_format=output_format, number=F("number") + offset)
+def adopt_unformatted_shotlist(post, output):
+    """Keep item, version and comment identities when the first active output adopts the general list."""
+    fields = {"platform_post": output, "output_format": output.output_format}
+    unformatted = {"post": post, "platform_post__isnull": True, "output_format": ""}
+    offset = ShotlistVersion.objects.filter(platform_post=output).aggregate(last=Max("number"))["last"] or 0
+    ShotlistVersion.objects.filter(**unformatted).update(**fields, number=F("number") + offset)
+    ShotlistItem.objects.filter(**unformatted, kind=ShotlistItem.Kind.ITEM).update(**fields)
 
 
 @transaction.atomic
 def snapshot(post, output_format=""):
     """Record the current list only when changed. Serializes with all shotlist writers."""
-    from .models import ShotlistVersion
-
     post = Post.objects.select_for_update().get(pk=post.pk)
     ensure_thumbnail_item(post)
     output_format = clean_format(post, output_format)
-    # The first output adopts the list written before channels existed (P2-B14).
-    # Move its history with it, preserving snapshot text and comment references.
-    if output_format and output_format == shotlist_formats(post)[0]:
-        adopt_unformatted_versions(post, output_format)
     content = snapshot_content(post, output_format)
-    latest = ShotlistVersion.objects.filter(post=post, output_format=output_format).order_by("-number").first()
+    fields = _list_fields(post, output_format)
+    latest = ShotlistVersion.objects.filter(post=post, **fields).last()
     if latest and latest.content == content:
         return latest
     return ShotlistVersion.objects.create(
-        post=post, output_format=output_format, number=latest.number + 1 if latest else 1, content=content
+        post=post, **fields, number=latest.number + 1 if latest else 1, content=content
     )

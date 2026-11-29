@@ -257,6 +257,42 @@ def _content_membership(post: Post, context: dict[str, Any]):
     return _KeyMembership(membership, context["membership"].effective_permissions)
 
 
+def _change_output(args: dict, context: dict[str, Any]) -> dict:
+    from django.core.exceptions import PermissionDenied, ValidationError
+    from django.db import transaction
+    from django.http import Http404
+
+    from apps.jrc_production.services import add_content_channel, can_manage_channels, rename_output
+
+    _require_perm(context, "create_posts")
+    api_key = context["api_key"]
+    post_id = _parse_uuid(args["post_id"], "post_id")
+    try:
+        with transaction.atomic():
+            post = Post.objects.select_for_update().filter(pk=post_id, workspace_id=api_key.workspace_id).first()
+            allowed = {account.pk for account in api_key.social_accounts.all()}
+            if post is None or not allowed or post.platform_posts.exclude(social_account_id__in=allowed).exists():
+                raise _content_error("Post not found", 404)
+            membership = _content_membership(post, context)
+            if not can_manage_channels(post, membership):
+                raise _content_error("You cannot change channels for this content.", 403)
+            if "platform_post_id" in args:
+                variant = _output_for_key(post, args["platform_post_id"], context)
+                output = rename_output(post, variant.pk, api_key.issued_by, args["name"], membership=membership)
+            else:
+                account_id = _parse_uuid(args["social_account_id"], "social_account_id")
+                if account_id not in allowed:
+                    raise _content_error("SocialAccount is not in this key's allowlist.", 403)
+                output = add_content_channel(post, account_id, api_key.issued_by, args.get("output_format", ""))
+            return _wrap_text({"output_id": str(output.pk), **_serialize_post(post, context)})
+    except Http404 as exc:
+        raise _content_error("Output not found.", 404) from exc
+    except PermissionDenied as exc:
+        raise _content_error(str(exc), 403) from exc
+    except ValidationError as exc:
+        raise _content_error(" ".join(exc.messages), 422) from exc
+
+
 def _get_script(args: dict, context: dict[str, Any], kind: str = "script") -> dict:
     from apps.api.routers.content import _script_response
 
@@ -325,10 +361,10 @@ def _save_script(args: dict, context: dict[str, Any], kind: str = "script") -> d
     return _wrap_text({**result.model_dump(mode="json"), "status": status})
 
 
-def _caption_for_key(post: Post, platform_post_id: str, context: dict[str, Any]):
+def _output_for_key(post: Post, platform_post_id: str, context: dict[str, Any]):
     from django.http import Http404
 
-    from apps.api.routers.content import _caption_response, _channel_enabled
+    from apps.api.routers.content import _channel_enabled
     from apps.composer.models import PlatformPost
 
     variant_id = _parse_uuid(platform_post_id, "platform_post_id")
@@ -338,6 +374,13 @@ def _caption_for_key(post: Post, platform_post_id: str, context: dict[str, Any])
     )
     if variant is None or variant.social_account_id not in allowed or not _channel_enabled(variant.social_account):
         raise Http404
+    return variant
+
+
+def _caption_for_key(post: Post, platform_post_id: str, context: dict[str, Any]):
+    from apps.api.routers.content import _caption_response
+
+    variant = _output_for_key(post, platform_post_id, context)
     return variant, _caption_response(post, variant, _content_membership(post, context))
 
 
@@ -451,8 +494,42 @@ def _register_content_tools() -> None:
     platform_post_id = {
         "type": "string",
         "format": "uuid",
-        "description": "ID kopie pro konkrétní kanál z `jrc_get_caption` nebo REST API.",
+        "description": "ID konkrétního výstupu z `get_post` nebo REST API.",
     }
+    register_tool(
+        Tool(
+            name="jrc_add_output",
+            description="Přidá nový výstup k rozpracovanému obsahu. Stejný formát lze přidat víckrát.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "post_id": post_id,
+                    "social_account_id": {"type": "string", "format": "uuid"},
+                    "output_format": {"type": "string", "maxLength": 40},
+                },
+                "required": ["post_id", "social_account_id"],
+                "additionalProperties": False,
+            },
+            handler=_change_output,
+        )
+    )
+    register_tool(
+        Tool(
+            name="jrc_rename_output",
+            description="Přejmenuje konkrétní výstup. Prázdný název obnoví automatické pojmenování.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "post_id": post_id,
+                    "platform_post_id": platform_post_id,
+                    "name": {"type": "string", "maxLength": 100},
+                },
+                "required": ["post_id", "platform_post_id", "name"],
+                "additionalProperties": False,
+            },
+            handler=_change_output,
+        )
+    )
     register_tool(
         Tool(
             name="jrc_get_script",

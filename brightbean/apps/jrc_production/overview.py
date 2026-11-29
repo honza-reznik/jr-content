@@ -137,7 +137,6 @@ def _latest_text(post, kind, platform_post=None):
 @require_GET
 def overview_content(request, post_id):
     """A read-only summary of one content for the overview (any client of the organization)."""
-    from apps.composer.output_formats import OutputFormat
     from apps.jrc_video.models import VideoVersion
 
     from . import shotlist as shotlist_services
@@ -172,14 +171,13 @@ def overview_content(request, post_id):
         if comment.parent_comment_id:
             replies.setdefault(comment.parent_comment_id, []).append(comment)
     threads = [{"comment": c, "replies": replies.get(c.pk, [])} for c in comments if not c.parent_comment_id]
-    # P2-B14: one shotlist per format of the outputs (one list when the content has no output).
-    formats = shotlist_services.shotlist_formats(post)
+    formats = shotlist_services.shotlist_choices(post)
     shotlists = [
         {
-            "label": OutputFormat(value).label if value in OutputFormat.values else value,
+            "label": label,
             "items": shotlist_services.items_for(post, value, formats=formats),
         }
-        for value in formats or [""]
+        for value, label in (formats or {"": ""}).items()
     ]
     return render(
         request,
@@ -203,6 +201,8 @@ def overview_content(request, post_id):
                 .order_by(
                     "video__platform_post__social_account__account_name",
                     "video__platform_post__output_format",
+                    "video__platform_post__created_at",
+                    "video__platform_post_id",
                     "-number",
                 )
             ),

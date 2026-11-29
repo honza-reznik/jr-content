@@ -47,6 +47,24 @@ def can_edit_text(post, membership):
     )
 
 
+def script_output_sections(post, *, include_trashed=False):
+    from apps.composer.output_formats import OutputFormat
+
+    outputs = PlatformPost.all_objects.filter(post=post).select_related("social_account__jrc_channel")
+    if not include_trashed:
+        outputs = outputs.filter(trashed_at__isnull=True)
+    return [
+        {
+            "id": str(output.pk),
+            "label": output.output_title + (" (in Trash)" if output.trashed_at else ""),
+            "legacyLabel": OutputFormat(output.output_format).label
+            if output.output_format in OutputFormat.values
+            else "",
+        }
+        for output in outputs.order_by("created_at", "pk")
+    ]
+
+
 def _authorize(document, user, *, write=False):
     if document.post.trashed_at is not None:
         raise PermissionDenied("This content is in Trash. Restore it before opening its texts.")

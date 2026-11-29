@@ -742,6 +742,34 @@ def test_openapi_documents_unassigned_and_channel_routes(key):
     assert "delete" in spec["paths"]["/api/v1/posts/{post_id}/channels/{platform_post_id}"]
 
 
+def test_repeated_output_api_renames_and_writes_shotlist_by_id(key, content, channel):
+    path = f"{content.pk}/channels"
+    created = api(key, "post", path, {"social_account_id": str(channel.pk), "output_format": "short_form"})
+    assert created.status_code == 200, created.content
+    outputs = created.json()["platform_posts"]
+    assert {pp["output_label"] for pp in outputs} == {"Instagram · Reel 1", "Instagram · Reel 2"}
+    first, second = sorted(outputs, key=lambda pp: pp["output_number"])
+    renamed = api(key, "patch", f"{path}/{second['id']}", {"name": "Intro Reel"})
+    assert renamed.status_code == 200, renamed.content
+    assert {pp["output_label"] for pp in renamed.json()["platform_posts"]} == {
+        "Instagram · Reel 1",
+        "Instagram · Intro Reel",
+    }
+    script = api(key, "get", f"{content.pk}/script").json()
+    assert [section["id"] for section in script["output_sections"]] == [first["id"], second["id"]]
+    assert script["output_sections"][1]["label"] == "Instagram · Intro Reel · IG"
+    for output, scene in ((first, "Street"), (second, "Studio")):
+        result = api(key, "post", f"{content.pk}/shotlist", {"text": scene, "platform_post_id": output["id"]})
+        assert result.status_code == 201, result.content
+        assert result.json()["item"]["platform_post_id"] == output["id"]
+    second_shotlist = api(key, "get", f"{content.pk}/shotlist?platform_post_id={second['id']}").json()
+    assert [item["text"] for item in second_shotlist["items"]] == ["Studio"]
+    assert (
+        api(key, "post", f"{content.pk}/shotlist", {"text": "Ambiguous", "output_format": "short_form"}).status_code
+        == 422
+    )
+
+
 def _concurrent_channel_request(key, method, path, data=None, pid_queue=None):
     try:
         reported = False

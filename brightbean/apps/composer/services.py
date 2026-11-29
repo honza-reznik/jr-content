@@ -35,6 +35,14 @@ def channel_removal_blocker(variant):
     """Shared preflight for every channel-removal entry point."""
     if apps.is_installed("apps.jrc_texts") and variant.jrc_texts.exists():
         return "caption history"
+    if apps.is_installed("apps.jrc_production"):
+        from apps.jrc_production.models import ShotlistItem, ShotlistVersion
+
+        if (
+            ShotlistItem.objects.filter(platform_post=variant).exists()
+            or ShotlistVersion.objects.filter(platform_post=variant).exists()
+        ):
+            return "shotlist"
     if apps.is_installed("apps.jrc_video"):
         from apps.jrc_video.models import ContentItem, VideoAsset
 
@@ -303,7 +311,11 @@ def create_post(
             raise ValueError(f"Media asset(s) not found in workspace {workspace.id}: {missing}")
 
     if status == "scheduled":
+        from .output_formats import channel_default, is_custom_format
+
         for account in accounts:
+            if is_custom_format(channel_default(account)):
+                raise ValueError("This channel's default output format is published manually.")
             reason = publish_blocker(account, media_types=usable_media_types(asset_map.values()))
             if reason:
                 raise ValueError(reason)
@@ -351,12 +363,15 @@ def create_post(
     return post
 
 
+@transaction.atomic
 def add_platform_post(post, account, *, status="draft", scheduled_at=None, override=None, output_format=""):
     """Create one explicitly selected copy; never infer a client's other channels.
 
     JR Content (P2-B14): ``output_format`` picks the output's format; empty means the platform default.
     """
-    from apps.composer.models import PlatformPost
+    from django.db.models import Max
+
+    from apps.composer.models import PlatformPost, Post
 
     if account.workspace_id != post.workspace_id:
         raise ValueError("Choose a channel of this client.")
@@ -365,11 +380,18 @@ def add_platform_post(post, account, *, status="draft", scheduled_at=None, overr
     output_format = output_format or channel_default(account)
     if output_format not in channel_formats(account):
         raise ValueError("Choose a format this channel offers.")
+    Post.all_objects.select_for_update().only("pk").get(pk=post.pk)
+    siblings = PlatformPost.all_objects.filter(post=post, social_account=account, output_format=output_format)
+    latest_number = siblings.aggregate(latest=Max("output_number"))["latest"]
+    if latest_number == 0:
+        siblings.update(output_number=1)
+        latest_number = 1
     override = override or {}
     return PlatformPost.objects.create(
         post=post,
         social_account=account,
         output_format=output_format,
+        output_number=0 if latest_number is None else latest_number + 1,
         status=status,
         scheduled_at=scheduled_at,
         platform_specific_title=override.get("title"),
@@ -379,6 +401,7 @@ def add_platform_post(post, account, *, status="draft", scheduled_at=None, overr
 
 
 # JR Content: přidáno 2026-11-14 (blok P2-B14), AGPL-3.0.
+@transaction.atomic
 def account_copy(post, account, defaults=None):
     """``(copy, created)`` for upstream paths that know one copy per channel (old composer, CSV import).
 
@@ -386,13 +409,10 @@ def account_copy(post, account, defaults=None):
     would fail on the second one. These paths keep working on the channel's first output (formats in
     display order) and create the platform's default output only when the channel has none.
     """
-    from apps.composer.models import PlatformPost
+    from apps.composer.models import PlatformPost, Post
 
-    from .output_formats import format_sort_key
-
-    existing = sorted(
-        PlatformPost.objects.filter(post=post, social_account=account), key=lambda pp: format_sort_key(pp.output_format)
-    )
+    Post.all_objects.select_for_update().only("pk").get(pk=post.pk)
+    existing = sorted(PlatformPost.objects.filter(post=post, social_account=account), key=lambda pp: pp.output_sort_key)
     if existing:
         return existing[0], False
     return PlatformPost.objects.create(post=post, social_account=account, **(defaults or {})), True
@@ -480,7 +500,13 @@ PLANNABLE_STATUSES = frozenset({"draft", "approved"})
 
 def copies_to_schedule(post):
     """The channel copies of ``post`` a schedule request moves to ``scheduled`` (P1-B32)."""
-    return [pp for pp in post.platform_posts.all() if pp.status in PLANNABLE_STATUSES]
+    from .output_formats import is_custom_format
+
+    return [
+        pp
+        for pp in post.platform_posts.all()
+        if pp.status in PLANNABLE_STATUSES and not is_custom_format(pp.output_format)
+    ]
 
 
 def clone_post(post, *, author=None):
@@ -516,6 +542,8 @@ def clone_post(post, *, author=None):
                         post=new_post,
                         social_account=pp.social_account,
                         output_format=pp.output_format,  # JR Content (P2-B14): the copy keeps its format
+                        output_number=pp.output_number,
+                        output_name=pp.output_name,
                         status="draft",
                         platform_specific_title=pp.platform_specific_title,
                         platform_specific_caption=pp.platform_specific_caption,
@@ -645,6 +673,10 @@ def require_publishable(platform_post, *, media_types=None) -> None:
     ``media_types`` lets a caller checking many rows answer it for all of them
     in one query (``media_types_by_post``) instead of one per row.
     """
+    from .output_formats import is_custom_format
+
+    if is_custom_format(platform_post.output_format):
+        raise ValueError("This output format is published manually.")
     if media_types is None:
         media_types = post_media_types(platform_post.post)
     reason = publish_blocker(

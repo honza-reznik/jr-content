@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Prefetch, Q, QuerySet
+from django.db.models import Exists, OuterRef, Prefetch, Q, QuerySet
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
@@ -18,6 +18,7 @@ from django.views.decorators.http import require_POST
 from apps.common.validators import is_valid_hex_color
 from apps.composer.managers import with_content_item_counts
 from apps.composer.models import ContentCategory, PlatformPost, Post
+from apps.composer.output_formats import is_custom_format
 from apps.jrc_thumbnails.models import ChannelThumbnail
 from apps.jrc_ui.undo import undo_token
 from apps.members.access import effective_workspace_membership
@@ -682,7 +683,10 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
                     to_attr="thumbnail_previews",
                 )
             )
-            .annotate(effective_at=Coalesce("scheduled_at", "post__scheduled_at"))
+            .annotate(
+                effective_at=Coalesce("scheduled_at", "post__scheduled_at"),
+                output_in_queue=Exists(QueueEntry.objects.filter(platform_post_id=OuterRef("pk"))),
+            )
             .order_by("effective_at", "-post__created_at")
         )
         platform_posts = _apply_pp_publish_filters(platform_posts, request)
@@ -1680,6 +1684,8 @@ def bulk_platform_action(request, workspace_id):
         # the bar keeps the selection on failure so they can be deselected.
         # Rows already ``scheduled`` are left alone — they were committed
         # before, and publishing now only moves them in time.
+        if any(is_custom_format(pp.output_format) for pp in pps):
+            return JsonResponse({"error": "Custom output formats are published manually."}, status=400)
         promoting = [pp for pp in pps if promotes_to_scheduled(pp)]
         media_by_post = media_types_by_post({pp.post_id for pp in promoting})
         blocked = []
@@ -2034,7 +2040,7 @@ def queue_detail(request, workspace_id, queue_id):
     # Slot datetime is the source of truth for order now (positions can be sparse
     # after gap-fills); show entries chronologically, unslotted ones last.
     entries = (
-        queue.entries.select_related("post__author")
+        queue.entries.select_related("post__author", "platform_post__social_account__jrc_channel")
         .prefetch_related("post__platform_posts__social_account")
         .order_by(F("assigned_slot_datetime").asc(nulls_last=True), "position")
     )
@@ -2100,12 +2106,12 @@ def queue_entry_remove(request, workspace_id, queue_id, entry_id):
         .first()
     )
     if entry is not None:
-        from .services import AmbiguousOutputError, _platform_post_for, remove_from_queue
+        from .services import AmbiguousOutputError, entry_output, remove_from_queue
 
         # Removing an entry takes its post out of the plan (P1-B36): same rule as bulk Draft. An entry
         # whose channel copy is not planned (any more) takes nothing out of the plan (P1-B37).
         try:
-            copy = _platform_post_for(entry.post, entry.queue.social_account)
+            copy = entry_output(entry)
         except AmbiguousOutputError as exc:  # JR Content (P2-B14): which output it plans is unknown
             return JsonResponse({"error": str(exc)}, status=400)
         if (

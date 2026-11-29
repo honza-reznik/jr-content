@@ -99,7 +99,7 @@ def output_tabs(outputs, selected, tab, return_to):
     for output in outputs:
         account = output.social_account
         platform = "instagram" if account.platform == "instagram_login" else account.platform
-        group = (platform, output.format_name)
+        group = (platform, output.display_name)
         name = account.jrc_channel_name or account.jrc_platform_name
         accounts[output.pk] = (group, name)
         groups[group] += 1
@@ -119,7 +119,7 @@ def output_tabs(outputs, selected, tab, return_to):
             {
                 "id": output.pk,
                 "account": account,
-                "format": output.format_name,
+                "format": output.display_name,
                 "qualifier": qualifier,
                 "title": output.output_title,
                 "selected": output == selected,

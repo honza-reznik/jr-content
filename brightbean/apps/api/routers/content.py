@@ -45,6 +45,7 @@ from apps.jrc_production.services import (
     move_refusal,
     pipeline_stage,
     remove_content_channel,
+    rename_output,
 )
 from apps.jrc_texts import services as text_services
 from apps.jrc_texts.content import MAX_CONTENT_BYTES
@@ -159,12 +160,20 @@ def _saved_versions(document):
 # ---------------------------------------------------------------------------
 
 
+class ScriptOutputSection(Schema):
+    id: uuid.UUID
+    label: str
+
+
 class ScriptResponse(Schema):
     post_id: uuid.UUID
     can_edit: bool = Field(description="Whether this key may write a new version.")
     version: VersionInfo | None = Field(description="The newest (or requested) saved version; null before the first.")
     markdown: str | None = Field(description="The text of `version` as Markdown.")
     versions: list[VersionInfo] = Field(description="All saved versions, newest first.")
+    output_sections: list[ScriptOutputSection] = Field(
+        default_factory=list, description="Script headings for active outputs, identified by output UUID."
+    )
 
 
 class ScriptWrite(Schema):
@@ -194,6 +203,9 @@ def _script_response(post, membership, selected_id=None, *, kind=TextDocument.Ki
         version=_version_info(shown) if shown else None,
         markdown=shown.text if shown else None,
         versions=[_version_info(v) for v in versions],
+        output_sections=[
+            ScriptOutputSection(id=row["id"], label=row["label"]) for row in text_services.script_output_sections(post)
+        ] if kind == TextDocument.Kind.SCRIPT else [],
     )
 
 
@@ -313,6 +325,7 @@ class CaptionResponse(Schema):
     social_account_id: uuid.UUID
     platform: str
     output_format: str = Field("", description="The output's format (long_form, short_form, story, post).")
+    output_label: str = ""
     can_edit: bool
     char_limit: int
     char_count: int = Field(description="Length by the channel's own counting rules (emoji = 1, LinkedIn escapes).")
@@ -365,6 +378,7 @@ def _caption_response(post, variant, membership) -> CaptionResponse:
         social_account_id=account.pk,
         platform=account.platform,
         output_format=variant.output_format,
+        output_label=variant.output_label,
         can_edit=text_services.can_edit_text(post, membership),
         char_limit=account.char_limit,
         char_count=account.caption_wire_length(text),
@@ -603,7 +617,13 @@ def _comment_info(comment) -> CommentInfo:
         section=comment_services.section_key(comment)[0],
         version_revision=comment.text_version.revision if comment.text_version_id else None,
         document_id=comment.text_version.document_id if comment.text_version_id else None,
-        platform_post_id=comment.text_version.document.platform_post_id if comment.text_version_id else None,
+        platform_post_id=(
+            comment.text_version.document.platform_post_id
+            if comment.text_version_id
+            else comment.shotlist_version.platform_post_id
+            if comment.shotlist_version_id
+            else None
+        ),
         output_format=comment.shotlist_version.output_format if comment.shotlist_version_id else "",
         text_version_id=comment.text_version_id,
         shotlist_version_id=comment.shotlist_version_id,
@@ -694,8 +714,8 @@ class ChannelWrite(Schema):
     social_account_id: uuid.UUID = Field(description="Enabled client channel in the key's account allowlist.")
     output_format: str = Field(
         "",
-        description="Format of the new output (long_form, short_form, story, post); empty = the channel default. "
-        "One channel may carry one output per format.",
+        description="Enabled built-in or custom format ID. Empty uses the channel default. "
+        "Each call adds an independent output.",
     )
 
 
@@ -737,4 +757,22 @@ def channel_remove(request, post_id: uuid.UUID, platform_post_id: uuid.UUID):
             remove_content_channel(post, platform_post_id, request.user)
         post.refresh_from_db()
         log_audit_entry(request, action="content.channel.remove", target_id=post.id, status_code=200)
+        return _post_to_response(request, post)
+
+
+class OutputRename(Schema):
+    name: str = Field(max_length=100, description="Output name. Send an empty string to restore its automatic name.")
+
+
+@router.patch("/{post_id}/channels/{platform_post_id}", response=PostResponse, summary="Rename one output")
+def channel_rename(request, post_id: uuid.UUID, platform_post_id: uuid.UUID, payload: OutputRename):
+    enforce_http_rate_limits(request, is_write=True)
+    _require_perm(request, "create_posts")
+    with transaction.atomic():
+        post = _post(request, post_id, lock=True)
+        _variant(request, post, platform_post_id)
+        with _http_errors():
+            rename_output(post, platform_post_id, request.user, payload.name, membership=_membership(request, post))
+        post.refresh_from_db()
+        log_audit_entry(request, action="content.channel.rename", target_id=post.id, status_code=200)
         return _post_to_response(request, post)

@@ -17,7 +17,7 @@ from ninja.errors import HttpError
 
 from apps.api.limits import enforce_http_rate_limits
 from apps.api.middleware import log_audit_entry
-from apps.api.routers.content import _http_errors, _iso, _membership, _post, _require_write_key
+from apps.api.routers.content import _http_errors, _iso, _membership, _post, _require_write_key, _variant
 from apps.jrc_production import shotlist as shotlist_services
 from apps.jrc_production.models import ShotlistItem
 
@@ -31,6 +31,7 @@ class ShotlistItemInfo(Schema):
     note: str
     is_done: bool
     position: int = Field(description="0-based place in the list.")
+    platform_post_id: uuid.UUID | None = Field(None, description="Output this shot belongs to.")
     output_format: str = Field(
         "",
         description="Format whose shotlist the item is on (long_form, short_form, story, post); empty = the first list.",
@@ -51,8 +52,9 @@ class ShotlistResponse(Schema):
 class ShotlistItemCreate(Schema):
     text: str = Field(description="What needs to be shot or created.", min_length=1, max_length=300)
     note: str = Field("", description="Optional note.", max_length=1000)
+    platform_post_id: uuid.UUID | None = Field(None, description="Specific output to add the item to.")
     output_format: str = Field(
-        "", description="Format of the content whose shotlist gets the item; empty = the first list.", max_length=20
+        "", description="Legacy selector for a format with one output. Empty selects the first list.", max_length=40
     )
 
 
@@ -71,15 +73,16 @@ def _info(item: ShotlistItem) -> ShotlistItemInfo:
         note=item.note,
         is_done=item.is_done,
         position=item.position,
+        platform_post_id=item.platform_post_id,
         output_format=item.output_format,
         updated_by=(item.updated_by.display_name or item.updated_by.email) if item.updated_by else None,
         updated_at=_iso(item.updated_at) if item.updated_by else None,
     )
 
 
-def _response(post, membership, item_id=None) -> ShotlistResponse:
+def _response(post, membership, item_id=None, *, output_id=None) -> ShotlistResponse:
     shotlist_services.ensure_thumbnail_item(post)
-    items = shotlist_services.items_for(post)
+    items = shotlist_services.items_for(post, str(output_id) if output_id else None)
     done, total = shotlist_services.progress(items)
     infos = [_info(item) for item in items]
     return ShotlistResponse(
@@ -115,12 +118,14 @@ def _not_found(exc):
     operation_id="get_shotlist",
     summary="Read the shotlist (items, order and progress)",
 )
-def shotlist_get(request, post_id: uuid.UUID):
+def shotlist_get(request, post_id: uuid.UUID, platform_post_id: uuid.UUID | None = None):
     """Every member of the workspace may read, clients and viewers included."""
     enforce_http_rate_limits(request, is_write=False)
     post = _post(request, post_id)
     membership = _membership(request, post)
-    result = _response(post, membership)
+    if platform_post_id:
+        _variant(request, post, platform_post_id)
+    result = _response(post, membership, output_id=platform_post_id)
     log_audit_entry(request, action="shotlist.read", target_id=post.id, status_code=200)
     return result
 
@@ -137,6 +142,8 @@ def shotlist_add(request, post_id: uuid.UUID, payload: ShotlistItemCreate):
     _require_write_key(request)
     with transaction.atomic():
         post, membership = _writer(request, post_id)
+        if payload.platform_post_id:
+            _variant(request, post, payload.platform_post_id)
         with _http_errors():
             item = shotlist_services.add_item(
                 post,
@@ -144,7 +151,7 @@ def shotlist_add(request, post_id: uuid.UUID, payload: ShotlistItemCreate):
                 payload.text,
                 payload.note,
                 membership=membership,
-                output_format=payload.output_format,
+                output_format=str(payload.platform_post_id) if payload.platform_post_id else payload.output_format,
             )
         result = _response(post, membership, item.pk)
     log_audit_entry(request, action="shotlist.create", target_id=item.id, status_code=201)

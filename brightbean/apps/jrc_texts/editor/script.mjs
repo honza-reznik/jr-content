@@ -3,6 +3,7 @@ import { Placeholder } from '@tiptap/extensions'
 import { editorExtensions } from './extensions.mjs'
 import { renderVersions as versionTiles, compareVersions, syncVersionComments, versionLabel, versionDate as date } from './version-controls.mjs'
 import { mountCaptions } from './captions.mjs'
+import { syncOutputSections } from './output-sections.mjs'
 
 // Script and Concept tabs (P1-B08). P2-B08: the text is edited right in place and saves automatically
 // (window.jrcAutosave, jrc_production/autosave.js); the server applies the version rule: the first edit
@@ -24,13 +25,15 @@ function mount(panel) {
 
   const editable = () => !!state?.can_edit && !selected && !busy && !destroyed
   const sections = panel.querySelector('#script-sections')
+  const outputs = sections ? JSON.parse(panel.querySelector('#script-output-data').textContent) : []
   // Created before the editor: TipTap may report its first transaction while being constructed.
   const saver = autosave.create({
     root: panel,
     status: $('status'),
     async send() {
       const result = await autosave.postJSON(panel.dataset.url, {
-        action: 'autosave', base, revision, device, content: editor.getJSON(),
+        action: 'autosave', base, revision, device,
+        content: sections ? syncOutputSections(editor.getJSON(), outputs) : editor.getJSON(),
       }, panel)
       const saved = result.saved || {}
       if (saved.version) { base = saved.version.id; revision = saved.version.revision }
@@ -69,23 +72,21 @@ function mount(panel) {
     },
   })
 
-  // P2-B14: content with several formats keeps one script with a section (a heading) per format.
-  // "+ Short form" adds the heading at the end; a format whose heading is already there is marked done.
-  // ``current`` comes from TipTap's transaction while the editor is still being constructed.
   function renderSections(current) {
     if (!sections || !current) return
-    sections.hidden = !editable()
-    const headings = new Set()
-    current.state.doc.descendants(node => {
-      if (node.type.name === 'heading') headings.add(node.textContent.trim().toLowerCase())
+    const entries = []
+    current.state.doc.forEach(node => {
+      if (node.type.name !== 'heading' || !node.attrs.outputId) return
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.dataset.output = node.attrs.outputId
+      button.textContent = node.textContent
+      entries.push(button)
     })
-    for (const button of sections.querySelectorAll('[data-script-section]')) {
-      const label = button.dataset.scriptSection
-      const present = headings.has(label.toLowerCase())
-      button.disabled = present
-      button.textContent = `${present ? '✓' : '+'} ${label}`
-      button.setAttribute('aria-label', present ? `${label} section is in the script` : `Add a ${label} section at the end`)
-    }
+    const list = sections.querySelector('.script-sections-actions')
+    if (entries.map(button => button.dataset.output + button.textContent).join('\n')
+        !== [...list.children].map(button => button.dataset.output + button.textContent).join('\n')) list.replaceChildren(...entries)
+    sections.hidden = !entries.length
   }
 
   function message(text, tone = 'info') {
@@ -182,7 +183,8 @@ function mount(panel) {
     const latest = state.versions.find(version => version.id === state.latest)
     base = latest ? latest.id : null
     revision = latest ? latest.revision : 0
-    editor.commands.setContent(state.shown?.content || empty, { emitUpdate: false })
+    const content = state.shown?.content || empty
+    editor.commands.setContent(sections ? syncOutputSections(content, outputs) : content, { emitUpdate: false })
     $('editor').setAttribute('aria-busy', 'false')
     $('message').textContent = selected ? 'Reading an older saved version. Choose “Back to latest” to keep editing.'
       : (state.can_edit ? 'Click in the text to edit. Changes save automatically.' : 'Read only. You can browse saved versions.')
@@ -267,17 +269,13 @@ function mount(panel) {
     for (const trigger of $('toolbar').querySelectorAll('[data-palette]')) trigger.setAttribute('aria-expanded', 'false')
   })
   if (sections) on(sections, 'click', event => {
-    const button = event.target.closest('[data-script-section]')
-    if (!button || button.disabled || !editable()) return
-    // An empty script becomes the section itself, without an empty line above it.
-    const where = editor.isEmpty ? { from: 0, to: editor.state.doc.content.size } : editor.state.doc.content.size
-    editor.chain()
-      .insertContentAt(where, [
-        { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: button.dataset.scriptSection }] },
-        { type: 'paragraph' },
-      ])
-      .focus('end')
-      .run()
+    const button = event.target.closest('button[data-output]')
+    if (!button) return
+    const target = panel.querySelector(`#script-output-${button.dataset.output}`)
+    if (!target) return
+    target.tabIndex = -1
+    target.focus({ preventScroll: true })
+    target.scrollIntoView({ block: 'start' })
   })
   // "Use as script draft" leaves the page: the concept reaches the server first.
   const toScript = panel.querySelector('.script-to-script')

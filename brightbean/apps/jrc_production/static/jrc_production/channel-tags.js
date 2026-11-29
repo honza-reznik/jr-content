@@ -175,7 +175,7 @@
     box.addEventListener("click", (event) => {
         const option = event.target.closest("#channel-options [role=option]");
         if (option) { add(option); return; }
-        if (event.target.closest("#channel-options, .channel-tag-remove")) return;
+        if (event.target.closest("#channel-options, .channel-tag-remove, .channel-tag-rename")) return;
         if (event.target.closest("[data-channel-field].is-editable")) open();
     });
     box.addEventListener("pointerover", event => {

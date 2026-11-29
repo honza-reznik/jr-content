@@ -8,6 +8,6 @@ kanál a název obsahu; otevře souhrn obsahu jen ke čtení. Context: pp (Platf
     <span class="w-4 h-4 rounded flex items-center justify-center pi-{{ pp.social_account.platform }} flex-shrink-0 text-white">
         {% include "jrc_channels/icon.html" with account=pp.social_account calendar_icon=True %}
     </span>
-    {# P2-B14: each output is its own chip; the format is part of its name. #}<span class="font-semibold flex-shrink-0">{{ pp.format_name }}</span>
+    <span class="font-semibold truncate">{{ pp.display_name }}</span>
     <span class="truncate">{{ pp.post.title|default:pp.post.caption_snippet|truncatechars:40 }}</span>
 </a>

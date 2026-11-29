@@ -274,7 +274,7 @@ def download_filename(thumbnail):
         slugify(thumbnail.post.title or "", allow_unicode=False)[:80] or "content",
         # P2-B14: the output's format too, as one channel may carry several outputs (…-youtube-shorts-…).
         slugify(
-            f"{account.get_platform_display()}-{thumbnail.platform_post.format_name}-{account.account_name}",
+            f"{account.get_platform_display()}-{thumbnail.platform_post.display_name}-{account.account_name}",
             allow_unicode=False,
         )[:80]
         or "channel",

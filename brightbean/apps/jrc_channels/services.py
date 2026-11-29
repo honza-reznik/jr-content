@@ -35,16 +35,39 @@ def _confirm_image_restriction(account, output_format, confirmed_outputs):
 
 
 @transaction.atomic
-def change_channel_format(account, action, value, *, allows_images=None, confirmed_outputs=None):
+def change_channel_format(account, action, value, *, allows_images=None, confirmed_outputs=None, name=""):
     """Serialize changes on the profile also locked by output creation; never leave it empty."""
-    from apps.composer.output_formats import channel_settings, default_allows_images, formats_for
+    from apps.composer.models import PlatformPost
+    from apps.composer.output_formats import (
+        CUSTOM_FORMAT_PREFIX,
+        channel_formats,
+        channel_settings,
+        default_allows_images,
+        formats_for,
+    )
 
     profile = ChannelProfile.objects.select_for_update().get(social_account=account)
     rows = list(channel_settings(profile.social_account))
-    if value not in formats_for(account.platform):
-        raise ValidationError("Choose a format supported by this platform.")
+    removed = [row for row in channel_settings(profile.social_account, include_removed=True) if row.get("removed")]
     index = next((i for i, row in enumerate(rows) if row["format"] == value), None)
-    if action == "add" and index is None:
+    if action in {"add_custom", "rename_custom"}:
+        if action == "rename_custom" and (index is None or "name" not in rows[index]):
+            raise ValidationError("Choose an enabled custom format.")
+        name = (name or "").strip()
+        if not name or len(name) > 100:
+            raise ValidationError("Enter a format name of 1–100 characters.")
+        names = {**formats_for(account.platform), **channel_formats(profile.social_account)}
+        if any(label.casefold() == name.casefold() for key, label in names.items() if key != value):
+            raise ValidationError("This channel already has a format with that name.")
+        if action == "add_custom":
+            rows.append(
+                {"format": CUSTOM_FORMAT_PREFIX + uuid4().hex, "name": name, "allows_images": bool(allows_images)}
+            )
+        else:
+            rows[index]["name"] = name
+    elif action == "add" and index is None:
+        if value not in formats_for(account.platform):
+            raise ValidationError("Choose a format supported by this platform.")
         rows.append(
             {"format": value, "allows_images": default_allows_images(value) if allows_images is None else allows_images}
         )
@@ -53,7 +76,15 @@ def change_channel_format(account, action, value, *, allows_images=None, confirm
     elif action == "remove":
         if len(rows) == 1:
             raise ValidationError("A channel must have at least one format.")
-        _confirm_image_restriction(account, value, confirmed_outputs)
+        row = rows[index]
+        if "name" in row:
+            count = PlatformPost.all_objects.filter(social_account=account, output_format=value).count()
+            if count and str(count) != confirmed_outputs:
+                raise FormatChangeConfirmationError(count)
+            if count:
+                removed.append({**row, "removed": True})
+        else:
+            _confirm_image_restriction(account, value, confirmed_outputs)
         rows.pop(index)
     elif action == "default":
         rows.insert(0, rows.pop(index))
@@ -67,7 +98,7 @@ def change_channel_format(account, action, value, *, allows_images=None, confirm
         rows[index] = {**rows[index], "allows_images": bool(allows_images)}
     elif action != "add":
         raise ValidationError("Choose a valid format action.")
-    profile.output_formats = rows
+    profile.output_formats = rows + removed
     profile.save(update_fields=["output_formats", "updated_at"])
     account._state.fields_cache.pop("jrc_channel", None)
     return profile

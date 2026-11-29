@@ -21,6 +21,8 @@ class _SecureClient(Client):
 
 MCP_URL = "/api/v1/mcp/"
 CONTENT_TOOLS = {
+    "jrc_add_output",
+    "jrc_rename_output",
     "jrc_get_script",
     "jrc_save_script",
     "jrc_get_concept",
@@ -31,6 +33,41 @@ CONTENT_TOOLS = {
     "jrc_add_comment",
     "jrc_get_stage",
 }
+
+
+@pytest.mark.django_db
+def test_mcp_adds_and_renames_one_repeated_output(owner_client, owner):
+    from apps.jrc_channels.models import ChannelProfile
+
+    _, _, _, account, post, first = owner
+    ChannelProfile.objects.create(social_account=account)
+    added = _result(
+        _call(
+            owner_client,
+            "jrc_add_output",
+            {
+                "post_id": str(post.pk),
+                "social_account_id": str(account.pk),
+                "output_format": first.output_format,
+            },
+        )
+    )
+    second_id = added["output_id"]
+    assert second_id != str(first.pk)
+    renamed = _result(
+        _call(
+            owner_client,
+            "jrc_rename_output",
+            {
+                "post_id": str(post.pk),
+                "platform_post_id": second_id,
+                "name": "Second cut",
+            },
+        )
+    )
+    outputs = {output["id"]: output for output in renamed["platform_posts"]}
+    assert outputs[str(first.pk)]["output_number"] == 1
+    assert outputs[second_id]["output_name"] == "Second cut"
 
 
 def _rpc(method, params=None):

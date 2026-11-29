@@ -111,9 +111,8 @@ class ShotlistItem(models.Model):
     note = models.TextField(blank=True, default="", max_length=1000)
     is_done = models.BooleanField(default=False)
     position = models.PositiveIntegerField(default=0)
-    # P2-B14: the format whose shotlist the item is on (long form, short form…); empty = the first list
-    # (content without outputs, and the automatic thumbnail item shared by all formats).
-    output_format = models.CharField(max_length=20, blank=True, default="")
+    output_format = models.CharField(max_length=40, blank=True, default="")
+    platform_post = models.ForeignKey("composer.PlatformPost", on_delete=models.CASCADE, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
@@ -219,11 +218,12 @@ class VideoDeletionRequest(models.Model):
 
 
 class ShotlistVersion(models.Model):
-    """Immutable snapshot of a format's shotlist, used by version comments (P2-B16)."""
+    """Immutable shotlist snapshot, used by version comments."""
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     post = models.ForeignKey("composer.Post", on_delete=models.CASCADE, related_name="shotlist_versions")
-    output_format = models.CharField(max_length=20, blank=True, default="")
+    output_format = models.CharField(max_length=40, blank=True, default="")
+    platform_post = models.ForeignKey("composer.PlatformPost", on_delete=models.CASCADE, null=True, blank=True)
     number = models.PositiveIntegerField()
     content = models.JSONField(default=list)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -231,5 +231,10 @@ class ShotlistVersion(models.Model):
     class Meta:
         ordering = ["number"]
         constraints = [
-            models.UniqueConstraint(fields=["post", "output_format", "number"], name="shotlist_version_number"),
+            models.UniqueConstraint(fields=["platform_post", "number"], name="shotlist_output_version_number"),
+            models.UniqueConstraint(
+                fields=["post", "output_format", "number"],
+                condition=models.Q(platform_post__isnull=True),
+                name="shotlist_legacy_version_number",
+            ),
         ]
