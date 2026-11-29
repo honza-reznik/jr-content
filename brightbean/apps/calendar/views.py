@@ -1540,7 +1540,7 @@ def _calendar_target_datetime(request, workspace, outputs, now):
         wall_time = datetime.combine(target_day, source.astimezone(tz).time())
         with timezone.override(tz):
             target_dt = from_current_timezone(wall_time)
-        if is_published_date_correction(outputs[0]):
+        if target_day == local_now.date() and is_published_date_correction(outputs[0]):
             # P2-B45: a published output moved to today keeps its time unless that is still ahead;
             # the correction never moves the publication into the future.
             return min(target_dt, now.replace(second=0, microsecond=0))
