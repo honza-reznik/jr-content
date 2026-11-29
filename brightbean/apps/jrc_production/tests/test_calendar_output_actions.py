@@ -7,7 +7,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.calendar.services import create_default_queue_and_slots
-from apps.composer.models import PlatformPost, Post
+from apps.composer.models import PlatformPost
 from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production.services import create_content
 from apps.members.models import CustomRole, OrgMembership, WorkspaceMembership
@@ -211,7 +211,8 @@ def test_client_changes_existing_output_date_without_changing_workflow(
     header = reverse("jrc_production:proposed_date", args=[workspace.pk, post.pk])
     assert client.post(header, {"proposed_publish_at": new.strftime("%Y-%m-%dT%H:%M")}).status_code == 403
     sibling = PlatformPost.objects.get(pk=sibling.pk)
-    assert sibling.publication_timing.at is None
+    # A draft sibling still shows the content's schedule cache (``Post.scheduled_at``), never a Target date.
+    assert sibling.publication_timing.at == (old if status == "scheduled" else None)
 
     data = {"platform_post": reel.pk, "scheduled_at": "2035-05-11T13:30"}
     publish = f"{detail}?tab=publish&output={reel.pk}"

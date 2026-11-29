@@ -243,7 +243,9 @@ def _ready(workspace, user, title, outputs_and_dates):
     channel = create_manual_channel(workspace, "instagram", f"Instagram {title}")
     post = create_content(workspace, title, user, social_account_ids=[channel.pk])
     first = post.platform_posts.get()
-    outputs = [first] + [add_content_channel(post, channel.pk, user, first.output_format) for _ in outputs_and_dates[1:]]
+    outputs = [first] + [
+        add_content_channel(post, channel.pk, user, first.output_format) for _ in outputs_and_dates[1:]
+    ]
     for output, when in zip(outputs, outputs_and_dates, strict=True):
         PlatformPost.objects.filter(pk=output.pk).update(status="scheduled", scheduled_at=when)
     PostProduction.objects.filter(post=post).update(stage="editing")
@@ -383,14 +385,14 @@ def test_migration_gives_outputs_the_content_date_they_followed(workspace, user)
     try:
         executor.migrate(old)
         apps = executor.loader.project_state(old).apps
-        HistoricalPost = apps.get_model("composer", "Post")
-        HistoricalOutput = apps.get_model("composer", "PlatformPost")
-        post = HistoricalPost.objects.create(workspace_id=workspace.pk, title="Legacy", proposed_publish_at=proposal)
-        idea = HistoricalPost.objects.create(workspace_id=workspace.pk, title="Idea", proposed_publish_at=proposal)
-        planned_post = HistoricalPost.objects.create(workspace_id=workspace.pk, title="Planned", scheduled_at=planned)
+        historical_post = apps.get_model("composer", "Post")
+        historical_output = apps.get_model("composer", "PlatformPost")
+        post = historical_post.objects.create(workspace_id=workspace.pk, title="Legacy", proposed_publish_at=proposal)
+        idea = historical_post.objects.create(workspace_id=workspace.pk, title="Idea", proposed_publish_at=proposal)
+        planned_post = historical_post.objects.create(workspace_id=workspace.pk, title="Planned", scheduled_at=planned)
 
         def output(parent, account, number, **fields):
-            return HistoricalOutput.objects.create(
+            return historical_output.objects.create(
                 post_id=parent.pk,
                 social_account_id=account.pk,
                 output_format="reel" if account == instagram else "post",
