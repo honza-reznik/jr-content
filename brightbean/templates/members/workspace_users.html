@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}Workspace users · JR Content{% endblock %}
+{% block page_header %}{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'members/permissions.css' %}">{% endblock %}
+{% block content %}
+<section class="permission-page">
+  <header>
+    <div><h1>Workspace users</h1><p>{{ workspace.name }}{% if workspace.is_archived %} · Archived{% endif %}</p></div>
+    {% if matrix_url %}<a class="permission-button" href="{{ matrix_url }}">Permissions</a>{% endif %}
+  </header>
+  {% if error %}<p role="alert" class="permission-alert">{{ error }}</p>{% endif %}
+  {% if permissions.invite_workspace_users %}
+    <section class="permission-card">
+      <h2>Invite user</h2>
+      <form method="post" class="permission-form">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="invite">
+        <label>Email<input type="email" name="email" autocomplete="email" maxlength="254" required></label>
+        <label>Role<select name="role">{% for value, name in role_choices %}<option value="{{ value }}"{% if value == 'viewer' %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+        <button class="permission-button permission-button--primary">Send invitation</button>
+      </form>
+    </section>
+  {% endif %}
+  <div class="permission-scroll">
+    <table class="permission-table permission-users">
+      <thead><tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Role</th><th scope="col">Last activity</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+      <tbody>
+        {% for row in rows %}
+          <tr>
+            <td>{{ row.member.user.display_name }}{% if row.member.user_id == request.user.pk %} <span class="permission-muted">(you)</span>{% endif %}</td>
+            <td class="permission-user-email">{{ row.member.user.email }}</td>
+            <td>
+              {% if row.org_access %}<p class="permission-muted">{{ row.role_name }} · organization access</p>{% endif %}
+              {% if permissions.change_workspace_roles and not row.protected %}
+                <form method="post" class="permission-form">
+                  {% csrf_token %}
+                  <input type="hidden" name="action" value="change"><input type="hidden" name="member" value="{{ row.member.pk }}">
+                  <select name="role" aria-label="Role for {{ row.member.user.display_name }}">
+                    {% for value, name in role_choices %}<option value="{{ value }}"{% if value == row.role %} selected{% endif %}>{{ name }}</option>{% endfor %}
+                  </select>
+                  <button class="permission-button">Save role</button>
+                </form>
+              {% elif not row.org_access %}{{ row.role_name }}{% endif %}
+            </td>
+            <td>{% if row.member.user.last_login %}{{ row.member.user.last_login|date:"j M Y, H:i" }}{% else %}Never signed in{% endif %}</td>
+            <td>
+              {% if permissions.remove_workspace_users and not row.protected %}
+                <form method="post" x-data @submit.prevent="$refs.confirm.showModal()">
+                  {% csrf_token %}
+                  <input type="hidden" name="action" value="remove"><input type="hidden" name="member" value="{{ row.member.pk }}">
+                  <button class="permission-button permission-button--danger">Remove</button>
+                  <dialog x-ref="confirm" class="permission-card" aria-label="Confirm removal">
+                    <p>Remove <strong>{{ row.member.user.display_name }}</strong> from {{ workspace.name }}?</p>
+                    <div class="permission-toolbar">
+                      <button class="permission-button" type="button" @click="$refs.confirm.close()">Cancel</button>
+                      <button class="permission-button permission-button--danger" type="button" @click="$el.closest('form').submit()">Remove user</button>
+                    </div>
+                  </dialog>
+                </form>
+              {% endif %}
+            </td>
+          </tr>
+        {% empty %}
+          <tr><td colspan="5">No users are assigned to this workspace.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if pending %}
+    <section class="permission-card">
+      <h2>Pending invitations</h2>
+      <ul>
+        {% for item in pending %}
+          <li class="permission-user-email">{{ item.invite.email }} · {{ item.role }} · {% if item.invite.last_sent_at %}Sent{% else %}Delivery pending{% endif %}</li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+</section>
+{% endblock %}

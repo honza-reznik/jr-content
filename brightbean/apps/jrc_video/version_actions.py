@@ -121,7 +121,7 @@ def manage_media_version(kind, version_id, user, *, permanently=False):
     versions = version_query(kind, items, trashed=True)
     post = version_item(versions.get(pk=version_id)).platform_post.post
     post = Post.objects.select_for_update().select_related("workspace").get(pk=post.pk)
-    if not can_manage_trash(content_membership(post.workspace, user), post):
+    if not can_manage_trash(content_membership(post.workspace, user), post, permanently=permanently):
         raise PermissionDenied("You cannot change versions in Trash.")
     version = versions.select_for_update(of=("self",)).get(pk=version_id)
     if permanently:

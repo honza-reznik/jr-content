@@ -438,11 +438,10 @@ def content_membership(workspace, user):
 
 
 def can_create_content(membership):
-    # Local content only. Do not grant clients upstream publishing/media permissions.
-    return is_client(membership) or membership.effective_permissions.get("create_posts", False)
+    return membership.effective_permissions.get("create_content", False)
 
 
-def can_decide(post, membership, statuses=None, *, approving=False):
+def can_decide(post, membership, statuses=None, *, approving=False, requesting_changes=False):
     """May this member approve or request changes right now (F7-B02)?
 
     One rule for both decisions, used by ``available_moves`` and the Approval card. Single-stage
@@ -458,7 +457,10 @@ def can_decide(post, membership, statuses=None, *, approving=False):
     if not statuses or not statuses <= {"pending_review", "pending_client", "approved"}:
         return False
     pending = statuses - {"approved"}
-    return bool(pending) and all(can_decide_at_step(membership, step, approving=approving) for step in pending)
+    return bool(pending) and all(
+        can_decide_at_step(membership, step, approving=approving, requesting_changes=requesting_changes)
+        for step in pending
+    )
 
 
 # P2-B23 (JRC-6): one rule says both whether a move is offered and, when it is not, why. Each
@@ -489,7 +491,8 @@ class _MoveFacts:
         self.statuses = {pp.status for pp in self.children}
         self.stage = pipeline_stage(post)
         permissions = membership.effective_permissions
-        self.may_create = can_create_content(membership)
+        self.may_create = permissions.get("create_posts", False) or is_client(membership)
+        self.may_move = permissions.get("move_stage", False)
         self.can_edit = self.may_create and (
             post.author_id == membership.user_id or permissions.get("edit_others_posts", False)
         )
@@ -498,6 +501,8 @@ class _MoveFacts:
     def allowed(self, stage):
         """The transitions the service authorizes (formerly the body of ``available_moves``)."""
         statuses, children, can_edit = self.statuses, self.children, self.can_edit
+        if (stage in ProductionStage.values or stage == PipelineStage.REVIEW) and not self.may_move:
+            return False
         if stage in ProductionStage.values:
             if self.planned_locked:
                 # P1-B36: back to a production stage turns planned copies into drafts (their time
@@ -639,6 +644,8 @@ def _move_refusal(facts, stage):
             f"Your role ({_role_name(membership)}) can view content but not change it. "
             "Ask an owner or a manager for a role that can edit content."
         )
+    if not facts.may_move:
+        return f"Your role ({_role_name(membership)}) cannot move content between stages."
     if not facts.can_edit:
         return (
             f"Only {_person(facts.post.author)} (the author) or someone who may edit other people's content "
@@ -766,12 +773,12 @@ def request_content_changes(post, user, comment, *, expected_stage):
     children = list(post.platform_posts.select_for_update(of=("self",)).order_by("pk"))
     if pipeline_stage(post) != expected_stage:
         raise ValidationError("This content changed. Refresh the page and try again.")
-    if not membership.effective_permissions.get("approve_posts", False):
+    if not membership.effective_permissions.get("request_changes", False):
         raise PermissionDenied("You cannot request changes for this content.")
     statuses = {pp.status for pp in children}
     if not statuses & {"pending_review", "pending_client"}:
         raise ValidationError("This content is not waiting for a decision.")
-    if not can_decide(post, membership, statuses):
+    if not can_decide(post, membership, statuses, requesting_changes=True):
         raise PermissionDenied("You cannot request changes at this step.")
     comment = (comment or "").strip()
     if not comment:

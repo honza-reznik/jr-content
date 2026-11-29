@@ -222,7 +222,7 @@ def context(request, *, write=False, post_required=True):
     # An unscoped GET can show an empty page for an account with no workspaces.
     if not can_view_trash(membership) and (membership or post_id or dialog or request.method == "POST"):
         raise Http404
-    if write and not can_manage_trash(membership):
+    if write and not (can_manage_trash(membership) or can_manage_trash(membership, permanently=True)):
         raise PermissionDenied("You can view Trash but cannot change it.")
     if post_id:
         try:
@@ -240,15 +240,19 @@ def context(request, *, write=False, post_required=True):
             for row in loader(membership, post_id or None):
                 if post_id and str(row["post"].pk) != post_id:
                     continue
-                cards.append(
-                    {**row, "type": key, "label": label, "can_manage": can_manage_trash(membership, row["post"])}
-                )
+                cards.append({
+                    **row, "type": key, "label": label,
+                    "can_manage": can_manage_trash(membership, row["post"]),
+                    "can_purge": can_manage_trash(membership, row["post"], permanently=True),
+                })
     cards.sort(key=lambda row: (row["date"], str(row["id"])), reverse=True)
     return {
         "cards": cards,
         "can_manage": can_manage_trash(membership),
         "can_manage_items": any(row["can_manage"] for row in cards),
+        "can_purge_items": any(row["can_purge"] for row in cards),
         "has_read_only_items": any(not row["can_manage"] for row in cards),
+        "has_non_purgeable_items": any(not row["can_purge"] for row in cards),
         "workspace": membership.workspace if membership else None,
         "trash_post": post_id,
         "trash_type": kind,
@@ -269,6 +273,7 @@ def panel(request, *, message="", error="", post_required=True):
                 "trashed_at": row["date"],
                 "trashed_by": row["actor"].display_name if row["actor"] else None,
                 "can_manage": row["can_manage"],
+                "can_purge": row["can_purge"],
             }
             for row in ctx["cards"]
         ]
@@ -312,7 +317,8 @@ def action(request):
     operation = data.get("action")
     if operation in {"restore_all", "empty"}:
         permanently = operation == "empty"
-        manageable = [row for row in ctx["cards"] if row["can_manage"]]
+        grant = "can_purge" if permanently else "can_manage"
+        manageable = [row for row in ctx["cards"] if row[grant]]
         if ctx["cards"] and not manageable:
             raise PermissionDenied("You cannot change these items in Trash.")
         failures = 0
@@ -344,7 +350,7 @@ def action(request):
     row = next((row for row in ctx["cards"] if row["type"] == kind and str(row["id"]) == item_id), None)
     if row is None:
         raise Http404
-    if not row["can_manage"]:
+    if not row["can_purge" if operation == "purge" else "can_manage"]:
         raise PermissionDenied("You cannot change this item in Trash.")
     try:
         notice = TRASH_TYPES[kind][2](item_id, request.user, permanently=operation == "purge")

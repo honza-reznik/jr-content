@@ -83,6 +83,16 @@ class _KeyMembership:
             key: bool(value and key_permissions.get(key, False))
             for key, value in membership.effective_permissions.items()
         }
+        from apps.members.permission_policy import ACTION_SCOPES
+
+        for action, scope in ACTION_SCOPES.items():
+            self.effective_permissions[action] = bool(
+                membership.effective_permissions.get(action, False) and key_permissions.get(scope, False)
+            )
+        if self.workspace_role not in {"client", "viewer"} and key_permissions.get("create_posts"):
+            self.effective_permissions["move_to_trash"] = bool(
+                membership.effective_permissions.get("move_to_trash", False)
+            )
 
 
 def _membership(request: HttpRequest, post) -> _KeyMembership:
@@ -721,7 +731,7 @@ def channel_add(request, post_id: uuid.UUID, payload: ChannelWrite):
     "/{post_id}/channels/{platform_post_id}",
     response=PostResponse,
     summary="Move one output to Trash, preserving its caption history, video, thumbnails and date",
-    description="Client keys need an explicit move_to_trash grant. Team keys can also use create_posts.",
+    description="The issuer needs Trash permission. Client keys need the move_to_trash scope.",
 )
 def channel_remove(request, post_id: uuid.UUID, platform_post_id: uuid.UUID):
     enforce_http_rate_limits(request, is_write=True)

@@ -203,7 +203,7 @@ def board_preferences(request, membership, stage_choices):
         "board_view_key": str(active.pk) if active else BUILTIN_VIEW,
         "board_view_unavailable": unavailable,
         "board_query_params": params,
-        "can_share_board_view": bool(membership and membership.workspace_role != "viewer"),
+        "can_share_board_view": bool(membership and membership.effective_permissions.get("share_board_views")),
         "advanced_filter_count": sum(
             bool(form.cleaned_data[key])
             for key in (
@@ -288,7 +288,7 @@ def save_preset(request):
         preset = BoardPreset(workspace_id=current.workspace_id, owner=request.user if scope == "personal" else None)
     else:
         preset = preset_for_key(visible_presets(current).filter(is_builtin=False), preset_id)
-    if preset.owner_id is None and current.workspace_role == "viewer":
+    if preset.owner_id is None and not current.effective_permissions.get("share_board_views"):
         return JsonResponse({"error": "You can only change your personal views."}, status=403)
 
     fields = []

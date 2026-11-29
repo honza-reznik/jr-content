@@ -15,7 +15,7 @@ from apps.workspaces.models import Workspace
 from . import services
 from .decorators import require_org_role
 from .middleware import activate_organization
-from .models import Invitation, OrgMembership, WorkspaceMembership
+from .models import CustomRole, Invitation, OrgMembership, WorkspaceMembership
 
 
 def _org_role_choices_for(membership):
@@ -266,8 +266,13 @@ def accept_invite(request, token):
     ws_display = []
     for a in invitation.workspace_assignments:
         try:
-            ws = Workspace.objects.get(id=a["workspace_id"])
-            ws_display.append({"name": ws.name, "role": a.get("role", "viewer")})
+            ws = Workspace.objects.get(id=a["workspace_id"], organization=invitation.organization)
+            role = a.get("role", "viewer")
+            if a.get("custom_role_id"):
+                role = CustomRole.objects.filter(
+                    organization=invitation.organization, pk=a["custom_role_id"]
+                ).values_list("name", flat=True).first() or role
+            ws_display.append({"name": ws.name, "role": role})
         except Workspace.DoesNotExist:
             pass
 

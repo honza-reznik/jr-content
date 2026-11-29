@@ -257,7 +257,7 @@ def manage_trash(thumbnail_id, user, *, permanently=False):
     thumbnail = ChannelThumbnail.all_objects.get(
         pk=thumbnail_id, post=post, trashed_at__isnull=False, platform_post__trashed_at__isnull=True
     )
-    if not can_manage_trash(member(post.workspace, user), post):
+    if not can_manage_trash(member(post.workspace, user), post, permanently=permanently):
         raise PermissionDenied("You cannot change thumbnails for this content.")
     if permanently:
         thumbnail.delete()

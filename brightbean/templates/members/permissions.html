@@ -1,0 +1,104 @@
+{% extends "layouts/settings.html" %}
+{% load static %}
+{% block title %}Permissions · JR Content{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'members/permissions.css' %}">{% endblock %}
+{% block content %}
+<section class="permission-page">
+  <header>
+    <div><h1>Permissions</h1><p>{{ organization.name }} · settings apply to every workspace</p></div>
+    <details class="permission-card">
+      <summary>+ New role</summary>
+      <form method="post" class="permission-form">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="create">
+        <label>Role name<input type="text" name="name" maxlength="100" required></label>
+        <label>Copy permissions from<select name="source">{% for value, name in role_choices %}<option value="{{ value }}"{% if value == 'viewer' %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+        <button class="permission-button permission-button--primary">Create role</button>
+      </form>
+    </details>
+  </header>
+  {% if error %}<p role="alert" class="permission-alert">{{ error }}</p>{% endif %}
+  <form method="post" class="permission-toolbar" id="permission-matrix">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="save">
+    <input type="hidden" name="revision" value="{{ revision }}">
+    {% for role in roles %}{% if role.key != 'owner' %}<input type="hidden" name="columns" value="{{ role.key }}">{% endif %}{% endfor %}
+    <p class="permission-muted">Owner rights are fixed. User management is available to organization owners, admins and workspace clients.</p>
+    <button class="permission-button permission-button--primary">Save permissions</button>
+  </form>
+  <div class="permission-scroll permission-scroll--matrix" tabindex="0" role="region" aria-label="Role permissions matrix">
+    <table class="permission-table permission-matrix">
+      <thead><tr><th scope="col">Action</th>{% for role in roles %}<th scope="col">{{ role.name }}</th>{% endfor %}</tr></thead>
+      {% for group, actions in groups %}
+        <tbody>
+          <tr class="permission-group"><th scope="rowgroup">{{ group }}</th>{% for role in roles %}<td></td>{% endfor %}</tr>
+          {% for label, cells in actions %}
+            <tr>
+              <th scope="row">{{ label }}</th>
+              {% for role, key, granted in cells %}
+                <td><label><input type="checkbox" name="{{ role.key }}.{{ key }}" form="permission-matrix" aria-label="{{ role.name }} · {{ label }}"{% if granted %} checked{% endif %}{% if role.key == 'owner' %} disabled{% endif %}></label></td>
+              {% endfor %}
+            </tr>
+          {% endfor %}
+        </tbody>
+      {% endfor %}
+    </table>
+  </div>
+  <section aria-label="Manage roles">
+    <h2>Manage roles</h2>
+    <div class="permission-roles">
+      {% for role in roles %}{% if role.key != 'owner' %}
+        <details class="permission-card">
+          <summary>{{ role.name }}</summary>
+          <div class="permission-role-tools">
+            {% if role.custom %}
+              <form method="post" class="permission-form">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="rename"><input type="hidden" name="role" value="{{ role.key }}">
+                <label>Role name<input type="text" name="name" value="{{ role.name }}" maxlength="100" required></label>
+                <button class="permission-button">Rename role</button>
+              </form>
+              <form method="post" class="permission-form" x-data @submit.prevent="$refs.confirm.showModal()">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="delete"><input type="hidden" name="role" value="{{ role.key }}">
+                {% if role.in_use %}
+                  <label>Transfer users and pending invitations to
+                    <select name="replacement" required>
+                      <option value="">Choose a role</option>
+                      {% for value, name in role.replacements %}<option value="{{ value }}">{{ name }}</option>{% endfor %}
+                    </select>
+                  </label>
+                {% endif %}
+                <button class="permission-button permission-button--danger">Delete role</button>
+                <dialog x-ref="confirm" class="permission-card" aria-label="Confirm role deletion">
+                  <p>Delete the role <strong>{{ role.name }}</strong>?</p>
+                  <div class="permission-toolbar">
+                    <button class="permission-button" type="button" @click="$refs.confirm.close()">Cancel</button>
+                    <button class="permission-button permission-button--danger" type="button" @click="$el.closest('form').submit()">Delete role</button>
+                  </div>
+                </dialog>
+              </form>
+            {% else %}
+              <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="reset"><input type="hidden" name="role" value="{{ role.key }}">
+                <button class="permission-button">Reset to default</button>
+              </form>
+            {% endif %}
+          </div>
+        </details>
+      {% endif %}{% endfor %}
+    </div>
+  </section>
+  <section class="permission-card">
+    <h2>Workspace users</h2>
+    <div class="permission-links">
+      {% for workspace in workspaces %}
+        <a class="permission-button" href="{% url 'members:workspace_users' workspace_id=workspace.pk %}">{{ workspace.name }}{% if workspace.is_archived %} (archived){% endif %}</a>
+      {% empty %}
+        <p class="permission-muted">This organization has no workspaces.</p>
+      {% endfor %}
+    </div>
+  </section>
+</section>
+{% endblock %}

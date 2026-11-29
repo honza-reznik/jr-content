@@ -1,0 +1,83 @@
+.permission-page {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+  display: grid;
+  gap: 18px;
+  padding: 8px 0 24px;
+  color: var(--text-primary, #292524);
+  font-size: 14px;
+}
+.permission-page h1 { margin: 0; font-size: 26px; font-weight: 700; line-height: 1.25; }
+.permission-page h2 { margin: 0 0 10px; font-size: 16px; font-weight: 700; }
+.permission-page header p { margin: 6px 0 0; color: var(--text-secondary, #57534e); }
+.permission-page header, .permission-toolbar, .permission-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+}
+.permission-page header > div { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.permission-toolbar { justify-content: space-between; }
+.permission-form { align-items: end; }
+.permission-form label { display: grid; gap: 4px; max-width: 100%; font-weight: 600; }
+.permission-page input:not([type="checkbox"]), .permission-page select, .permission-button {
+  box-sizing: border-box;
+  min-height: 40px;
+  max-width: 100%;
+  padding: 7px 12px;
+  border: 1px solid var(--border-color, #d6d3d1);
+  border-radius: 8px;
+  background: var(--surface, white);
+  color: inherit;
+  font: inherit;
+}
+.permission-page select { padding-right: 32px; }
+.permission-button { display: inline-flex; align-items: center; justify-content: center; font-weight: 600; }
+.permission-button:hover { background: #f5f5f4; }
+.permission-button--primary { background: var(--primary, #fbbf24); color: var(--accent-text, #292524); }
+.permission-button--primary:hover { filter: brightness(.95); background: var(--primary, #fbbf24); }
+.permission-button--danger { color: #9f1239; }
+.permission-page :focus-visible { outline: 2px solid var(--primary-text, #92400e); outline-offset: 2px; }
+.permission-card, .permission-scroll {
+  min-width: 0;
+  border: 1px solid var(--border-color, #e7e5e4);
+  border-radius: 10px;
+  background: var(--surface, white);
+}
+.permission-card { padding: 14px; }
+.permission-card summary { cursor: pointer; font-weight: 600; }
+.permission-card[open] summary { margin-bottom: 12px; }
+.permission-scroll { overflow: auto; }
+.permission-scroll--matrix { max-height: 64vh; }
+.permission-table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: left; }
+.permission-table th, .permission-table td { padding: 8px 12px; border-bottom: 1px solid #e7e5e4; vertical-align: middle; }
+.permission-table thead th { background: #f5f5f4; font-weight: 700; }
+.permission-matrix thead th { position: sticky; top: 0; z-index: 2; }
+.permission-matrix th:first-child { position: sticky; left: 0; width: 160px; min-width: 160px; z-index: 1; }
+.permission-matrix thead th:first-child { z-index: 3; }
+.permission-matrix tbody th:first-child { background: var(--surface, white); font-weight: 500; }
+.permission-matrix .permission-group th:first-child, .permission-group td { background: #fafaf9; font-weight: 700; }
+.permission-matrix th:not(:first-child), .permission-matrix td { min-width: 84px; max-width: 160px; text-align: center; overflow-wrap: anywhere; }
+.permission-matrix input { width: 18px; height: 18px; margin: 0; vertical-align: middle; accent-color: var(--primary, #fbbf24); }
+.permission-matrix label { display: grid; min-height: 25px; place-items: center; cursor: pointer; }
+.permission-matrix tbody tr:hover td { background: #fafaf9; }
+.permission-alert { padding: 10px 12px; color: #9f1239; background: #fff1f2; border: 1px solid #fda4af; border-radius: 8px; }
+.permission-roles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 8px; }
+.permission-roles summary, .permission-user-email { overflow-wrap: anywhere; }
+.permission-role-tools { display: grid; gap: 14px; }
+.permission-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.permission-muted { color: var(--text-secondary, #57534e); font-size: 13px; }
+.permission-page dialog { position: fixed; inset: 0; margin: auto; box-sizing: border-box; width: min(420px, 92vw); }
+.permission-page dialog::backdrop { background: #29252480; }
+.permission-page dialog .permission-toolbar { justify-content: end; margin-top: 16px; }
+@media (max-width: 760px) {
+  .permission-page input:not([type="checkbox"]), .permission-page select { font-size: 16px; }
+  .permission-matrix th:first-child { width: 130px; min-width: 130px; }
+  .permission-table th, .permission-table td { padding: 7px 8px; }
+  .permission-users, .permission-users tbody, .permission-users tr, .permission-users td { display: block; }
+  .permission-users thead { position: absolute; clip-path: inset(50%); }
+  .permission-users tr { padding: 8px; border-bottom: 1px solid #e7e5e4; }
+  .permission-users tr:last-child { border-bottom: 0; }
+  .permission-users td { border: 0; }
+}

@@ -161,14 +161,16 @@ def approval_context(post, membership, outputs, *, can_view_internal_notes, retu
     """Everything the Approval tab shows: summary of what is approved and the allowed decisions."""
     statuses = post_statuses(post)
     decide = can_decide(post, membership, statuses)
+    request_changes = can_decide(post, membership, statuses, requesting_changes=True)
     on_behalf = approves_on_behalf(post, membership, statuses)
     return {
         "approval_captions": _caption_summaries(post, outputs, return_to),
         "approval_videos": _video_summaries(post, outputs),
         "approval_status": status_text(post, membership),
         # P2-B30: an organization owner/admin may approve the client's step for the client, nothing else there.
-        "approval_can_decide": decide or on_behalf,
-        "approval_can_request_changes": decide,
+        "approval_can_decide": decide or on_behalf or request_changes,
+        "approval_can_approve": decide or on_behalf,
+        "approval_can_request_changes": request_changes,
         "approval_on_behalf": on_behalf,
         "approval_latest": _latest_decision(post, can_view_internal_notes),
         "approval_two_stage": client_approval_required(post.workspace),

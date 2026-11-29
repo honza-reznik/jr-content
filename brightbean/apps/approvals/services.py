@@ -69,7 +69,7 @@ def _resolve_targets(target, *, eligible_from_states=None):
     return target, children, True
 
 
-def _decision_targets(target, user, workspace, *, eligible_from_states, approving=False):
+def _decision_targets(target, user, workspace, *, eligible_from_states, approving=False, requesting_changes=False):
     """Authorize every selected object before the first transition (also bulk).
 
     Returns ``(post, targets, bundled, membership)``; ``membership`` is the effective one
@@ -82,7 +82,8 @@ def _decision_targets(target, user, workspace, *, eligible_from_states, approvin
         raise PermissionDenied("You cannot decide on this content.")
     if not membership.user.is_active or workspace.is_archived or membership.workspace_role == "viewer":
         raise PermissionDenied("You cannot decide on this content.")
-    if not membership.effective_permissions.get("approve_posts", False):
+    permission = "request_changes" if requesting_changes else "approve_posts"
+    if not membership.effective_permissions.get(permission, False):
         raise PermissionDenied("Approval permission required.")
     # Re-read under the row lock: the decision is authorized against the state it will change.
     # By primary key, the order every copy-state writer and the publisher lock copies in (P1-B37).
@@ -91,7 +92,8 @@ def _decision_targets(target, user, workspace, *, eligible_from_states, approvin
     )
     targets = [pp for pp in locked if pp.status in eligible_from_states]
     if (not targets and membership.workspace_role == "client") or any(
-        not can_decide_at_step(membership, pp.status, approving=approving) for pp in targets
+        not can_decide_at_step(membership, pp.status, approving=approving, requesting_changes=requesting_changes)
+        for pp in targets
     ):
         raise PermissionDenied("You cannot decide at this review stage.")
     return post, targets, bundled, membership
@@ -353,7 +355,7 @@ def request_changes(target, user, workspace, comment):
         raise ValueError("A comment is required when requesting changes.")
 
     post, targets, is_bundled, _membership = _decision_targets(
-        target, user, workspace, eligible_from_states=_DECIDE_FROM
+        target, user, workspace, eligible_from_states=_DECIDE_FROM, requesting_changes=True
     )
 
     moved = []
