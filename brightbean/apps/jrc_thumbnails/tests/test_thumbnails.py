@@ -5,7 +5,8 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import pytest
-from background_task.models import Task
+from background_task.models import CompletedTask, Task
+from background_task.tasks import tasks
 from botocore.exceptions import ClientError
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.storage import default_storage
@@ -24,6 +25,7 @@ from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_storage import views as files
 from apps.jrc_texts.models import TextDocument, TextVersion
 from apps.jrc_thumbnails import services
+from apps.jrc_thumbnails import tasks as thumbnail_tasks
 from apps.jrc_thumbnails.models import ChannelThumbnail
 from apps.jrc_thumbnails.tasks import render_thumbnail_previews
 from apps.jrc_video.models import VideoAccount, VideoAsset, VideoVersion
@@ -80,6 +82,14 @@ def stored_gateway(monkeypatch):
     monkeypatch.setattr(files, "acquire", lambda user, *, preview=False: leases.append(preview) or (lambda: None))
     client.leases = leases
     return client
+
+
+def run_preview_tasks():
+    """Run the queued preview tasks as the worker does (result, retry or failure); other queued work is left."""
+    queued = list(Task.objects.filter(task_name=render_thumbnail_previews.name))
+    assert queued
+    for task in queued:
+        tasks.run_task(task)
 
 
 def streamed_image(response):
@@ -1169,11 +1179,62 @@ def test_worker_reports_corrupt_original_and_trashed_output_stays_hidden(client,
     client.force_login(user)
     with thumbnail.image.open("wb") as stored:
         stored.write(b"not an image any more")
-    assert client.get(url("preview", post, variant, thumbnail)).status_code == 503
-    with pytest.raises(OSError):
-        render_thumbnail_previews.now(str(thumbnail.pk))
+    address = url("preview", post, variant, thumbnail)
+    assert client.get(address).status_code == 503
+    # Through the queue runner, like the worker: an undecodable original fails at once, without retries.
+    run_preview_tasks()
+    assert not Task.objects.filter(task_name=render_thumbnail_previews.name).exists()
+    [failed] = CompletedTask.objects.failed().filter(task_name=render_thumbnail_previews.name)
+    assert "Cannot create previews" in failed.last_error
+    # Further visits do not queue the same decode again; the backfill command retries after repair.
+    assert client.get(address).status_code == 503
+    assert not Task.objects.filter(task_name=render_thumbnail_previews.name).exists()
     PlatformPost.objects.filter(pk=variant.pk).update(trashed_at=timezone.now())
-    assert client.get(url("preview", post, variant, thumbnail)).status_code == 404
+    assert client.get(address).status_code == 404
+
+
+def test_storage_error_in_worker_is_retried(post, variant, user, monkeypatch):
+    thumbnail = upload(post, variant, user)
+    thumbnail.preview_image.delete()
+    thumbnail_tasks.queue_missing_preview(thumbnail.pk, "preview_image")
+    monkeypatch.setattr(
+        thumbnail_tasks,
+        "prepare_missing_previews",
+        Mock(side_effect=ClientError({"Error": {"Code": "ServiceUnavailable"}}, "GetObject")),
+    )
+    run_preview_tasks()
+    [task] = Task.objects.filter(task_name=render_thumbnail_previews.name)
+    assert task.attempts == 1 and task.failed_at is None
+    assert not CompletedTask.objects.failed().exists()
+
+
+def test_migration_queues_one_worker_task_per_version_without_previews(post, variant, user):
+    from importlib import import_module
+
+    from django.apps import apps
+
+    queue = import_module("apps.jrc_thumbnails.migrations.0007_queue_missing_previews").queue
+    complete = upload(post, variant, user)
+    legacy = upload(post, variant, user, image_upload(size=(2000, 1000)))
+    trashed = upload(post, variant, user)
+    legacy.small_image.delete()
+    legacy.preview_image.delete()
+    trashed.preview_image.delete()
+    services.trash_thumbnail(trashed, user)
+    with patch.object(services, "generate_small_image", side_effect=AssertionError("decoded in the migration")):
+        queue(apps, None)
+        queue(apps, None)  # repeated: still one task per version
+    queued = Task.objects.filter(task_name=render_thumbnail_previews.name)
+    assert sorted(task.params()[0][0] for task in queued) == sorted([str(legacy.pk), str(trashed.pk)])
+    assert str(complete.pk) not in {task.params()[0][0] for task in queued}
+    # Same identity as a task queued by a request: the preview view finds it and adds none.
+    thumbnail_tasks.queue_missing_preview(legacy.pk, "preview_image")
+    assert queued.count() == 2
+    run_preview_tasks()
+    legacy.refresh_from_db()
+    with legacy.preview_image.open("rb") as large, Image.open(large) as picture:
+        assert picture.size == (1600, 800)
+    assert ChannelThumbnail.all_objects.get(pk=trashed.pk).preview_image
 
 
 def test_backfill_creates_both_previews_for_old_and_trashed_rows(post, variant, user):
