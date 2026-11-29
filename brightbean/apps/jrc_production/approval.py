@@ -1,15 +1,17 @@
-"""Approval card of the content detail (F7-B02): what is being approved and who decides.
+"""Approval tab of the content detail (F7-B02; per output since P2-B49): what goes out and who decides.
 
-Read-only helpers. Every decision goes through ``services.move_content`` (approve) and
-``services.request_content_changes``, which authorize on the server.
+Read-only helpers. Every decision goes through ``services.decide_output``, ``services.approve_all_outputs``
+or, for the whole content, ``services.move_content`` / ``services.request_content_changes``; all of them
+authorize on the server.
 """
 
 from apps.approvals.models import ApprovalAction
-from apps.jrc_texts.services import latest_saved_captions
 from apps.members.permissions import approval_required, client_approval_required, decides_for_client
 
 from .detail_navigation import tab_query
-from .services import can_decide
+from .services import can_decide, may_decide_output
+
+_WAITING = {"pending_review", "pending_client"}
 
 _STATUS_TEXT = {
     "draft": "This content is not in review yet.",
@@ -57,8 +59,9 @@ def approves_on_behalf(post, membership, statuses=None):
     )
 
 
-def status_text(post, membership):
-    statuses = post_statuses(post)
+def status_text(post, membership, statuses=None):
+    """The state of the content (or, with ``statuses`` of one output, of that output) for this member."""
+    statuses = post_statuses(post) if statuses is None else statuses
     if approves_on_behalf(post, membership, statuses):
         return "Waiting for the client's approval. You can approve it on behalf of the client."
     if can_decide(post, membership, statuses):
@@ -78,70 +81,11 @@ def status_text(post, membership):
     return ""
 
 
-def _caption_summaries(post, outputs, return_to):
-    saved = latest_saved_captions([v.pk for v in outputs])
-    rows = []
-    for variant in outputs:
-        version = saved.get(variant.pk)
-        text = version.text if version else variant.effective_caption
-        rows.append(
-            {
-                "label": variant.output_title,
-                "text": text,
-                "number": version.number if version else None,
-                "url": tab_query("caption", output=variant.pk, return_to=return_to),
-            }
-        )
-    return rows
-
-
-def _video_summaries(post, outputs):
-    from apps.jrc_video.carousel import items
-    from apps.jrc_video.models import VideoVersion
-    from apps.jrc_video.version_actions import latest_first
-
-    rows = []
-    for output in outputs:
-        content = list(items(output))
-        if not content:
-            rows.append({"label": output.output_title, "kind": "none"})
-        for position, item in enumerate(content, 1):
-            label = f"{output.output_title} · {position} · {item.get_kind_display()}"
-            if item.kind == "image":
-                final = item.final_image
-                rows.append(
-                    {"label": label, "kind": "final" if final else "none", "number": final.number if final else None}
-                )
-                continue
-            video = item.video
-            final = video.final_version
-            latest = (
-                final or latest_first(video.versions.filter(status=VideoVersion.Status.READY), "uploaded_at").first()
-            )
-            rows.append(
-                {
-                    "label": label,
-                    "kind": "final" if final else ("latest" if latest else "none"),
-                    "number": latest.number if latest else None,
-                    "duration": _duration(latest) if latest else "",
-                    "by": (video.final_by.display_name or video.final_by.email) if video.final_by else "",
-                    "at": video.final_at,
-                }
-            )
-    return rows
-
-
-def _duration(version):
-    if not version.duration_s:
-        return ""
-    return f"{int(version.duration_s // 60)}:{int(version.duration_s % 60):02d}"
-
-
 def _latest_decision(post, can_view_internal_notes):
     action = (
         ApprovalAction.objects.filter(post=post)
         .exclude(action__in=[ApprovalAction.ActionType.SUBMITTED, ApprovalAction.ActionType.RESUBMITTED])
-        .select_related("user")
+        .select_related("user", "platform_post__social_account__jrc_channel")
         .order_by("-created_at")
         .first()
     )
@@ -149,6 +93,8 @@ def _latest_decision(post, can_view_internal_notes):
         return None
     return {
         "label": action.get_action_display(),
+        # P2-B49: a decision about one output names it.
+        "output": action.platform_post.output_title if action.platform_post_id else "",
         "on_behalf": action.on_behalf_of_client,
         "kind": action.action,
         "actor": (action.user.display_name or action.user.email) if action.user else "System",
@@ -157,19 +103,73 @@ def _latest_decision(post, can_view_internal_notes):
     }
 
 
-def approval_context(post, membership, outputs, *, can_view_internal_notes, return_to=""):
-    """Everything the Approval tab shows: summary of what is approved and the allowed decisions."""
-    statuses = post_statuses(post)
-    decide = can_decide(post, membership, statuses)
-    on_behalf = approves_on_behalf(post, membership, statuses)
+# P2-B49: the short state of an output in the Approval output tabs.
+_OUTPUT_MARKS = {
+    "pending_review": "Waiting",
+    "pending_client": "Waiting",
+    "changes_requested": "Changes",
+    "rejected": "Rejected",
+    "on_hold": "On hold",
+    "approved": "Approved",
+    "scheduled": "Planned",
+    "publishing": "Approved",
+    "failed": "Approved",
+    "published": "Published",
+}
+
+
+def output_marks(outputs):
+    """``{output id: short state}`` for the output tabs of Approval (P2-B49)."""
+    return {output.pk: _OUTPUT_MARKS.get(output.status, "") for output in outputs}
+
+
+def opening_approval_output(outputs, membership, key):
+    """The output Approval opens: the chosen one, else the first waiting for this member, else for anybody."""
+    if any(str(output.pk) == key for output in outputs):
+        return key
+    for test in (
+        lambda output: may_decide_output(output, membership, approving=True),
+        lambda output: output.status in _WAITING,
+    ):
+        found = next((output for output in outputs if test(output)), None)
+        if found is not None:
+            return str(found.pk)
+    return str(outputs[0].pk) if outputs else ""
+
+
+def _output_panel(post, user, membership, output, return_to):
+    """What goes out with this output: the latest video and images in order, thumbnail and caption (JRC-89)."""
+    from apps.jrc_thumbnails.services import video_outputs
+    from apps.jrc_video.presentation import content_outputs
+
+    group = content_outputs(post, user, membership, outputs=[output], for_content=True)[0]
+    for row in group["items"]:
+        row["url"] = tab_query("content", output=output.pk, return_to=return_to, item=row["item"].pk)
+    statuses = {output.status}
     return {
-        "approval_captions": _caption_summaries(post, outputs, return_to),
-        "approval_videos": _video_summaries(post, outputs),
-        "approval_status": status_text(post, membership),
-        # P2-B30: an organization owner/admin may approve the client's step for the client, nothing else there.
-        "approval_can_decide": decide or on_behalf,
-        "approval_can_request_changes": decide,
-        "approval_on_behalf": on_behalf,
+        "output": output,
+        "media": group,
+        "caption": group["caption"],
+        "caption_url": tab_query("caption", output=output.pk, return_to=return_to),
+        "content_url": tab_query("content", output=output.pk, return_to=return_to),
+        "has_thumbnail": output in video_outputs(post),
+        "status_text": status_text(post, membership, statuses),
+        "can_approve": may_decide_output(output, membership, approving=True),
+        "can_request_changes": may_decide_output(output, membership),
+        "on_behalf": approves_on_behalf(post, membership, statuses),
+    }
+
+
+def approval_context(post, user, membership, outputs, selected, *, can_view_internal_notes, return_to=""):
+    """Everything the Approval tab shows (P2-B49, JRC-89): per output what goes out and its decision, and
+    "Approve all" for the outputs waiting for this member's approval."""
+    statuses = post_statuses(post)
+    waiting = [output for output in outputs if may_decide_output(output, membership, approving=True)]
+    return {
+        "approval_status": status_text(post, membership, statuses),
+        "approval_panel": _output_panel(post, user, membership, selected, return_to) if selected else None,
+        "approval_waiting": waiting,
+        "approval_all_on_behalf": any(approves_on_behalf(post, membership, {output.status}) for output in waiting),
         "approval_latest": _latest_decision(post, can_view_internal_notes),
         "approval_two_stage": client_approval_required(post.workspace),
     }

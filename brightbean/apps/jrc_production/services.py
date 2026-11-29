@@ -107,7 +107,7 @@ def initial_stages(membership):
     stages = list(ProductionStage.values)
     if review_available(workspace):
         stages.append(PipelineStage.REVIEW)
-    if can_schedule(membership) and not release_blocker(workspace, PlatformPost.Status.DRAFT):
+    if can_schedule(membership) and not release_blocker(workspace, PlatformPost.Status.DRAFT, membership):
         stages.append(PipelineStage.READY)
     return stages
 
@@ -530,7 +530,7 @@ class _MoveFacts:
                 bool(children)
                 and can_schedule(self.membership)
                 and statuses <= {"draft", "approved"}
-                and not any(release_blocker(self.post.workspace, status) for status in statuses)
+                and not any(release_blocker(self.post.workspace, status, self.membership) for status in statuses)
             )
         return False
 
@@ -626,7 +626,7 @@ def _move_refusal(facts, stage):
         if statuses & _WENT_OUT:
             return _went_out_refusal(statuses)
         for status in sorted(statuses):
-            reason = release_blocker(facts.post.workspace, status)
+            reason = release_blocker(facts.post.workspace, status, membership)
             if reason:
                 hint = " Drag it to Approved to send it for approval." if status == "draft" else ""
                 return f"It cannot be planned yet. {reason}{hint}"
@@ -743,9 +743,13 @@ def available_moves(post, membership):
 _UNPUBLISHED = {PlatformPost.Status.DRAFT, PlatformPost.Status.APPROVED, PlatformPost.Status.SCHEDULED}
 
 
-def publication_blocker(child):
-    """Why this channel copy may not be planned or marked as published now, or "" (P1-B27)."""
-    reason = release_blocker(child.post.workspace, child.status)
+def publication_blocker(child, membership):
+    """Why this channel copy may not be planned or marked as published by ``membership`` now, or "" (P1-B27).
+
+    P2-B49 (JRC-78): a member who may publish directly is not held back by the approval a draft
+    would otherwise need (``release_blocker``).
+    """
+    reason = release_blocker(child.post.workspace, child.status, membership)
     if reason:
         return reason
     if child.status not in _UNPUBLISHED:
@@ -785,6 +789,116 @@ def request_content_changes(post, user, comment, *, expected_stage):
     PostComment.objects.create(post=post, author=user, body=comment, visibility=PostComment.Visibility.EXTERNAL)
     post.refresh_from_db()
     return post
+
+
+def may_decide_output(output, membership, *, approving=False):
+    """May this member approve (``approving``) or request changes on this one output now (P2-B49, JRC-89)?
+
+    The per-output form of ``can_decide``: the output waits for a decision and the member decides at
+    its step (``can_decide_at_step``: the team in review, the client at the client step of the
+    two-stage mode, an organization owner/admin also approves the client's step for the client).
+    """
+    return output.status in _WAITING_FOR_APPROVAL and can_decide_at_step(membership, output.status, approving=approving)
+
+
+def _lock_for_decision(post, user):
+    """The content, the actor's membership and its outputs, locked in the publisher's order (P1-B37)."""
+    post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
+    membership = content_membership(post.workspace, user)
+    children = list(
+        post.platform_posts.select_for_update(of=("self",)).select_related("social_account__jrc_channel").order_by("pk")
+    )
+    if not membership.effective_permissions.get("approve_posts", False) or membership.workspace_role == "viewer":
+        raise PermissionDenied(
+            f"Your role ({_role_name(membership)}) cannot approve content. "
+            "Approvals are made by owners, managers and, at the client step, the client."
+        )
+    return post, membership, children
+
+
+def _record_stage(post, previous, user):
+    post.refresh_from_db()
+    current = pipeline_stage(post)
+    if current != previous:
+        StageChange.objects.create(
+            post=post, from_stage=previous, to_stage=current, user=user, **note_audience(post.workspace, user)
+        )
+    return post
+
+
+def _output_refusal(output, membership, *, approving):
+    """Why this member may not decide on this output now (``may_decide_output`` said no)."""
+    two_stage = client_approval_required(output.post.workspace)
+    if output.status == "pending_client" and two_stage:
+        if approving:
+            return "The team has approved it. Now it waits for the client's approval, which only the client can give."
+        return "Only the client can request changes at the client's step."
+    if membership.workspace_role == "client":
+        if two_stage:
+            return "The team is checking it first. You will be asked to approve after that."
+        return "This client works with approval by the team only, so the team decides on it."
+    return "You cannot decide on this output at its current step."
+
+
+@transaction.atomic
+def decide_output(post, platform_post_id, user, decision, *, expected_status, comment=""):
+    """Approve one output or ask for changes on it from the Approval tab (P2-B49, JRC-89).
+
+    The same rules, permissions, records and notifications as deciding the whole content
+    (``approvals.approve_post`` / ``approvals.request_changes`` with one copy); only the place differs.
+    ``expected_status`` is the status the page showed: a decision is never applied to a state the
+    member did not see. A change request also goes to the shared Discussion, naming the output.
+    """
+    post, membership, children = _lock_for_decision(post, user)
+    output = next((child for child in children if str(child.pk) == str(platform_post_id)), None)
+    if output is None:
+        raise ValidationError("Choose an output of this content.")
+    if output.status != expected_status:
+        raise ValidationError("This output changed. Refresh the page and try again.")
+    if output.status not in _WAITING_FOR_APPROVAL:
+        raise ValidationError("This output is not waiting for a decision.")
+    comment = (comment or "").strip()
+    if len(comment) > 5000:
+        raise ValidationError("Keep the comment under 5,000 characters.")
+    previous = pipeline_stage(post)
+    if decision == "approve":
+        if not may_decide_output(output, membership, approving=True):
+            raise PermissionDenied(_output_refusal(output, membership, approving=True))
+        approvals.approve_post(output, user, post.workspace, comment=comment)
+    elif decision == "request_changes":
+        if not may_decide_output(output, membership):
+            raise PermissionDenied(_output_refusal(output, membership, approving=False))
+        if not comment:
+            raise ValidationError("Tell the team what to change before sending the request.")
+        approvals.request_changes(output, user, post.workspace, comment)
+        # P1-B19: the request stays in the shared Discussion too (the approval service notifies).
+        body = f"{output.output_title}: {comment}" if len(children) > 1 else comment
+        PostComment.objects.create(post=post, author=user, body=body, visibility=PostComment.Visibility.EXTERNAL)
+    else:
+        raise ValidationError("Choose Approve or Request changes.")
+    _record_stage(post, previous, user)
+    output.refresh_from_db()
+    return output
+
+
+@transaction.atomic
+def approve_all_outputs(post, user, *, expected):
+    """Approve every output of the content waiting for this member's approval (P2-B49, "Approve all").
+
+    ``expected``: ``{output id: status}`` of the outputs the page offered. When the set changed in
+    the meantime (an output was decided, sent to review or taken back), nothing is approved and the
+    member is asked to look again. One decision: recorded per output, announced once.
+    """
+    post, membership, children = _lock_for_decision(post, user)
+    waiting = [child for child in children if may_decide_output(child, membership, approving=True)]
+    if not waiting:
+        raise ValidationError("Nothing is waiting for your approval.")
+    if {str(child.pk): child.status for child in waiting} != {str(key): value for key, value in expected.items()}:
+        raise ValidationError("The outputs waiting for approval changed. Refresh the page and try again.")
+    previous = pipeline_stage(post)
+    approvals.approve_post(waiting, user, post.workspace)
+    _record_stage(post, previous, user)
+    return PlatformPost.objects.filter(pk__in=[child.pk for child in waiting]).order_by("pk")
 
 
 @transaction.atomic
@@ -870,7 +984,7 @@ def set_publication_date(post, platform_post_id, user, scheduled_at):
         or profile.kind not in {ChannelProfile.Kind.MANUAL, ChannelProfile.Kind.CUSTOM}
     ):
         raise ValidationError("Choose an enabled manual channel.")
-    reason = publication_blocker(child)
+    reason = publication_blocker(child, membership)
     if reason:
         raise ValidationError(f"This channel cannot be planned yet. {reason}")
     if scheduled_at is None or timezone.is_naive(scheduled_at) or scheduled_at <= timezone.now():
@@ -906,7 +1020,7 @@ def mark_published_manually(post, platform_post_id, user, *, post_url=""):
         )
     except (PlatformPost.DoesNotExist, ValueError, TypeError):
         raise ValidationError("Choose a channel of this content.") from None
-    reason = publication_blocker(child)
+    reason = publication_blocker(child, membership)
     if reason:
         raise ValidationError(f"This channel cannot be marked as published yet. {reason}")
     if not (child.platform_specific_caption or child.post.caption or "").strip():

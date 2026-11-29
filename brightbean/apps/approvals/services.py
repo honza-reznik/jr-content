@@ -52,13 +52,21 @@ def _resolve_targets(target, *, eligible_from_states=None):
     """Normalise *target* into ``(post, [platform_posts], is_bundled)``.
 
     ``target`` may be a :class:`Post` (returns every child whose current state
-    is in ``eligible_from_states``, or all children if not specified) or a
-    :class:`PlatformPost` (returns just that one). Eligibility filtering keeps
+    is in ``eligible_from_states``, or all children if not specified), a
+    :class:`PlatformPost` (returns just that one) or a non-empty list of
+    platform posts of one post (returns those, P2-B49). Eligibility filtering keeps
     bundled actions from blowing up on already-published or already-approved
     siblings.
     """
     if isinstance(target, PlatformPost):
         return target.post, [target], False
+
+    # JR Content (P2-B49, JRC-89): several outputs of one content decided at once ("Approve all" in the
+    # Approval tab). Recorded per copy like a single-copy decision; one notification for the decision.
+    if isinstance(target, (list, tuple)) and target and all(isinstance(pp, PlatformPost) for pp in target):
+        if len({pp.post_id for pp in target}) != 1:
+            raise TypeError("All platform posts of one decision must belong to the same post.")
+        return target[0].post, list(target), False
 
     if not isinstance(target, Post):
         raise TypeError(f"Expected Post or PlatformPost, got {type(target).__name__}")

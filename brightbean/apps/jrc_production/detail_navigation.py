@@ -4,7 +4,7 @@ from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 from django.urls import Resolver404, get_script_prefix, resolve
 from django.utils.http import url_has_allowed_host_and_scheme
 
-OUTPUT_TABS = ("content", "caption", "publish", "thumbnails")
+OUTPUT_TABS = ("content", "caption", "publish", "thumbnails", "approval")
 RETURN_VIEWS = {
     "calendar:calendar",
     "calendar:queue_detail",
@@ -90,8 +90,11 @@ def selected_output(outputs, key):
     return next((output for output in outputs if str(output.pk) == key), outputs[0] if outputs else None)
 
 
-def output_tabs(outputs, selected, tab, return_to):
-    """Build navigation for a tab that shows one enabled output at a time."""
+def output_tabs(outputs, selected, tab, return_to, marks=None):
+    """Build navigation for a tab that shows one enabled output at a time.
+
+    ``marks``: an optional short state per output id shown in its tab (Approval, P2-B49).
+    """
     accounts = {}
     groups = Counter()
     names = Counter()
@@ -123,6 +126,7 @@ def output_tabs(outputs, selected, tab, return_to):
                 "qualifier": qualifier,
                 "title": output.output_title,
                 "selected": output == selected,
+                "mark": (marks or {}).get(output.pk, ""),
                 "url": tab_query(tab, output=output.pk, return_to=return_to),
             }
         )

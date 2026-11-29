@@ -214,6 +214,7 @@ def create_post(
     author=None,
     status: str = "draft",
     platform_overrides: dict[Any, dict[str, str | None]] | None = None,
+    membership=None,
 ):
     """Create a Post with explicitly selected channel copies, or none for a draft.
 
@@ -273,8 +274,9 @@ def create_post(
             )
 
     if status == "scheduled":
-        # New copies start as drafts: the same rule as scheduling an existing draft (P1-B27).
-        require_release_allowed(workspace, "draft")
+        # New copies start as drafts: the same rule as scheduling an existing draft (P1-B27); the
+        # acting member (REST/MCP key) may publish directly without the approval (P2-B49).
+        require_release_allowed(workspace, "draft", membership)
 
     media_ids = list(media_asset_ids or [])
     # Pull and validate all referenced assets in a single query — fail
@@ -403,6 +405,7 @@ def transition_platform_post(
     target_status: str,
     *,
     scheduled_at: dt.datetime | None = None,
+    membership=None,
 ):
     """Apply a state-machine transition and persist.
 
@@ -435,7 +438,7 @@ def transition_platform_post(
         (current,) = lock_copies([platform_post.post_id], [platform_post.pk]) or [platform_post]
         platform_post.status = current.status
         if target_status in ("scheduled", "publishing"):
-            require_release_allowed(platform_post.post.workspace, platform_post.status)
+            require_release_allowed(platform_post.post.workspace, platform_post.status, membership)
             require_publishable(platform_post)
         platform_post.transition_to(target_status)
         # Always include ``updated_at`` — Django docs: when ``update_fields``
@@ -552,17 +555,18 @@ def clone_post(post, *, author=None):
 # ---------------------------------------------------------------------------
 
 
-def require_release_allowed(workspace, status) -> None:
+def require_release_allowed(workspace, status, membership=None) -> None:
     """Raise ``ValueError`` if the approval workflow keeps a copy in ``status`` from going out.
 
     The one rule (``apps.members.permissions.release_blocker``, P1-B27) for every path that
     schedules or publishes: composer, calendar, CSV import, REST and MCP. "No approvals" and
     "Optional approvals" let a draft go out directly; the required modes only after approval,
-    so an approved copy may be scheduled in every mode.
+    so an approved copy may be scheduled in every mode. ``membership``: who acts; a member who may
+    publish directly lets a draft go out without the approval (P2-B49, JRC-78).
     """
     from apps.members.permissions import release_blocker
 
-    reason = release_blocker(workspace, status)
+    reason = release_blocker(workspace, status, membership)
     if reason:
         raise ValueError(f"This content cannot be scheduled or published yet. {reason}")
 

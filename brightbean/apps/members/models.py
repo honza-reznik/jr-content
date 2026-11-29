@@ -293,7 +293,9 @@ BUILTIN_ROLE_PERMISSIONS = {
         "edit_others_posts": False,
         "move_to_trash": True,
         "approve_posts": True,
-        "publish_directly": False,
+        # P2-B49 (JRC-78): the client may publish directly (plan, mark as published, download the
+        # final files) and bypass the approval the workflow mode asks for, like the owner and manager.
+        "publish_directly": True,
         "manage_social_accounts": False,
         "view_analytics": True,
         "use_inbox": False,

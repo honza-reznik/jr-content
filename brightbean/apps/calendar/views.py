@@ -1685,7 +1685,7 @@ def bulk_platform_action(request, workspace_id):
         blocked = []
         for pp in promoting:
             try:
-                require_release_allowed(workspace, pp.status)
+                require_release_allowed(workspace, pp.status, membership)
                 require_publishable(pp, media_types=media_by_post.get(pp.post_id, set()))
             except ValueError as exc:
                 blocked.append(str(exc))

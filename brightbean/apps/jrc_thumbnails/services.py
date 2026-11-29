@@ -73,7 +73,9 @@ def download_blocker(membership, variant):
     from apps.members.permissions import can_publish_directly
 
     video = VideoAsset.objects.filter(platform_post=variant).select_related("final_version").first()
-    missing = missing_for_publication(variant, caption=channel_caption(variant), video=video, download=True)
+    missing = missing_for_publication(
+        variant, caption=channel_caption(variant), video=video, download=True, membership=membership
+    )
     if missing:
         return "To download it: " + " ".join(missing)
     if not can_publish_directly(membership):

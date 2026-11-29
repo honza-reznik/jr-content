@@ -784,6 +784,7 @@ def _schedule_post(args: dict, context: dict[str, Any]) -> dict:
             scheduled_at=scheduled_at,
             author=api_key.issued_by if api_key.issued_by_id else None,
             status="scheduled",
+            membership=context["membership"],
         )
     except ValueError as exc:
         raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
@@ -1064,7 +1065,7 @@ def _schedule_draft(args: dict, context: dict[str, Any]) -> dict:
     with transaction.atomic():
         for pp in drafts:
             try:
-                transition_platform_post(pp, "scheduled", scheduled_at=scheduled_at)
+                transition_platform_post(pp, "scheduled", scheduled_at=scheduled_at, membership=context["membership"])
             except ValueError as exc:
                 raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
     post.refresh_from_db()
