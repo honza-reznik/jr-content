@@ -203,7 +203,7 @@ def test_keep_comments_must_be_answered(client, ff, workspace, user, world, keep
     )
     assert (
         response.status_code == 400
-        and response.json()["error"] == "Cannot be done: Choose whether to keep the comments."
+        and response.json()["error"] == "Cannot be done: choose whether to keep the comments."
     )
     assert ff.calls == []
 

@@ -11,6 +11,8 @@
 [data-thumbnail-input] { top: 0; left: 0; }
 [data-thumbnail-form].is-uploading [data-thumbnail-pick] { opacity: .6; pointer-events: none; }
 /* P2-B29: thumbnail version tiles; CSS is local so no image rebuild is needed. */
+.thumbnail-output-title { font-size:1rem; font-weight:600; margin:16px 0; overflow-wrap:anywhere; }
+.thumbnail-version-author { color:#78716c; font-size:.8rem; }
 .thumbnail-version-link { display:block; width:100%; padding:.65rem; border-radius:.55rem; overflow-wrap:anywhere; font-size:.875rem; }
 .thumbnail-version-link:hover { background:#fafaf9; }
 .thumbnail-version-link[aria-current=page] { background:var(--primary-soft); color:var(--primary-text); }

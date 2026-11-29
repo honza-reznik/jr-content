@@ -16,6 +16,14 @@ from .uploads import can_upload
 
 
 def media_error(reason):
+    """ "Cannot be done: <reason>" for every refused Content/Thumbnails action (JRC-72).
+
+    The reason continues the sentence in lower case; an abbreviation such as "SRT" or "JPG" stays.
+    """
+    if reason.startswith("Cannot be done:"):
+        return reason
+    if len(reason) > 1 and reason[0].isupper() and reason[1].islower():
+        reason = reason[0].lower() + reason[1:]
     return f"Cannot be done: {reason}"
 
 

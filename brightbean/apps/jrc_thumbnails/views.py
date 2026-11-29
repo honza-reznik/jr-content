@@ -6,7 +6,7 @@ from uuid import UUID
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.http import FileResponse, Http404, JsonResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.views.decorators.http import require_GET, require_POST
@@ -22,6 +22,17 @@ from . import services
 from .models import ChannelThumbnail
 
 RETURN_TABS = {"thumbnails", "publish"}
+
+
+def _tab(workspace_id, post_id, output_id):
+    detail = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace_id, "post_id": post_id})
+    return redirect(f"{detail}?tab=thumbnails&output={output_id}")
+
+
+def _refused(request, exc):
+    """A refused action returns to the tab with "Cannot be done: <reason>" instead of a bare 403 (JRC-72)."""
+    reason = " ".join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
+    messages.error(request, media_error(reason or "You cannot change thumbnails for this content."))
 
 
 def _context(request, workspace_id, post_id, platform_post_id):
@@ -76,12 +87,11 @@ def copy(request, workspace_id, post_id, platform_post_id, thumbnail_id):
         saved = services.copy_thumbnail(thumbnail, target, request.user)
     except ChannelThumbnail.DoesNotExist as exc:
         raise Http404 from exc
-    except ValidationError as exc:
-        messages.error(request, media_error(" ".join(exc.messages)))
-    else:
-        messages.success(request, f"Thumbnail copied as version {saved.number} for {target.output_title}.")
-    detail = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace_id, "post_id": post_id})
-    return redirect(f"{detail}?tab=thumbnails&output={target.pk}")
+    except (PermissionDenied, ValidationError) as exc:
+        _refused(request, exc)
+        return _tab(workspace_id, post_id, variant.pk)
+    messages.success(request, f"Thumbnail copied as version {saved.number} for {target.output_title}.")
+    return _tab(workspace_id, post_id, target.pk)
 
 
 @login_required
@@ -95,10 +105,12 @@ def trash(request, workspace_id, post_id, platform_post_id, thumbnail_id):
         thumbnail = services.trash_thumbnail(thumbnail, request.user)
     except ChannelThumbnail.DoesNotExist as exc:
         raise Http404 from exc
-    ticket = trash_ticket("thumbnail", post, thumbnail, membership)
-    messages.success(request, trash_message(f"Thumbnail version {thumbnail.number} moved to Trash.", ticket))
-    detail = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace_id, "post_id": post_id})
-    return redirect(f"{detail}?tab=thumbnails&output={variant.pk}")
+    except (PermissionDenied, ValidationError) as exc:
+        _refused(request, exc)
+    else:
+        ticket = trash_ticket("thumbnail", post, thumbnail, membership)
+        messages.success(request, trash_message(f"Thumbnail version {thumbnail.number} moved to Trash.", ticket))
+    return _tab(workspace_id, post_id, variant.pk)
 
 
 @login_required
@@ -107,32 +119,48 @@ def latest(request, workspace_id, post_id, platform_post_id, thumbnail_id):
     _workspace, _membership, post, variant = _context(request, workspace_id, post_id, platform_post_id)
     thumbnail = get_object_or_404(ChannelThumbnail, pk=thumbnail_id, post=post, platform_post=variant)
     try:
-        services.make_latest(thumbnail, request.user)
+        thumbnail = services.make_latest(thumbnail, request.user)
     except ChannelThumbnail.DoesNotExist as exc:
         raise Http404 from exc
-    messages.success(request, "Thumbnail version made latest.")
-    detail = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace_id, "post_id": post_id})
-    return redirect(f"{detail}?tab=thumbnails&output={variant.pk}")
+    except (PermissionDenied, ValidationError) as exc:
+        _refused(request, exc)
+    else:
+        notice = review_return_notice(thumbnail.returned, "thumbnail")
+        messages.success(request, f"Thumbnail version {thumbnail.number} made latest. {notice}".strip())
+    return _tab(workspace_id, post_id, variant.pk)
 
 
 @login_required
 @require_GET
 def preview(request, workspace_id, post_id, platform_post_id, thumbnail_id):
+    from apps.jrc_storage import views as files
+
     workspace, _, post, variant = _context(request, workspace_id, post_id, platform_post_id)
+    # Same visibility as the file gateway, checked before any original is read.
+    if post.trashed_at or variant.trashed_at:
+        raise Http404
     thumbnail = get_object_or_404(ChannelThumbnail, pk=thumbnail_id, post=post, platform_post=variant)
     large = request.GET.get("size") == "large"
-    derivative = thumbnail.preview_image if large else thumbnail.small_image
-    if derivative:
-        from apps.jrc_storage.views import stored_file
-
-        return stored_file(request, derivative.name, workspace=workspace)
-    try:
-        with thumbnail.image.open("rb") as original:
-            max_side = services.PREVIEW_IMAGE_MAX_SIDE if large else services.SMALL_IMAGE_MAX_SIDE
-            preview = services.generate_small_image(original, max_side=max_side)
-    except (OSError, ValueError, Image.DecompressionBombError) as exc:
-        raise Http404 from exc
-    return FileResponse(preview, content_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
+    field = services.derivative_field(large=large)
+    if not getattr(thumbnail, field):
+        # Rows from before the preview existed (until ``backfill_thumbnail_previews`` runs) or whose preview
+        # failed at upload: decode the original once, under the same transfer budget as a file read.
+        try:
+            release = files.acquire(request.user, preview=True)
+        except files.TransferUnavailableError as exc:
+            return files._headers(HttpResponse(status=exc.status, headers={"Retry-After": "60"}))
+        try:
+            thumbnail, unstored = services.ensure_preview(thumbnail, large=large)
+            if unstored is not None:
+                # Only when the storage refused the new file: send the rendered JPEG this once.
+                return files._headers(HttpResponse(unstored.read(), content_type="image/jpeg"))
+        except ChannelThumbnail.DoesNotExist as exc:
+            raise Http404 from exc
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            raise Http404 from exc
+        finally:
+            release()
+    return files.stored_file(request, getattr(thumbnail, field).name, workspace=workspace)
 
 
 @login_required

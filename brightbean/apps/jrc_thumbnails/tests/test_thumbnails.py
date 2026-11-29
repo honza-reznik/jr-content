@@ -63,6 +63,27 @@ def gateway(monkeypatch):
 
 
 @pytest.fixture
+def stored_gateway(monkeypatch):
+    """The private file gateway reading what the storage really holds (previews stored on request)."""
+    from django.core.files.storage import default_storage
+
+    client = Mock()
+    client.head_object.side_effect = lambda **params: {"ContentLength": default_storage.size(params["Key"])}
+    client.get_object.side_effect = lambda **params: {"Body": default_storage.open(params["Key"], "rb")}
+    monkeypatch.setattr(files, "_storage", lambda: (client, "jrc-app"))
+    leases = []
+    monkeypatch.setattr(files, "acquire", lambda user, *, preview=False: leases.append(preview) or (lambda: None))
+    client.leases = leases
+    return client
+
+
+def streamed_image(response):
+    # Consuming the stream closes the response; an explicit close() would also close the test database connection.
+    data = b"".join(response.streaming_content) if response.streaming else response.content
+    return Image.open(BytesIO(data))
+
+
+@pytest.fixture
 def downloadable(variant):
     variant.status = PlatformPost.Status.APPROVED
     variant.platform_specific_caption = "A saved caption"
@@ -452,7 +473,7 @@ def test_validation_error_and_return_tab_are_safe(client, post, variant, user):
     response = client.post(url("upload", post, variant), {"tab": "https://external.invalid"}, follow=True)
     assert response.status_code == 200
     assert response.redirect_chain[0][0].endswith(f"?tab=thumbnails&output={variant.pk}#thumbnail-{variant.pk}")
-    assert b"Choose an image to upload" in response.content
+    assert b"Cannot be done: choose an image to upload." in response.content
     assert not ChannelThumbnail.objects.exists()
 
 
@@ -490,7 +511,8 @@ def test_screens_include_current_and_complete_history(client, post, variant, use
         if tab == "thumbnails":
             assert f"thumbnail_version={thumbnail.pk}".encode() in content
             content = client.get(detail(post), {"tab": tab, "thumbnail_version": thumbnail.pk}).content
-        assert thumbnail.small_image.url.encode() in content
+        # Thumbnails tab: the chosen version's image; Publish: the earlier version opens the 1600 px preview.
+        assert (thumbnail.small_image if tab == "thumbnails" else thumbnail.preview_image).url.encode() in content
         assert thumbnail.image.url.encode() not in content
     approval = client.get(detail(post), {"tab": "approval"}).content
     assert b"data-thumbnail-image" not in approval
@@ -507,7 +529,7 @@ def test_backfill_thumbnail_previews_is_idempotent(post, variant, user):
     call_command("backfill_thumbnail_previews", stdout=first_output)
     thumbnail.refresh_from_db()
     assert thumbnail.small_image
-    assert "Created 1 preview(s); 0 failed." in first_output.getvalue()
+    assert "Created previews for 1 thumbnail(s); 0 failed." in first_output.getvalue()
     second_output = StringIO()
     call_command("backfill_thumbnail_previews", stdout=second_output)
     assert "Generating previews for 0 thumbnail(s)" in second_output.getvalue()
@@ -616,7 +638,7 @@ def test_invalid_image_error_is_by_the_field_and_keeps_previous_version(client, 
     )
     page = response.content.decode()
     assert 'aria-invalid="true"' in page
-    assert "Cannot be done: Upload a JPG, PNG or WebP image." in page
+    assert "Cannot be done: upload a JPG, PNG or WebP image." in page
     assert list(ChannelThumbnail.objects.values_list("pk", flat=True)) == [first.pk]
 
 
@@ -702,11 +724,15 @@ def test_copy_trash_restore_permissions(client, post, variant, workspace, user, 
         post.save(update_fields=["author"])
     WorkspaceMembership.objects.filter(workspace=workspace, user=user).update(workspace_role=role)
     client.force_login(user)
-    copied = client.post(url("copy", post, variant, thumbnail), {"target": str(other.pk)})
-    assert copied.status_code == (302 if allowed else 403)
-    result = client.post(url("trash", post, variant, thumbnail))
+    copied = client.post(url("copy", post, variant, thumbnail), {"target": str(other.pk)}, follow=True)
+    # P2-B46: a refusal returns to the tab with "Cannot be done: <reason>" instead of a bare 403.
+    assert copied.status_code == 200
+    assert ("Cannot be done: you cannot upload thumbnails" in copied.content.decode()) == (not allowed)
+    assert other.jrc_thumbnails.exists() == allowed
+    result = client.post(url("trash", post, variant, thumbnail), follow=True)
     can_trash = allowed or role == "client"
-    assert result.status_code == (302 if can_trash else 403)
+    assert result.status_code == 200
+    assert ("Cannot be done: you cannot change thumbnails" in result.content.decode()) == (not can_trash)
     thumbnail.refresh_from_db()
     assert (thumbnail.trashed_at is not None) == can_trash
     if can_trash:
@@ -852,7 +878,7 @@ def test_thumbnail_version_comments_roles_visibility_threads_and_links(client, p
     resolved = client.post(panel, {**query, "action": "resolve", "comment_id": str(shared.pk), "resolved": "true"})
     assert resolved.status_code == (200 if role in ("owner", "manager") else 403)
     badge = reverse("jrc_production:comment_version", args=[workspace.pk, post.pk, shared.pk])
-    assert client.get(badge).json()["image"] == first.image.url
+    assert client.get(badge).json()["image"] == first.preview_image.url
     hidden = reverse("jrc_production:comment_version", args=[workspace.pk, post.pk, internal.pk])
     assert client.get(hidden).status_code == (404 if role in ("client", "viewer") else 200)
     assert f"thumbnail_version={first.pk}" in comments.comment_url(shared)
@@ -964,20 +990,20 @@ def test_output_purge_removes_active_and_trashed_thumbnails_with_comments(
     assert not any(default_storage.exists(name) for name in names)
 
 
-def test_legacy_thumbnail_preview_stays_small_and_keeps_original(client, post, variant, user):
+def test_legacy_thumbnail_preview_stays_small_and_keeps_original(client, post, variant, user, stored_gateway):
     thumbnail = upload(post, variant, user, image_upload(size=(1920, 1080)))
     thumbnail.small_image.delete()
     client.force_login(user)
     response = client.get(url("preview", post, variant, thumbnail))
     assert response.status_code == 200
-    with Image.open(BytesIO(b"".join(response.streaming_content))) as preview:
+    with streamed_image(response) as preview:
         assert preview.format == "JPEG"
         assert max(preview.size) == services.SMALL_IMAGE_MAX_SIDE
     assert thumbnail.image.storage.exists(thumbnail.image.name)
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-def test_thumbnail_lightbox_uses_larger_derivative(client, post, variant, user, legacy):
+def test_thumbnail_lightbox_uses_larger_derivative(client, post, variant, user, legacy, stored_gateway):
     thumbnail = upload(post, variant, user, image_upload(size=(1920, 1080)))
     with thumbnail.preview_image.open("rb") as stored, Image.open(stored) as preview:
         assert preview.format == "JPEG"
@@ -996,7 +1022,7 @@ def test_thumbnail_lightbox_uses_larger_derivative(client, post, variant, user, 
     if legacy:
         response = client.get(preview_url)
         assert response.status_code == 200
-        with Image.open(BytesIO(b"".join(response.streaming_content))) as preview:
+        with streamed_image(response) as preview:
             assert preview.size == (1600, 900)
 
 
@@ -1014,3 +1040,170 @@ def test_make_latest_thumbnail_is_authorized_and_respects_new_uploads(client, po
     third = upload(post, variant, user)
     services.manage_trash(first.pk, user)
     assert thumbnail_preview(post, variant) == third.small_image.url
+
+
+# P2-B46 review: previews instead of originals, previews stored once, refusals and the edit guard.
+def test_comment_badge_and_version_read_open_the_bounded_preview(client, post, variant, workspace, user, gateway):
+    from apps.approvals import comments
+
+    thumbnail = upload(post, variant, user)
+    shared = comments.create_comment(post, user, "Shared", visibility="external", thumbnail_version_id=thumbnail.pk)
+    client.force_login(user)
+    panel = reverse("jrc_production:version_comments", args=[workspace.pk, post.pk])
+    query = {"kind": "thumbnails", "output": str(variant.pk), "thumbnail_version": str(thumbnail.pk)}
+    content = client.get(panel, query).content.decode()
+    assert f'href="{thumbnail.preview_image.url}"' in content
+    assert f'data-src="{thumbnail.preview_image.url}"' in content
+    assert thumbnail.image.url not in content
+    badge = reverse("jrc_production:comment_version", args=[workspace.pk, post.pk, shared.pk])
+    address = client.get(badge).json()["image"]
+    assert address == thumbnail.preview_image.url
+    # The link really opens: the gateway serves the preview (it refuses the original, see above).
+    response = client.get(reverse("jrc_private_file", kwargs={"path": thumbnail.preview_image.name}))
+    assert response.status_code == 200
+    assert b"".join(response.streaming_content) == b"0123456789"
+    # A row without the stored preview points at the preview view, never at the original.
+    thumbnail.preview_image.delete()
+    shared.refresh_from_db()
+    assert client.get(badge).json()["image"] == url("preview", post, variant, thumbnail) + "?size=large"
+
+
+@pytest.mark.parametrize("large", [False, True])
+def test_missing_preview_is_stored_once_and_then_served_by_the_gateway(
+    client, post, variant, user, stored_gateway, monkeypatch, large
+):
+    thumbnail = upload(post, variant, user, image_upload(size=(2000, 1000)))
+    field = "preview_image" if large else "small_image"
+    getattr(thumbnail, field).delete()
+    decoded = []
+    real = services.generate_small_image
+    monkeypatch.setattr(
+        services, "generate_small_image", lambda *a, **k: decoded.append(k.get("max_side")) or real(*a, **k)
+    )
+    client.force_login(user)
+    address = url("preview", post, variant, thumbnail) + ("?size=large" if large else "")
+    for _ in range(2):
+        response = client.get(address)
+        assert response.status_code == 200
+        assert response["Cache-Control"] == "private, no-store"
+        assert response["X-Content-Type-Options"] == "nosniff"
+        with streamed_image(response) as preview:
+            assert max(preview.size) == (services.PREVIEW_IMAGE_MAX_SIDE if large else services.SMALL_IMAGE_MAX_SIDE)
+    # Decoded once, under the transfer budget for previews; the second request only reads the stored file.
+    assert decoded == [services.PREVIEW_IMAGE_MAX_SIDE if large else services.SMALL_IMAGE_MAX_SIDE]
+    assert stored_gateway.leases[0] is True and all(stored_gateway.leases)
+    thumbnail.refresh_from_db()
+    assert getattr(thumbnail, field).name.endswith(f"{thumbnail.pk}-{'preview' if large else 'small'}.jpg")
+    # The templates now point at the stored file through the gateway.
+    assert services.preview_url(thumbnail, large=large) == getattr(thumbnail, field).url
+
+
+def test_missing_preview_respects_the_transfer_budget(client, post, variant, user, monkeypatch):
+    from apps.jrc_storage.limits import TransferUnavailableError
+
+    thumbnail = upload(post, variant, user)
+    thumbnail.small_image.delete()
+
+    def refused(user, *, preview=False):
+        raise TransferUnavailableError(429)
+
+    monkeypatch.setattr(files, "acquire", refused)
+    monkeypatch.setattr(services, "generate_small_image", Mock(side_effect=AssertionError("decoded")))
+    client.force_login(user)
+    response = client.get(url("preview", post, variant, thumbnail))
+    assert response.status_code == 429
+    assert response["Retry-After"] == "60"
+    assert response["Cache-Control"] == "private, no-store"
+
+
+def test_missing_preview_falls_back_to_the_rendered_jpeg_only_if_storage_refuses(
+    client, post, variant, user, stored_gateway, monkeypatch
+):
+    thumbnail = upload(post, variant, user, image_upload(size=(1000, 500)))
+    thumbnail.small_image.delete()
+    monkeypatch.setattr(services, "store_previews", Mock(side_effect=OSError("storage down")))
+    client.force_login(user)
+    response = client.get(url("preview", post, variant, thumbnail))
+    assert response.status_code == 200
+    assert response["Content-Type"] == "image/jpeg"
+    assert response["Cache-Control"] == "private, no-store"
+    assert response["Content-Security-Policy"] == "sandbox; default-src 'none'"
+    with streamed_image(response) as preview:
+        assert preview.size == (480, 240)
+    thumbnail.refresh_from_db()
+    assert not thumbnail.small_image
+    stored_gateway.head_object.assert_not_called()
+
+
+def test_preview_of_unreadable_original_or_trashed_output_is_not_found(client, post, variant, user, stored_gateway):
+    thumbnail = upload(post, variant, user)
+    thumbnail.small_image.delete()
+    client.force_login(user)
+    with thumbnail.image.open("wb") as stored:
+        stored.write(b"not an image any more")
+    assert client.get(url("preview", post, variant, thumbnail)).status_code == 404
+    PlatformPost.objects.filter(pk=variant.pk).update(trashed_at=timezone.now())
+    assert client.get(url("preview", post, variant, thumbnail)).status_code == 404
+
+
+def test_backfill_creates_both_previews_for_old_and_trashed_rows(post, variant, user):
+    old = upload(post, variant, user, image_upload(size=(2400, 1200)))
+    trashed = upload(post, variant, user, image_upload(size=(800, 400)))
+    old.small_image.delete()
+    old.preview_image.delete()
+    trashed.preview_image.delete()
+    services.trash_thumbnail(trashed, user)
+    output = StringIO()
+    call_command("backfill_thumbnail_previews", stdout=output)
+    assert "Generating previews for 2 thumbnail(s)" in output.getvalue()
+    assert "Created previews for 2 thumbnail(s); 0 failed." in output.getvalue()
+    old.refresh_from_db()
+    trashed = ChannelThumbnail.all_objects.get(pk=trashed.pk)
+    with old.small_image.open("rb") as small, Image.open(small) as picture:
+        assert picture.size == (480, 240)
+    with old.preview_image.open("rb") as large, Image.open(large) as picture:
+        assert picture.size == (1600, 800)
+    with trashed.preview_image.open("rb") as large, Image.open(large) as picture:
+        assert picture.size == (800, 400)  # never enlarged
+
+
+def test_make_latest_goes_through_the_edit_guard_like_an_upload(client, post, variant, user):
+    from apps.approvals import edits
+
+    first = upload(post, variant, user)
+    upload(post, variant, user)
+    PlatformPost.objects.filter(pk=variant.pk).update(status=PlatformPost.Status.APPROVED)
+    with (
+        patch.object(edits, "reviewed_content", wraps=edits.reviewed_content) as before,
+        patch.object(edits, "return_edited_to_review", wraps=edits.return_edited_to_review) as guard,
+    ):
+        client.force_login(user)
+        response = client.post(url("latest", post, variant, first), follow=True)
+    assert response.status_code == 200
+    before.assert_called_once()
+    guard.assert_called_once()
+    assert guard.call_args.args[0].pk == post.pk
+    assert "Thumbnail version 1 made latest." in response.content.decode()
+    # Thumbnails are not reviewed content (approvals.edits): the approval stays.
+    variant.refresh_from_db()
+    assert variant.status == PlatformPost.Status.APPROVED
+    # Already the latest: nothing changes and the guard is not needed.
+    with patch.object(edits, "return_edited_to_review") as unused:
+        assert services.make_latest(first, user).returned == []
+    unused.assert_not_called()
+
+
+@pytest.mark.parametrize("action", ["latest", "trash", "copy"])
+def test_refused_thumbnail_actions_return_to_the_tab_with_the_reason(client, post, variant, workspace, user, action):
+    other = PlatformPost.objects.create(post=post, social_account=create_manual_channel(workspace, "youtube", "Other"))
+    first = upload(post, variant, user)
+    upload(post, variant, user)
+    refusal = PermissionDenied("You cannot change thumbnails for this content.")
+    target = {"latest": "make_latest", "trash": "trash_thumbnail", "copy": "copy_thumbnail"}[action]
+    client.force_login(user)
+    with patch.object(services, target, side_effect=refusal):
+        response = client.post(url(action, post, variant, first), {"target": str(other.pk)})
+    assert response.status_code == 302
+    assert response["Location"].endswith(f"?tab=thumbnails&output={variant.pk}")
+    page = client.get(response["Location"]).content.decode()
+    assert "Cannot be done: you cannot change thumbnails for this content." in page

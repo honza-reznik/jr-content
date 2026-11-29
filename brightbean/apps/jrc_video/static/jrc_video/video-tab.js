@@ -83,7 +83,7 @@
     var list = panel.querySelector("[data-video-versions]");
     var transcripts = panel.querySelector("[data-video-transcripts]");
     Array.from(transcripts.children).forEach(function (section) {
-      if (!byId(c, section.dataset.version)) section.remove();
+      if (!byId(c, section.dataset.transcriptVersion)) section.remove();
     });
     Array.from(list.children).forEach(function (row) {
       if (!byId(c, row.dataset.version)) row.remove();
@@ -119,7 +119,8 @@
         resume.appendChild(element("button", "Discard", actionClasses, "data-video-discard-row"));
         body.appendChild(resume);
         var srt = element("section", "", "space-y-3 rounded-lg border border-stone-200 bg-white p-3", "data-transcript");
-        srt.dataset.version = v.id;
+        // Its own attribute: a row lookup by [data-version] must never find the SRT section first.
+        srt.dataset.transcriptVersion = v.id;
         srt.dataset.mediaDrop = "srt";
         srt.appendChild(element("h4", "SRT transcript", "text-sm font-semibold text-stone-900"));
         srt.appendChild(element("p", "", "break-words text-sm text-stone-600", "data-transcript-name"));
@@ -175,7 +176,7 @@
       var hint = row.querySelector("[data-video-hint]");
       hint.textContent = v.status === "processing" ? "Conversion runs on the server and can take several minutes. You can leave this page; the player updates when ready." : "";
       show(hint, v.status === "processing");
-      var srt = transcripts.querySelector('[data-version="' + CSS.escape(v.id) + '"]');
+      var srt = transcripts.querySelector('[data-transcript-version="' + CSS.escape(v.id) + '"]');
       show(srt, selected?.id === v.id && (c.can_upload || !!v.transcript_filename));
       if (srt.dataset.filename !== (v.transcript_filename || "")) setPreview(srt, false);
       srt.dataset.filename = v.transcript_filename || "";
@@ -261,7 +262,8 @@
     if (!c.key.startsWith("item:")) return;
     var tile = root.querySelector('[data-item="' + CSS.escape(c.key.slice(5)) + '"] [data-video-poster]');
     if (!tile) return;
-    var latest = c.versions[0];
+    // Same rule as the server: the newest finished version, not an upload still running or converting.
+    var latest = c.versions.find(function (version) { return version.status === "ready"; });
     var versionLabel = tile.closest("[data-item]").querySelector("[data-item-version]");
     versionLabel.textContent = latest ? " · v" + latest.number : "";
     var poster = playerReady && c.versions.find(function (version) { return version.poster_url; })?.poster_url;
@@ -381,7 +383,7 @@
   async function transcriptRequest(target, method, body) {
     var section = target.closest("[data-transcript]");
     var key = section.closest("[data-video-channel]").dataset.videoChannel;
-    var id = section.dataset.version;
+    var id = section.dataset.transcriptVersion;
     var error = section.querySelector("[data-transcript-error]");
     show(error, false);
     target.disabled = true;

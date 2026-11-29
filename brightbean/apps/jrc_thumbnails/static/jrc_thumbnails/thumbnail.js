@@ -62,12 +62,14 @@ document.querySelectorAll("[data-thumbnail-trash]").forEach((form) => {
     const dialog = root.querySelector("[data-thumbnail-lightbox]");
     root.addEventListener("click", event => {
         const trigger = event.target.closest("[data-thumbnail-preview]");
-        if (!trigger) return;
+        // Without the dialog (no active version) a link still opens the preview on its own.
+        if (!trigger || !dialog) return;
+        event.preventDefault();
         const menu = trigger.closest(":popover-open");
         if (menu) menu.hidePopover();
         const image = dialog.querySelector("img");
         image.src = trigger.dataset.src;
-        image.alt = trigger.dataset.alt || trigger.querySelector("img").alt;
+        image.alt = trigger.dataset.alt || trigger.querySelector("img")?.alt || "";
         dialog.showModal();
     });
 
@@ -113,7 +115,7 @@ document.querySelectorAll("[data-thumbnail-trash]").forEach((form) => {
                     }
                     count += 1;
                 } catch (error) {
-                    errors.push(window.jrcMedia.errorText(file.name + " · " + error.message.replace(/^Cannot be done: /, "")));
+                    errors.push("Cannot be done: " + file.name + " · " + error.message.replace(/^Cannot be done: /, ""));
                 }
             }
         } finally {
@@ -135,5 +137,8 @@ document.querySelectorAll("[data-thumbnail-trash]").forEach((form) => {
         picker.value = "";
         upload(files);
     });
-    window.jrcMedia.bindDrop(root, (_kind, files) => upload(files), {enabled: () => !uploading});
+    window.jrcMedia.bindDrop(root, (kind, files) => {
+        if (kind) upload(files);
+        else window.jrcUI.message(status, window.jrcMedia.errorText("Drop the image into the Thumbnail field."), "error");
+    }, {enabled: () => !uploading});
 })();

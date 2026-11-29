@@ -705,7 +705,7 @@ def test_refused_content_is_a_clear_message_and_leaves_no_version(client, ff, wo
     ff.fail[("GET", "/assets/")] = 404  # the asset had no other version, so FreeFrame removed it too
     response = complete(client, workspace, setup, info)
     assert response.status_code == 422
-    assert response.json()["error"] == f"Cannot be done: {uploads.UNPLAYABLE_MESSAGE}"
+    assert response.json()["error"] == "Cannot be done: t" + uploads.UNPLAYABLE_MESSAGE[1:]
     assert "not a playable video" in response.json()["error"]
     assert not VideoVersion.objects.exists() and not VideoAsset.objects.exists()
     # The channel is free for the next, correct file, which starts a new FreeFrame asset.
@@ -806,3 +806,27 @@ def test_progress_panel_state_is_set_in_one_place_and_hiding_clears_the_label():
     assert "function hideProgress(card) { setProgress(card, null, 0, false); }" in js
     assert 'textContent = visible ? label : ""' in js
     assert "if (mine === refreshSeq) render(data.channels);" in js
+
+
+def test_continue_upload_compares_with_the_version_row_not_its_srt_section():
+    """P2-B46 review: the SRT section sits before the version list; sharing ``data-version`` made
+    "Continue upload" read the section and ask for "the same file as before: undefined"."""
+    from pathlib import Path
+
+    import apps.jrc_video as package
+
+    static = Path(package.__file__).parent / "static/jrc_video"
+    tab = (static / "video-tab.js").read_text()
+    upload = (static / "upload.js").read_text()
+    assert "srt.dataset.version" not in tab
+    assert "srt.dataset.transcriptVersion = v.id;" in tab
+    assert "transcripts.querySelector('[data-transcript-version=\"' + CSS.escape(v.id) + '\"]')" in tab
+    assert "var id = section.dataset.transcriptVersion;" in tab
+    # The resume check looks only among the version rows.
+    assert "card.querySelector('[data-video-versions] > [data-version=\"' + CSS.escape(versionId) + '\"]')" in upload
+    template = (Path(package.__file__).parent / "templates/jrc_video/_upload_tab.html").read_text()
+    assert template.index("data-video-transcripts") < template.index("data-video-versions>")
+    # A drop beside the fields says where to drop instead of being ignored.
+    controls = (static / "media-controls.js").read_text()
+    assert "handleDrop(zone ? zone.dataset.mediaDrop : null" in controls
+    assert '"Drop the file into the Video or SRT field."' in upload

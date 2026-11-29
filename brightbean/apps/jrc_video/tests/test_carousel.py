@@ -661,7 +661,7 @@ def test_video_version_trash_obeys_roles_and_last_version_rule(client, output, s
     assert only.status_code == 409
     assert (
         only.json()["error"]
-        == "Cannot be done: This is the only version of the item. Move the whole item to Trash instead."
+        == "Cannot be done: this is the only version of the item. Move the whole item to Trash instead."
     )
     assert client.get(url("transcript", setup.workspace, setup, ("version_id", second.pk))).status_code == 404
 
@@ -729,7 +729,7 @@ def test_content_names_scope_and_image_version_guard(client, output, setup, user
     assert post_json(client, video_url, {"action": "rename", "name": "Cut"}).status_code == 200
     rejected = client.post(item_url, {"action": "trash_version", "version": first.pk}, **headers)
     assert rejected.status_code == 400
-    assert rejected.json()["error"].startswith("Cannot be done: This is the only version")
+    assert rejected.json()["error"].startswith("Cannot be done: this is the only version")
     first.refresh_from_db()
     video.refresh_from_db()
     assert (first.item.name, first.name, video.name) == ("Cover", "Retouched", "Cut")
@@ -766,3 +766,23 @@ def test_copy_image_uses_only_eligible_formats_and_keeps_source(client, output, 
     assert len(list(source.item.image_versions.all())) == 1
     with source.image.open("rb") as original, copy.image.open("rb") as copied:
         assert original.read() == copied.read()
+
+
+def test_content_item_shows_the_newest_finished_video_version_from_one_query(output, setup, user):
+    """P2-B46 review: an upload still running is not "Video · vN" yet; versions are read for all items at once."""
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    from apps.jrc_video.presentation import content_outputs
+
+    asset = VideoAsset.objects.create(platform_post=output, ff_asset_id=uuid.uuid4())
+    for number, status in ((1, "ready"), (2, "ready"), (3, "uploading"), (4, "processing")):
+        VideoVersion.objects.create(video=asset, number=number, ff_version_id=uuid.uuid4(), status=status)
+    carousel.upload_image(setup, output, user, image())
+    membership = effective_workspace_membership(user, setup.workspace)
+    with CaptureQueriesContext(connection) as queries:
+        rows = content_outputs(setup, user, membership, outputs=[output], for_content=True)[0]["items"]
+    video = next(row for row in rows if row["item"].kind != "image")
+    assert video["number"] == 2
+    version_reads = [q["sql"] for q in queries.captured_queries if 'FROM "jrc_video_videoversion"' in q["sql"]]
+    assert len(version_reads) == 1

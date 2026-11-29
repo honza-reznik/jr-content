@@ -1,7 +1,9 @@
 {% load version_comments %}
 <section data-thumbnail-tab>
+    <p class="mt-1 text-sm text-stone-500">One thumbnail for each video output. The latest version is used for publishing. Thumbnails do not need approval.</p>
     {% if selected %}
     <div id="thumbnail-{{ selected.pk }}" data-channel-thumbnail>
+        <h3 class="thumbnail-output-title">{{ selected.output_title }}</h3>
         {% if can_upload %}
         <form method="post" action="{{ upload_url }}" enctype="multipart/form-data" data-thumbnail-add-form class="jrc-media-add-bar">
             {% csrf_token %}<input type="hidden" name="tab" value="thumbnails">

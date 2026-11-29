@@ -29,9 +29,19 @@ def content_outputs(post, user, membership, *, outputs=None, for_content=False):
     if outputs is None:
         outputs = enabled_outputs(post)
     captions = channel_captions(outputs)
+    # Finished video versions, newest choice first, for every item at once (poster and "Video · vN").
+    ready_versions = Prefetch(
+        "video__versions",
+        queryset=latest_first(VideoVersion.objects.filter(status=VideoVersion.Status.READY), "uploaded_at"),
+        to_attr="ready_versions",
+    )
     prefetch_related_objects(
         outputs,
-        Prefetch("content_items", queryset=active_items(with_image_versions=True), to_attr="active_content_items"),
+        Prefetch(
+            "content_items",
+            queryset=active_items(with_image_versions=True).prefetch_related(ready_versions),
+            to_attr="active_content_items",
+        ),
     )
     comments = get_comments_for_post(post, user)
     project = VideoProject.objects.filter(workspace=post.workspace).first()
@@ -112,8 +122,8 @@ def content_outputs(post, user, membership, *, outputs=None, for_content=False):
             else:
                 row["video_key"] = "item:" + str(item.pk)
                 final = item.video.final_version
-                latest_ready = latest_first(item.video.versions.filter(status=VideoVersion.Status.READY), "uploaded_at")
-                thumbnail = final if not for_content and row["ready"] else latest_ready.first()
+                latest_ready = item.video.ready_versions[0] if item.video.ready_versions else None
+                thumbnail = final if not for_content and row["ready"] else latest_ready
                 if thumbnail and player_ready:
                     row["preview_url"] = reverse(
                         "jrc_video:version_poster",
@@ -130,10 +140,9 @@ def content_outputs(post, user, membership, *, outputs=None, for_content=False):
                         row.update(
                             player_path=f"/projects/{project.ff_project_id}/assets/{item.video.ff_asset_id}?embed=1&version={final.ff_version_id}",
                         )
-                if for_content:
-                    latest = latest_first(item.video.versions.all(), "uploaded_at").first()
-                    if latest:
-                        row["number"] = latest.number
+                if for_content and latest_ready:
+                    # An upload still running or converting is not the version the item shows yet.
+                    row["number"] = latest_ready.number
             entry["items"].append(row)
         rows.append(entry)
     return rows

@@ -250,6 +250,8 @@ READ_VIEWS = {
     "jrc_video:image_file",
     "jrc_video:items_zip",
     "jrc_thumbnails:download",
+    # Stores a missing bounded preview once (incidental write); access as the file gateway.
+    "jrc_thumbnails:preview",
     "apps.media_library.file_views.private_media",
     "jrc_private_file",
     "health_check",

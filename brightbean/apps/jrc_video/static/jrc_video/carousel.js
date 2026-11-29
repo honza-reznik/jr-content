@@ -118,7 +118,7 @@
           }
         } catch (error) {
           report("Upload failed", 0);
-          errors.push(file.name + " · " + error.message);
+          errors.push(file.name + " · " + error.message.replace(/^Cannot be done: /, ""));
         }
       }
     } finally {
@@ -127,7 +127,8 @@
       root.removeAttribute("data-adding-items");
     }
     if (errors.length) {
-      const message = window.jrcMedia.errorText(errors.join("\n"));
+      // The file name leads each line as written; errorText() would change its first letter.
+      const message = "Cannot be done: " + errors.join("\n");
       if (saved) window.jrcUI.flash({title: message, tone: "error"});
       else showError(message);
     }

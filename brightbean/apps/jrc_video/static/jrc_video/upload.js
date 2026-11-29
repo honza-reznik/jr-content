@@ -317,7 +317,7 @@
 
   async function resumeExisting(card, versionId, file) {
     clearError(card); setNotice("");
-    var row = card.querySelector('[data-version="' + CSS.escape(versionId) + '"]');
+    var row = card.querySelector('[data-video-versions] > [data-version="' + CSS.escape(versionId) + '"]');
     if (!validate(card, file)) return;
     if (row && (row.dataset.name !== file.name || row.dataset.size !== String(file.size))) {
       fail(card, "Choose the same file as before: " + row.dataset.name + ".");
@@ -498,6 +498,12 @@
   };
 
   function dropVideo(kind, files) {
+    if (!kind) {
+      var missed = currentCard();
+      if (missed) fail(missed, root.querySelector('[data-media-drop="new"]')
+        ? "Drop the file into the New item, Video or SRT field." : "Drop the file into the Video or SRT field.");
+      return;
+    }
     if (kind === "new") {
       root.dispatchEvent(new CustomEvent("jrc-media:add", {detail: files}));
       return;

@@ -10,6 +10,7 @@ from django.core.files import File
 from django.core.files.base import ContentFile
 from django.db import transaction
 from django.db.models import Max
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.text import slugify
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -136,6 +137,77 @@ def generate_small_image(image_file, *, max_side=SMALL_IMAGE_MAX_SIDE):
     return ContentFile(output.getvalue(), name="preview.jpg")
 
 
+def derivative_field(*, large=False):
+    """The stored preview: ``preview_image`` (up to 1600 px) for the open preview, else ``small_image``."""
+    return "preview_image" if large else "small_image"
+
+
+def preview_url(thumbnail, workspace_id=None, *, large=False):
+    """Address of a bounded preview; never the original, which only the download view serves.
+
+    A stored preview goes through the private file gateway. A row without one (an upload whose preview
+    failed, or rows from before the preview existed and not yet backfilled) points at the preview view,
+    which stores the missing preview once.
+    """
+    derivative = getattr(thumbnail, derivative_field(large=large))
+    if derivative:
+        return derivative.url
+    path = reverse(
+        "jrc_thumbnails:preview",
+        kwargs={
+            "workspace_id": workspace_id or thumbnail.post.workspace_id,
+            "post_id": thumbnail.post_id,
+            "platform_post_id": thumbnail.platform_post_id,
+            "thumbnail_id": thumbnail.pk,
+        },
+    )
+    return f"{path}?size=large" if large else path
+
+
+def generate_previews(thumbnail, fields):
+    """Bounded JPEGs for ``fields`` from one read of the original (``{field: ContentFile}``)."""
+    from io import BytesIO
+
+    with thumbnail.image.open("rb") as original:
+        source = BytesIO(original.read())
+    sizes = {"small_image": SMALL_IMAGE_MAX_SIDE, "preview_image": PREVIEW_IMAGE_MAX_SIDE}
+    return {field: generate_small_image(source, max_side=sizes[field]) for field in fields}
+
+
+def store_previews(thumbnail, previews):
+    suffixes = {"small_image": "-small", "preview_image": "-preview"}
+    for field, content in previews.items():
+        getattr(thumbnail, field).save(f"{thumbnail.id}{suffixes[field]}.jpg", content, save=False)
+    thumbnail.save(update_fields=list(previews))
+
+
+def ensure_preview(thumbnail, *, large=False):
+    """Store a missing preview once and return ``(thumbnail, None)``; the row is locked meanwhile.
+
+    Concurrent requests for the same version wait for the first one and then find the stored file,
+    so the original (up to 20 MB) is decoded once. Only if the storage refuses the new file is the
+    rendered JPEG returned instead, ``(thumbnail, ContentFile)``, for the caller to send as it is.
+    An original that cannot be decoded raises ``OSError``, ``ValueError`` or ``DecompressionBombError``.
+    """
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    field = derivative_field(large=large)
+    with transaction.atomic():
+        locked = ChannelThumbnail.objects.select_for_update().get(pk=thumbnail.pk)
+        if getattr(locked, field):
+            return locked, None
+        previews = generate_previews(locked, [field])
+        try:
+            store_previews(locked, previews)
+        except (OSError, BotoCoreError, ClientError):
+            logger.warning("Could not store the preview of thumbnail %s", locked.pk, exc_info=True)
+            setattr(locked, field, "")
+            content = previews[field]
+            content.seek(0)
+            return locked, content
+    return locked, None
+
+
 def upload_thumbnail(post, platform_post, user, upload, membership):
     """Store a new version; the newest version is the channel's current thumbnail.
 
@@ -225,6 +297,11 @@ def latest_versions(thumbnails):
 
 @transaction.atomic
 def make_latest(thumbnail, user):
+    """Choose the version that goes out; the same edit guard as a new upload (``upload_thumbnail``).
+
+    ``thumbnail.returned`` lists the copies sent back to review (see ``approvals.edits``).
+    """
+    from apps.approvals.edits import return_edited_to_review, reviewed_content
     from apps.composer.models import Post
 
     post = Post.objects.select_for_update().select_related("workspace").get(pk=thumbnail.post_id)
@@ -234,9 +311,13 @@ def make_latest(thumbnail, user):
         post=post, platform_post_id=thumbnail.platform_post_id, platform_post__trashed_at__isnull=True
     )
     thumbnail = versions.get(pk=thumbnail.pk)
+    thumbnail.returned = []
     if latest_versions(versions).first().pk != thumbnail.pk:
+        before = reviewed_content(post)
         thumbnail.made_latest_at = timezone.now()
         thumbnail.save(update_fields=["made_latest_at"])
+        thumbnail.returned = return_edited_to_review(post, before)
+    return thumbnail
 
 
 @transaction.atomic

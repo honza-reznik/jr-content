@@ -1,8 +1,12 @@
 (function () {
   "use strict";
 
+  // Same wording as media_error() on the server: "Cannot be done: <reason>", the reason in lower case
+  // unless it starts with an abbreviation such as "SRT".
   function errorText(message) {
-    return message.startsWith("Cannot be done:") ? message : "Cannot be done: " + message;
+    if (message.startsWith("Cannot be done:")) return message;
+    var reason = /^[A-Z][a-z]/.test(message) ? message[0].toLowerCase() + message.slice(1) : message;
+    return "Cannot be done: " + reason;
   }
 
   function bindDrop(root, handleDrop, {frames = [], enabled = () => true, prepare = () => {}} = {}) {
@@ -42,7 +46,8 @@
       if (!hasFiles(event)) return;
       event.preventDefault();
       reset();
-      if (zone && enabled()) handleDrop(zone.dataset.mediaDrop, [...event.dataTransfer.files]);
+      // A drop beside the fields reaches the handler without a kind, so it can say where to drop.
+      if (enabled()) handleDrop(zone ? zone.dataset.mediaDrop : null, [...event.dataTransfer.files]);
     }
 
     for (const type of ["dragenter", "dragover"]) {
@@ -115,6 +120,9 @@
       menu.showPopover({source: trigger});
       trigger.setAttribute("aria-expanded", "true");
       position(menu);
+      // Keyboard users land on the first visible action.
+      [...menu.querySelectorAll("button, a[href], select, input:not([type=hidden])")]
+        .find(control => !control.disabled && control.getClientRects().length)?.focus();
     });
 
     const openMenu = () => root.querySelector(".jrc-media-menu > :popover-open");

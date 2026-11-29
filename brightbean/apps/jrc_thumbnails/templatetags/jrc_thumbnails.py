@@ -26,20 +26,10 @@ def _membership(context):
     return cache["jrc_thumbnail_membership"]
 
 
-def _preview_url(thumbnail, workspace_id, *, large=False):
-    derivative = thumbnail.preview_image if large else thumbnail.small_image
-    if derivative:
-        return derivative.url
-    path = reverse(
-        "jrc_thumbnails:preview",
-        kwargs={
-            "workspace_id": workspace_id,
-            "post_id": thumbnail.post_id,
-            "platform_post_id": thumbnail.platform_post_id,
-            "thumbnail_id": thumbnail.pk,
-        },
-    )
-    return f"{path}?size=large" if large else path
+@register.filter
+def thumbnail_preview_url(thumbnail):
+    """The open preview (up to 1600 px) of a thumbnail version, e.g. for a comment's version badge."""
+    return services.preview_url(thumbnail, large=True) if thumbnail else ""
 
 
 @register.inclusion_tag("jrc_thumbnails/_channel.html", takes_context=True)
@@ -67,7 +57,8 @@ def channel_thumbnail(context, variant, mode="caption", label=""):
         "label": label or variant.output_title,  # P2-B14: the output, e.g. "YouTube · Shorts · Ella"
         "variant": variant,
         "current": current,
-        "current_url": _preview_url(current, kwargs["workspace_id"]) if current else "",
+        "current_url": services.preview_url(current, kwargs["workspace_id"]) if current else "",
+        "current_preview_url": services.preview_url(current, kwargs["workspace_id"], large=True) if current else "",
         "download_url": download_url(current) if current else "",
         "download_blocked": mode == "publish" and current is not None and not may_download,
         # P1-B27: the reason comes from the same rule as the download itself.
@@ -77,7 +68,8 @@ def channel_thumbnail(context, variant, mode="caption", label=""):
         "history": [
             {
                 "thumbnail": item,
-                "url": _preview_url(item, kwargs["workspace_id"]),
+                "url": services.preview_url(item, kwargs["workspace_id"]),
+                "preview_url": services.preview_url(item, kwargs["workspace_id"], large=True),
                 "download_url": download_url(item),
             }
             for item in versions[1:]
@@ -106,8 +98,8 @@ def thumbnail_tab(context):
             {
                 "thumbnail": version,
                 "version_url": f"{context['detail_tab_query']}&thumbnail_version={version.pk}",
-                "url": _preview_url(version, post.workspace_id),
-                "preview_url": _preview_url(version, post.workspace_id, large=True),
+                "url": services.preview_url(version, post.workspace_id),
+                "preview_url": services.preview_url(version, post.workspace_id, large=True),
                 "download_url": reverse("jrc_thumbnails:download", kwargs=kwargs) if may_download else "",
                 "latest_url": reverse("jrc_thumbnails:latest", kwargs=kwargs),
                 "copy_url": reverse("jrc_thumbnails:copy", kwargs=kwargs),
@@ -162,4 +154,4 @@ def thumbnail_preview(post, output=None):
         key=lambda row: (row.made_latest_at or row.created_at, row.number, str(row.pk)),
         default=None,
     )
-    return _preview_url(current, post.workspace_id) if current else ""
+    return services.preview_url(current, post.workspace_id) if current else ""
