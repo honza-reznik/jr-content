@@ -754,10 +754,14 @@ def test_overview_summary_keeps_outputs_apart(org_owner, two_outputs):
     assert captions.index("YouTube · Shorts") < captions.index("Shorts caption text")
     videos = html.split('id="ovc-video"', 1)[1].split("</section>", 1)[0]
     assert "YouTube · Video · Ella YT · v1" in videos and "YouTube · Shorts · Ella YT · v1" in videos
-    # One shotlist per format; the automatic thumbnail item is in the first list.
+    # One shotlist per output (P2-B47 AK2), headed by the output's name; the thumbnail item is in the first list.
     lists = html.split('id="ovc-shotlist"', 1)[1].split("</section>", 1)[0]
-    long_list, short_list = lists.split("<h3>Short form</h3>")
-    assert "<h3>Long form</h3>" in long_list and "Wide intro shot" in long_list and "Thumbnail photo" in long_list
+    long_list, short_list = lists.split("<h3>YouTube · Shorts · Ella YT</h3>")
+    assert (
+        "<h3>YouTube · Video · Ella YT</h3>" in long_list
+        and "Wide intro shot" in long_list
+        and "Thumbnail photo" in long_list
+    )
     assert "Vertical hook shot" in short_list and "Wide intro shot" not in short_list
 
 

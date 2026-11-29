@@ -106,9 +106,15 @@ def test_add_remove_channels_preserves_stage_and_script(client, workspace, user)
     post = move_content(post, "editing", user, expected_stage="idea")
     script = texts.create_document(post.pk, user, markdown="# Keep the script")
     variant = add_content_channel(post, account.pk, user)
-    assert add_content_channel(post, account.pk, user).pk == variant.pk
+    # Ensure-one (REST without allow_duplicate) returns the existing output; a plain add makes a second one
+    # of the same format (P2-B47 AK1).
+    assert add_content_channel(post, account.pk, user, allow_duplicate=False).pk == variant.pk
     assert post.platform_posts.count() == 1 and pipeline_stage(post) == "editing"
+    second = add_content_channel(post, account.pk, user)
+    assert second.pk != variant.pk and second.output_format == variant.output_format
+    assert post.platform_posts.count() == 2 and pipeline_stage(post) == "editing"
     remove_content_channel(post, variant.pk, user)
+    remove_content_channel(post, second.pk, user)
     assert not post.platform_posts.exists() and post.jrc_texts.get().pk == script.pk
     assert pipeline_stage(post) == "editing"
     client.force_login(user)
