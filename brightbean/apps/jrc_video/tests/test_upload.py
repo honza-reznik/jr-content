@@ -286,8 +286,8 @@ def test_archived_workspace_is_refused(client, ff, workspace, user, setup):
 @pytest.mark.parametrize(
     ("overrides", "fragment"),
     [
-        ({"filename": "x.exe"}, "Unsupported"),
-        ({"filename": "x"}, "Unsupported"),
+        ({"filename": "x.exe"}, "unsupported file type"),
+        ({"filename": "x"}, "unsupported file type"),
         ({"filename": ""}, "valid name"),
         ({"filename": "a" * 300 + ".mp4"}, "valid name"),
         ({"size": 0}, "empty"),
