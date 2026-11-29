@@ -26,7 +26,8 @@
     <p class="permission-muted">Greyed boxes are fixed: the owner may do everything, viewers cannot change content, and workspace users are managed only by organization owners, admins and the Client role.</p>
     <button class="permission-button permission-button--primary">Save permissions</button>
   </form>
-  <div class="permission-scroll permission-scroll--matrix" tabindex="0" role="region" aria-label="Role permissions matrix">
+  <p class="permission-muted permission-scroll-hint" id="permission-scroll-hint">Scroll right for more roles. With the table focused, use the arrow keys.</p>
+  <div class="permission-scroll permission-scroll--matrix" tabindex="0" role="region" aria-label="Role permissions matrix" aria-describedby="permission-scroll-hint">
     <table class="permission-table permission-matrix">
       <thead><tr><th scope="col">Action</th>{% for role in roles %}<th scope="col">{{ role.name }}</th>{% endfor %}</tr></thead>
       {% for group, actions in groups %}

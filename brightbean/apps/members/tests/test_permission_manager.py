@@ -1,12 +1,21 @@
+from datetime import timedelta
+from unittest.mock import patch
+
 import pytest
 from django.core.exceptions import PermissionDenied
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import User
-from apps.composer.models import Post
+from apps.calendar.models import QueueEntry
+from apps.calendar.services import create_default_queue_and_slots
+from apps.composer.models import PlatformPost, Post
+from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production.trash import manage_trash, trash_content
+from apps.jrc_video.models import VideoSyncRequest
 from apps.members.access import effective_workspace_membership
 from apps.members.models import (
     CustomRole,
@@ -202,7 +211,7 @@ def test_custom_role_crud_transfers_current_and_pending_assignments(organization
     person = user("assigned", organization, workspace)
     row = person.workspace_memberships.get()
     assert (
-        client.post(users_url(workspace), {"action": "change", "member": row.pk, "role": custom.pk}).status_code == 302
+        admin.post(users_url(workspace), {"action": "change", "member": row.pk, "role": custom.pk}).status_code == 302
     )
     assert (
         admin.post(
@@ -220,7 +229,8 @@ def test_custom_role_crud_transfers_current_and_pending_assignments(organization
 
     invited = user("invited", organization)
     waiting = {"action": "invite", "email": invited.email, "role": custom.pk}
-    assert client.post(users_url(workspace), waiting).status_code == 302
+    assert client.post(users_url(workspace), waiting).status_code == 403
+    assert admin.post(users_url(workspace), waiting).status_code == 302
     assert client.post(users_url(workspace), {**waiting, "email": client_user.email}).status_code == 422
     assert client.post(users_url(workspace), {**waiting, "role": "owner"}).status_code == 403
     invitation = Invitation.objects.get(email=invited.email)
@@ -425,24 +435,30 @@ def test_client_cannot_assign_or_touch_admin_roles(organization, workspace):
     assert row.workspace_role == "manager"
 
 
-def test_client_cannot_escalate_through_a_custom_role(organization, workspace):
+@pytest.mark.parametrize("extra_grant", ["manage_workspace_settings", "publish_directly", "purge_trash"])
+def test_client_cannot_escalate_through_a_custom_role(organization, workspace, extra_grant):
     client_user = user("client", organization, workspace, "client")
+    admin = browser(user("admin", organization, org_role="admin"))
+    assert (
+        admin.post(matrix_url(organization), matrix_data(organization, [("client", extra_grant, False)])).status_code
+        == 302
+    )
     member = user("member", organization, workspace)
     row = member.workspace_memberships.get()
     admin_like = CustomRole.objects.create(organization=organization, name="Deputy", base_role="manager")
-    settings_role = CustomRole.objects.create(
+    escalated = CustomRole.objects.create(
         organization=organization,
-        name="Settings editor",
+        name="Escalated editor",
         base_role="editor",
-        permissions={"create_posts": True, "manage_workspace_settings": True},
+        permissions={extra_grant: True},
     )
     plain = CustomRole.objects.create(
-        organization=organization, name="Cutter", base_role="editor", permissions={"create_posts": True}
+        organization=organization, name="Cutter", base_role="editor", permissions={"view_analytics": True}
     )
     client = browser(client_user)
     page = client.get(users_url(workspace)).content.decode()
-    assert str(admin_like.pk) not in page and str(settings_role.pk) not in page and str(plain.pk) in page
-    for custom in (admin_like, settings_role):
+    assert str(admin_like.pk) not in page and str(escalated.pk) not in page and str(plain.pk) in page
+    for custom in (admin_like, escalated):
         change = {"action": "change", "member": row.pk, "role": custom.pk}
         assert client.post(users_url(workspace), change).status_code == 403
         invite = {"action": "invite", "email": f"x-{custom.name[:3]}@example.invalid", "role": custom.pk}
@@ -452,20 +468,19 @@ def test_client_cannot_escalate_through_a_custom_role(organization, workspace):
     )
     row.refresh_from_db()
     assert row.custom_role_id == plain.pk and row.workspace_role == "editor"
-    # Once the organization makes the assigned role an admin-like one, the client loses control over it.
-    plain.permissions = {**plain.permissions, "manage_workspace_settings": True}
+    plain.permissions = {**plain.permissions, extra_grant: True}
     plain.save()
     assert client.post(users_url(workspace), {"action": "remove", "member": row.pk}).status_code == 403
     assert WorkspaceMembership.objects.filter(pk=row.pk).exists()
 
 
-def test_client_invitation_for_a_role_that_became_admin_like_is_refused_on_acceptance(organization, workspace):
+def test_client_invitation_for_a_role_that_gains_additional_grants_is_refused_on_acceptance(organization, workspace):
     client = browser(user("client", organization, workspace, "client"))
     plain = CustomRole.objects.create(organization=organization, name="Cutter", base_role="editor", permissions={})
     invited = user("invitee", organization)
     invite = {"action": "invite", "email": invited.email, "role": plain.pk}
     assert client.post(users_url(workspace), invite).status_code == 302
-    plain.permissions = {"manage_social_accounts": True}
+    plain.permissions = {"publish_directly": True}
     plain.save()
     with pytest.raises(ValueError, match="no longer available"):
         accept_invitation(Invitation.objects.get(email=invited.email), invited)
@@ -565,3 +580,228 @@ def test_client_api_key_keeps_role_actions_but_follows_the_matrix(organization, 
     assert admin.post(matrix_url(organization), payload).status_code == 302
     key = _KeyMembership(effective_workspace_membership(client_user, workspace), {})
     assert not key.effective_permissions["move_stage"] and key.effective_permissions["create_content"]
+
+
+def test_last_workspace_owner_cannot_delete_their_account(organization, workspace):
+    owner = user("workspace-owner", organization, workspace, "owner")
+    client = browser(owner)
+    settings_url = reverse("accounts:settings")
+    response = client.post(settings_url, {"action": "delete_account"}, follow=True)
+    assert response.redirect_chain == [(settings_url, 302)]
+    assert b"The last workspace owner must keep their role." in response.content
+    assert User.objects.filter(pk=owner.pk).exists()
+    assert owner.workspace_memberships.filter(workspace=workspace, workspace_role="owner").exists()
+
+    user("second-owner", organization, workspace, "owner")
+    response = client.post(settings_url, {"action": "delete_account"})
+    assert response.url == reverse("account_login")
+    assert not User.objects.filter(pk=owner.pk).exists()
+
+
+def test_deleting_custom_role_queues_each_transferred_workspace(
+    organization, workspace, settings, django_capture_on_commit_callbacks
+):
+    admin = browser(user("admin", organization, org_role="admin"))
+    second = Workspace.objects.create(organization=organization, name="Second workspace")
+    custom = CustomRole.objects.create(organization=organization, name="Observer", base_role="viewer")
+    members = [
+        user(f"observer-{index}", organization, space) for index, space in enumerate([workspace, workspace, second])
+    ]
+    WorkspaceMembership.objects.filter(user__in=members).update(custom_role=custom)
+
+    settings.JRC_FF_SYNC_ENABLED = True
+    with patch("apps.jrc_video.services.try_sync_workspace") as sync, django_capture_on_commit_callbacks(execute=True):
+        response = admin.post(
+            matrix_url(organization), {"action": "delete", "role": custom.pk, "replacement": "editor"}
+        )
+        assert response.status_code == 302
+    assert {call.args[0] for call in sync.call_args_list} == {workspace.pk, second.pk}
+    assert sync.call_count == 2
+    assert set(VideoSyncRequest.objects.values_list("workspace_id", flat=True)) == {workspace.pk, second.pk}
+    assert WorkspaceMembership.objects.filter(user__in=members, workspace_role="editor", custom_role=None).count() == 3
+
+
+def test_workspace_client_sees_generic_invitation_limit_across_workspaces(organization, workspace, settings):
+    settings.INVITE_MAX_SENDS = 1
+    other = Workspace.objects.create(organization=organization, name="Other workspace")
+    actor = browser(user("client", organization, workspace, "client"))
+    other_actor = browser(user("other-client", organization, other, "client"))
+    email = "invitee@example.invalid"
+    invite = {"action": "invite", "email": email, "role": "viewer"}
+    assert other_actor.post(users_url(other), invite).status_code == 302
+    response = actor.post(users_url(workspace), invite)
+    assert response.status_code == 422
+    assert b"This invitation cannot be sent right now." in response.content
+    assert b"times about joining" not in response.content
+    assert list(Invitation.objects.get(email=email).workspace_assignments) == [
+        {"workspace_id": str(other.pk), "role": "viewer", "workspace_invite": True}
+    ]
+
+
+def test_resending_and_revoking_a_workspace_invitation_audits_the_state(organization, workspace, settings):
+    settings.INVITE_RESEND_COOLDOWN_SECONDS = 0
+    person = user("admin", organization, org_role="admin")
+    admin = browser(person)
+    email = "invitee@example.invalid"
+    assert admin.post(users_url(workspace), {"action": "invite", "email": email, "role": "viewer"}).status_code == 302
+    invitation = Invitation.objects.get(email=email)
+    token, expiry = invitation.token, invitation.expires_at
+    assert admin.post(reverse("members:resend_invite", args=[invitation.pk])).status_code == 302
+    invitation.refresh_from_db()
+    assert invitation.token != token
+    resent = PermissionChange.objects.get(action="workspace_invite_resent", workspace=workspace, actor=person)
+    assert resent.details == {
+        "invitation": str(invitation.pk),
+        "email": email,
+        "before": {"expires_at": expiry.isoformat(), "send_count": 1},
+        "after": {"expires_at": invitation.expires_at.isoformat(), "send_count": 2},
+    }
+    expiry = invitation.expires_at
+    assert admin.post(reverse("members:revoke_invite", args=[invitation.pk])).status_code == 302
+    invitation.refresh_from_db()
+    assert invitation.is_expired
+    revoked = PermissionChange.objects.get(action="workspace_invite_revoked", workspace=workspace, actor=person)
+    assert revoked.details["before"]["expires_at"] == expiry.isoformat()
+    assert revoked.details["after"]["expires_at"] == invitation.expires_at.isoformat()
+
+
+def test_board_policy_queries_do_not_grow_with_number_of_cards(organization, workspace):
+    actor = user("editor", organization, workspace, "editor")
+    editor = browser(actor)
+    board = reverse("jrc_production:board")
+    RolePermissionPolicy.objects.create(organization=organization, overrides={"editor": {"move_to_trash": False}})
+    Post.objects.create(workspace=workspace, author=actor, title="Card 1")
+
+    def load_board(expected_cards):
+        with CaptureQueriesContext(connection) as queries:
+            response = editor.get(board, {"client": workspace.pk})
+        assert response.status_code == 200
+        assert sum(len(column["cards"]) for column in response.context["columns"]) == expected_cards
+        return sum(RolePermissionPolicy._meta.db_table in query["sql"] for query in queries.captured_queries)
+
+    one_card_queries = load_board(1)
+    for index in range(2, 12):
+        Post.objects.create(workspace=workspace, author=actor, title=f"Card {index}")
+    assert load_board(11) == one_card_queries
+    assert 1 <= one_card_queries <= 2
+
+
+def test_composer_moves_output_to_trash_only_with_trash_permission(organization, workspace):
+    actor = user("editor", organization, workspace, "editor")
+    editor = browser(actor)
+    post = Post.objects.create(workspace=workspace, author=actor)
+    channel = create_manual_channel(workspace, "instagram", "Instagram")
+    output = PlatformPost.objects.create(post=post, social_account=channel)
+    delete = reverse("composer:post_delete", args=[workspace.pk, post.pk]) + f"?account={channel.pk}"
+    policy = RolePermissionPolicy.objects.create(
+        organization=organization, overrides={"editor": {"move_to_trash": False}}
+    )
+    assert editor.post(delete).status_code == 403
+    assert PlatformPost.objects.filter(pk=output.pk).exists()
+    policy.delete()
+    assert editor.post(delete).status_code == 204
+    assert PlatformPost.all_objects.get(pk=output.pk).trashed_at is not None
+
+
+@pytest.mark.parametrize("route", ["approvals:request_changes", "composer:transition_platform_post"])
+def test_legacy_request_changes_does_not_require_approve_permission(organization, workspace, route):
+    actor = user("manager", organization, workspace, "manager")
+    manager = browser(actor)
+    workspace.approval_workflow_mode = "required_internal"
+    workspace.save(update_fields=["approval_workflow_mode"])
+    post = Post.objects.create(workspace=workspace, author=actor)
+    output = PlatformPost.objects.create(
+        post=post, social_account=create_manual_channel(workspace, "instagram", "Instagram"), status="pending_review"
+    )
+    policy = RolePermissionPolicy.objects.create(
+        organization=organization, overrides={"manager": {"approve_posts": True, "request_changes": False}}
+    )
+    args = [workspace.pk, post.pk] + ([output.pk] if route.startswith("composer") else [])
+    url = reverse(route, args=args)
+    payload = {"comment": "Please revise the caption", "target_status": "changes_requested"}
+    assert manager.post(url, payload).status_code == 403
+    policy.overrides = {"manager": {"approve_posts": False, "request_changes": True}}
+    policy.save(update_fields=["overrides"])
+    assert manager.post(url, payload).status_code == 200
+    output.refresh_from_db()
+    assert output.status == "changes_requested"
+
+
+def test_date_grant_is_checked_by_detail_calendar_publish_and_rest(organization, workspace):
+    from apps.jrc_production.tests.test_review_import_unschedule import _api
+
+    manager_user = user("manager", organization, workspace, "manager")
+    manager = browser(manager_user)
+    admin = browser(user("admin", organization, org_role="admin"))
+    old = (timezone.now() + timedelta(days=4)).replace(second=0, microsecond=0)
+    new = old + timedelta(days=1)
+    post = Post.objects.create(workspace=workspace, author=manager_user, title="Scheduled", scheduled_at=old)
+    draft = Post.objects.create(workspace=workspace, author=manager_user, title="Proposal", proposed_publish_at=old)
+    channel = create_manual_channel(workspace, "instagram", "Instagram")
+    output = PlatformPost.objects.create(post=post, social_account=channel, status="scheduled", scheduled_at=old)
+    api = _api(workspace, [channel], manager_user)
+    header = reverse("jrc_production:proposed_date", args=[workspace.pk, draft.pk])
+    publish = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk]) + "?tab=publish"
+    calendar = reverse("calendar:reschedule", args=[workspace.pk])
+    header_data = {"proposed_publish_at": new.strftime("%Y-%m-%dT%H:%M")}
+    publish_data = {"platform_post": output.pk, "scheduled_at": new.strftime("%Y-%m-%dT%H:%M")}
+    calendar_data = {"platform_post_id": output.pk, "new_datetime": new.isoformat(), "date_only": "1"}
+
+    assert (
+        admin.post(
+            matrix_url(organization), matrix_data(organization, [("manager", "change_dates", False)])
+        ).status_code
+        == 302
+    )
+    assert manager.post(header, header_data).status_code == 403
+    for action in ("set_date", "change_output_date"):
+        assert manager.post(publish, dict(publish_data, action=action)).status_code == 403
+    assert manager.post(calendar, calendar_data).status_code == 403
+    assert manager.post(calendar, {**calendar_data, "date_only": "0"}).status_code == 403
+    response = api.patch(f"/api/v1/posts/{post.pk}", {"scheduled_at": new.isoformat()}, content_type="application/json")
+    assert response.status_code == 403 and "change_dates" in response.json()["detail"]
+    draft.refresh_from_db()
+    output.refresh_from_db()
+    assert draft.proposed_publish_at == output.scheduled_at == old
+
+    assert admin.post(matrix_url(organization), {"action": "reset", "role": "manager"}).status_code == 302
+    assert manager.post(header, header_data).status_code == 200
+    assert manager.post(calendar, calendar_data).status_code == 204
+    assert manager.post(publish, dict(publish_data, action="change_output_date")).status_code == 302
+    rest_date = new + timedelta(days=1)
+    response = api.patch(
+        f"/api/v1/posts/{post.pk}", {"scheduled_at": rest_date.isoformat()}, content_type="application/json"
+    )
+    assert response.status_code == 200
+    output.refresh_from_db()
+    assert output.scheduled_at == rest_date
+
+
+def test_queue_cannot_move_scheduled_dates_without_the_date_grant(organization, workspace):
+    actor = user("manager", organization, workspace, "manager")
+    manager = browser(actor)
+    channel = create_manual_channel(workspace, "instagram", "Instagram")
+    queue = create_default_queue_and_slots(channel)
+    times = [timezone.now() + timedelta(days=days) for days in (4, 5)]
+    outputs, entries = [], []
+    for index, when in enumerate(times):
+        post = Post.objects.create(workspace=workspace, author=actor, scheduled_at=when)
+        outputs.append(
+            PlatformPost.objects.create(post=post, social_account=channel, scheduled_at=when, status="scheduled")
+        )
+        entries.append(QueueEntry.objects.create(post=post, queue=queue, assigned_slot_datetime=when, position=index))
+    reorder = reverse("calendar:queue_reorder", args=[workspace.pk, queue.pk])
+    payload = {"entry_ids": ",".join(str(row.pk) for row in reversed(entries))}
+    policy = RolePermissionPolicy.objects.create(
+        organization=organization, overrides={"manager": {"change_dates": False}}
+    )
+    assert manager.post(reorder, payload).status_code == 403
+    for output, when in zip(outputs, times, strict=True):
+        output.refresh_from_db()
+        assert output.scheduled_at == when
+
+    policy.delete()
+    assert manager.post(reorder, payload).status_code == 200
+    for output, when in zip(outputs, reversed(times), strict=True):
+        output.refresh_from_db()
+        assert output.scheduled_at == when

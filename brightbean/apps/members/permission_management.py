@@ -2,6 +2,7 @@
 
 from uuid import uuid4
 
+from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.shortcuts import get_object_or_404
@@ -13,9 +14,7 @@ from apps.workspaces.models import Workspace
 from .access import FULL_ACCESS_ORG_ROLES, effective_workspace_membership
 from .models import CustomRole, Invitation, OrgMembership, PermissionChange, RolePermissionPolicy, WorkspaceMembership
 from .permission_policy import (
-    ADMIN_KEYS,
     MATRIX_KEYS,
-    builtin_overrides,
     builtin_permissions,
     custom_audience,
     custom_permissions,
@@ -27,6 +26,7 @@ BUILTIN_ROLES = dict(WorkspaceMembership.WorkspaceRole.choices)
 # The agency calls the workspace manager "admin" (KB aplikace/architektura.md, section 7). Only
 # organization owners and admins hand out these roles or change people who have them (JRC-88).
 ADMIN_ROLES = frozenset({"owner", "manager"})
+CLIENT_ASSIGNABLE_ROLES = frozenset({"editor", "contributor", "viewer", "client"})
 
 
 AUDIT_LABELS = {
@@ -39,6 +39,8 @@ AUDIT_LABELS = {
     "workspace_member_removed": "User removed from workspace",
     "workspace_invited": "User invited",
     "workspace_invite_accepted": "Invitation accepted",
+    "workspace_invite_resent": "Invitation resent",
+    "workspace_invite_revoked": "Invitation revoked",
     "org_role_changed": "Organization role changed",
     "org_member_removed": "User removed from organization",
     "workspace_assignments_changed": "Workspace assignments changed",
@@ -102,22 +104,18 @@ def workspace_manager(actor, workspace, action):
 def may_assign(manager, role, custom=None):
     """Whether ``manager`` may give somebody this role, or change somebody who has it.
 
-    Organization owners and admins may assign every role. Anybody else (the workspace client)
-    may not assign an admin role (owner, manager, or a custom role based on them), and no role
-    carrying a power over the workspace or its people (``ADMIN_KEYS``) they do not hold
-    themselves: no escalation through a role given to someone else.
+    The workspace client may assign specific built-in roles and custom roles whose
+    grants are a subset of their own. Admin and owner audiences are reserved.
     """
     if manager.is_org_access:
         return True
-    audience = custom_audience(custom, role) if custom is not None else role
-    if audience in ADMIN_ROLES:
+    if custom is None:
+        return role in CLIENT_ASSIGNABLE_ROLES
+    if custom_audience(custom, role) in ADMIN_ROLES:
         return False
-    if custom is not None:
-        grants = custom_permissions(custom, role)
-    else:
-        grants = builtin_permissions(role, builtin_overrides(manager.workspace.organization_id))
+    grants = custom_permissions(custom, role)
     own = manager.effective_permissions
-    return all(own.get(key) or not grants.get(key) for key in ADMIN_KEYS)
+    return all(own.get(key, False) for key, granted in grants.items() if granted)
 
 
 def role_choices(organization, manager=None, *, exclude=None):
@@ -181,6 +179,36 @@ def ensure_workspace_owner_remains(membership, new_role=None):
         .exists()
     ):
         raise ValidationError("The last workspace owner must keep their role.")
+
+
+def ensure_organization_owner_remains(membership, message):
+    if (
+        membership.org_role == OrgMembership.OrgRole.OWNER
+        and not OrgMembership.objects.filter(organization_id=membership.organization_id, org_role="owner")
+        .exclude(pk=membership.pk)
+        .exists()
+    ):
+        raise ValidationError(message)
+
+
+@transaction.atomic
+def delete_user_account(user):
+    """Check both levels under the organization locks used by membership changes."""
+    org_memberships = OrgMembership.objects.filter(user=user)
+    workspace_memberships = WorkspaceMembership.objects.filter(user=user)
+    organizations = Organization.objects.filter(pk__in=org_memberships.values("organization_id")) | (
+        Organization.objects.filter(pk__in=workspace_memberships.values("workspace__organization_id"))
+    )
+    list(organizations.order_by("pk").select_for_update().values_list("pk", flat=True))
+    for membership in org_memberships.filter(org_role=OrgMembership.OrgRole.OWNER).select_related("organization"):
+        ensure_organization_owner_remains(
+            membership,
+            f"You are the sole owner of: {membership.organization.name}. "
+            "Transfer ownership or delete the organization before deleting your account.",
+        )
+    for membership in workspace_memberships.filter(workspace_role=WorkspaceMembership.WorkspaceRole.OWNER):
+        ensure_workspace_owner_remains(membership)
+    user.delete()
 
 
 @transaction.atomic
@@ -357,7 +385,13 @@ def _delete_role(organization, actor, custom, replacement):
         other_owners = WorkspaceMembership.objects.filter(workspace_role="owner").exclude(custom_role=custom)
         if owner_workspaces.exclude(workspace_id__in=other_owners.values("workspace_id")).exists():
             raise ValidationError("The last workspace owner must keep their role.")
+        workspace_ids = list(assignments.order_by("workspace_id").values_list("workspace_id", flat=True).distinct())
         assignments.update(workspace_role=base, custom_role=role)
+        if getattr(settings, "JRC_FF_SYNC_ENABLED", False):
+            from apps.jrc_video.services import queue_workspace
+
+            for workspace_id in workspace_ids:
+                queue_workspace(workspace_id)
         for invite in invites:
             for assignment in invite.workspace_assignments:
                 if assignment.get("custom_role_id") == str(custom.pk):

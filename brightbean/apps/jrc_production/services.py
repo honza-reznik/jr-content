@@ -23,6 +23,7 @@ from apps.members.permissions import (
     is_client,
     is_planned,
     release_blocker,
+    require_output_date_change,
     review_available,
 )
 
@@ -844,6 +845,7 @@ def move_content(post, stage, user, *, expected_stage, scheduled_at=None, commen
             profile = getattr(child.social_account, "jrc_channel", None)
             if profile is None or profile.kind not in {ChannelProfile.Kind.MANUAL, ChannelProfile.Kind.CUSTOM}:
                 raise ValidationError("The board can plan manual channels only.")
+            require_output_date_change(membership, child, scheduled_at)
             child.transition_to("scheduled")
             child.scheduled_at = scheduled_at
             child.save(update_fields=[*PlatformPost.TRANSITION_FIELDS, "scheduled_at", "updated_at"])
@@ -872,6 +874,7 @@ def set_publication_date(post, platform_post_id, user, scheduled_at):
     )
     if child is None:
         raise ValidationError("Choose a channel of this content.")
+    require_output_date_change(membership, child, scheduled_at)
     profile = getattr(child.social_account, "jrc_channel", None)
     if (
         profile is None
@@ -959,17 +962,16 @@ def mark_published_manually(post, platform_post_id, user, *, post_url=""):
 
 def may_edit_shared_proposal(post, membership):
     """The detail header edits the content's shared proposal."""
-    if membership.workspace_role == "viewer":
+    if not can_change_dates(membership, post):
         return False
     if not is_client(membership):
-        return can_rename_content(post, membership)
+        return True
     prefetch_related_objects(
         [post], Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel"))
     )
     timing = post.publication_timing
     return (
-        can_change_dates(membership, post)
-        and timing.proposed
+        timing.proposed
         and timing.at is not None
         and all(drop_refusal(output, membership, date_only=True) is None for output in post.platform_posts.all())
     )

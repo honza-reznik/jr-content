@@ -1,5 +1,7 @@
 """Organization grants for workspace actions and the defaults for existing assignments."""
 
+from contextvars import ContextVar
+
 from django.core.cache import cache
 from django.db import connections
 
@@ -66,9 +68,6 @@ PERMISSION_GROUPS = (
 MATRIX_KEYS = tuple(key for _, actions in PERMISSION_GROUPS for key, _ in actions)
 MEMBER_ACTIONS = frozenset({"invite_workspace_users", "change_workspace_roles", "remove_workspace_users"})
 _GROUP_KEYS = {group: frozenset(key for key, _ in actions) for group, actions in PERMISSION_GROUPS}
-# Powers over the workspace itself and its people. Nobody below organization level may hand
-# out one of these they do not hold themselves (``permission_management.may_assign``).
-ADMIN_KEYS = _GROUP_KEYS["Settings"] | MEMBER_ACTIONS
 # The built-in viewer is refused these actions
 # by the workflow itself, whatever the grant says, so the matrix shows them as fixed.
 READ_ONLY_REFUSED = _GROUP_KEYS["Content"] | _GROUP_KEYS["Approval and publication"] | _GROUP_KEYS["Calendar"]
@@ -84,6 +83,24 @@ ACTION_SCOPES = {
 # Actions the built-in client had by role before P2-B52, not through a key scope; a client's
 # API key keeps them as long as the matrix grants them (``complete_permissions``: client and not custom).
 CLIENT_ROLE_ACTIONS = frozenset({"create_content", "move_stage", "mark_published", "change_dates"})
+
+_request_overrides = ContextVar("request_role_policy_overrides", default=None)
+
+
+class ReadPermissionPolicyMiddleware:
+    """Reuse each organization's policy throughout a page render."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        if request.method not in {"GET", "HEAD"}:
+            return self.get_response(request)
+        token = _request_overrides.set({})
+        try:
+            return self.get_response(request)
+        finally:
+            _request_overrides.reset(token)
 
 
 def complete_permissions(role, grants, *, custom=False):
@@ -101,7 +118,7 @@ def complete_permissions(role, grants, *, custom=False):
         "purge_trash": can_restore,
         "request_changes": grants.get("approve_posts", False),
         "mark_published": not viewer and (client or can_plan),
-        "change_dates": not viewer and ((client and not custom) or can_plan),
+        "change_dates": not viewer and ((client and not custom) or can_plan or can_create),
         "manage_formats": grants.get("manage_social_accounts", False),
         "share_board_views": not viewer,
         **{key: client and not custom for key in MEMBER_ACTIONS},
@@ -144,6 +161,15 @@ def default_permissions(role):
 
 
 def builtin_overrides(organization_id):
+    snapshot = _request_overrides.get()
+    if snapshot is None:
+        return _read_builtin_overrides(organization_id)
+    if organization_id not in snapshot:
+        snapshot[organization_id] = _read_builtin_overrides(organization_id)
+    return snapshot[organization_id]
+
+
+def _read_builtin_overrides(organization_id):
     # Read the committed revision before consulting the cache. A reader
     # filling an old key after a concurrent save cannot republish old grants.
     policies = RolePermissionPolicy.objects.filter(organization_id=organization_id)

@@ -191,7 +191,7 @@ def resend_invite(request, invitation_id):
     """Resend an invitation email with a fresh token."""
     invitation = get_object_or_404(Invitation, id=invitation_id, organization=request.org)
     try:
-        services.resend_invitation(invitation)
+        services.resend_invitation(invitation, actor=request.user)
     except ValueError as e:
         return HttpResponse(str(e), status=400)
 
@@ -225,7 +225,7 @@ def revoke_invite(request, invitation_id):
     """Revoke a pending invitation."""
     invitation = get_object_or_404(Invitation, id=invitation_id, organization=request.org)
     try:
-        services.revoke_invitation(invitation)
+        services.revoke_invitation(invitation, actor=request.user)
     except ValueError as e:
         return HttpResponse(str(e), status=400)
 

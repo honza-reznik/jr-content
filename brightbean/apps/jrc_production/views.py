@@ -1254,7 +1254,8 @@ def content_detail(request, workspace_id, post_id):
                 date_action = "change_proposed_output_date" if proposed_date else "change_output_date"
             if (
                 not date_action
-                and (proposed_date or variant.status != "scheduled")
+                and not scheduled_at
+                and variant.status != "scheduled"
                 and may_schedule
                 and not schedule_blocker
             ):

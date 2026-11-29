@@ -33,16 +33,25 @@ def can_schedule(membership):
     return bool(membership.effective_permissions.get("publish_directly", False))
 
 
-def can_change_dates(membership, post):
-    """Allow date-only edits by the client or a team member who can plan this content."""
+def can_change_dates(membership, post, *, output=False):
+    """Check the date grant and the planning boundary for individual outputs."""
     if not _active_workspace_member(membership) or membership.workspace.pk != post.workspace_id:
         return False
     if membership.workspace_role == "viewer":
         return False
     permissions = membership.effective_permissions
+    if output and not (is_client(membership) or permissions.get("publish_directly", False)):
+        return False
     return permissions.get("change_dates", False) and (
         is_client(membership) or membership.user_id == post.author_id or permissions.get("edit_others_posts", False)
     )
+
+
+def require_output_date_change(membership, output, new_date):
+    """A scheduling action may set the first date. Re-timing an output also needs the date grant."""
+    current = output.publication_timing.at
+    if current is not None and current != new_date and not can_change_dates(membership, output.post, output=True):
+        raise PermissionDenied("You cannot change this output's publication date.")
 
 
 def is_planned(platform_post):

@@ -20,6 +20,7 @@ from .models import Invitation, OrgMembership, WorkspaceMembership
 logger = logging.getLogger(__name__)
 
 INVITE_EXPIRY_DAYS = 7
+WORKSPACE_INVITE_UNAVAILABLE = "This invitation cannot be sent right now. Verify the email address or try again later."
 
 
 def member_workspaces(user, organization):
@@ -237,14 +238,22 @@ def create_invitation(org, email, org_role, workspace_assignments, invited_by, *
     # refusing at the cap closes it; the window keeps a genuinely stale
     # invitation from blocking the address for good.
     already_sent = _recent_send_count(org, email)
+    client_invite = workspace is not None and not manager.is_org_access
     max_sends = getattr(settings, "INVITE_MAX_SENDS", 3)
     if already_sent >= max_sends:
+        if client_invite:
+            raise ValueError(WORKSPACE_INVITE_UNAVAILABLE)
         raise ValueError(
             f"This address has already been emailed {already_sent} times about joining "
             f"this organization. Check the address with them directly rather than sending it again."
         )
 
-    _check_org_invite_budget(org)
+    try:
+        _check_org_invite_budget(org)
+    except ValueError as exc:
+        if client_invite:
+            raise ValueError(WORKSPACE_INVITE_UNAVAILABLE) from exc
+        raise
 
     invitation = Invitation.objects.create(
         organization=org,
@@ -417,7 +426,24 @@ def accept_invitation(invitation, user, *, require_email_match=True):
     return org_membership
 
 
-def resend_invitation(invitation):
+def _audit_workspace_invitation(invitation, actor, action, before, after):
+    from .permission_management import audit
+
+    workspace_ids = {a["workspace_id"] for a in invitation.workspace_assignments}
+    if actor is None or not workspace_ids:
+        return
+    for workspace in Workspace.objects.filter(organization=invitation.organization, pk__in=workspace_ids):
+        audit(
+            invitation.organization,
+            actor,
+            action,
+            {"invitation": str(invitation.pk), "email": invitation.email, "before": before, "after": after},
+            workspace=workspace,
+        )
+
+
+@transaction.atomic
+def resend_invitation(invitation, *, actor=None):
     """Resend an invitation with a fresh token and expiry.
 
     Throttled two ways, because this had neither and it showed: the Resend log
@@ -436,6 +462,10 @@ def resend_invitation(invitation):
             be accepted because SIGNUP_MODE is closed and the email has no
             account, or the email could not be sent.
     """
+    from .permission_management import lock_organization
+
+    lock_organization(invitation.organization_id)
+    invitation.refresh_from_db(from_queryset=Invitation.objects.select_for_update())
     if invitation.is_accepted:
         raise ValueError("This invitation has already been accepted.")
     _ensure_can_accept(invitation.email)
@@ -462,6 +492,7 @@ def resend_invitation(invitation):
 
     import secrets
 
+    before = {"expires_at": invitation.expires_at.isoformat(), "send_count": invitation.send_count}
     invitation.token = secrets.token_urlsafe(32)
     invitation.expires_at = timezone.now() + timedelta(days=INVITE_EXPIRY_DAYS)
     invitation.save(update_fields=["token", "expires_at"])
@@ -474,15 +505,32 @@ def resend_invitation(invitation):
         # success would leave someone waiting for an email that is not coming.
         raise ValueError("We could not send that invitation right now. Please try again shortly.")
 
+    _audit_workspace_invitation(
+        invitation,
+        actor,
+        "workspace_invite_resent",
+        before,
+        {"expires_at": invitation.expires_at.isoformat(), "send_count": invitation.send_count},
+    )
     return invitation
 
 
-def revoke_invitation(invitation):
+@transaction.atomic
+def revoke_invitation(invitation, *, actor=None):
     """Revoke an invitation by expiring it immediately."""
+    from .permission_management import lock_organization
+
+    lock_organization(invitation.organization_id)
+    invitation.refresh_from_db(from_queryset=Invitation.objects.select_for_update())
     if invitation.is_accepted:
         raise ValueError("Cannot revoke an already accepted invitation.")
+    before = {"expires_at": invitation.expires_at.isoformat()}
     invitation.expires_at = timezone.now()
     invitation.save(update_fields=["expires_at"])
+    cancel_pending(invitation_id=str(invitation.pk))
+    _audit_workspace_invitation(
+        invitation, actor, "workspace_invite_revoked", before, {"expires_at": invitation.expires_at.isoformat()}
+    )
 
 
 @transaction.atomic
@@ -499,24 +547,25 @@ def remove_member(org, membership, removed_by):
     """
     from django.core.exceptions import ValidationError
 
-    from .permission_management import audit, ensure_workspace_owner_remains, lock_organization
+    from .permission_management import (
+        audit,
+        ensure_organization_owner_remains,
+        ensure_workspace_owner_remains,
+        lock_organization,
+    )
 
     org = lock_organization(org.pk)
     membership = OrgMembership.objects.select_related("user").get(pk=membership.pk, organization=org)
     if membership.user_id == removed_by.id:
         raise ValueError("You cannot remove yourself from the organization.")
 
-    if membership.org_role == OrgMembership.OrgRole.OWNER:
-        owner_count = OrgMembership.objects.filter(organization=org, org_role=OrgMembership.OrgRole.OWNER).count()
-        if owner_count <= 1:
-            raise ValueError("Cannot remove the last organization owner.")
-
     assignments = WorkspaceMembership.objects.filter(user_id=membership.user_id, workspace__organization=org)
-    for assignment in assignments.filter(workspace_role=WorkspaceMembership.WorkspaceRole.OWNER):
-        try:
+    try:
+        ensure_organization_owner_remains(membership, "Cannot remove the last organization owner.")
+        for assignment in assignments.filter(workspace_role=WorkspaceMembership.WorkspaceRole.OWNER):
             ensure_workspace_owner_remains(assignment)
-        except ValidationError as exc:
-            raise ValueError(exc.messages[0]) from exc
+    except ValidationError as exc:
+        raise ValueError(exc.messages[0]) from exc
     removed = {str(m.workspace_id): role_value(m) for m in assignments}
     assignments.delete()
     membership.delete()
@@ -545,7 +594,9 @@ def update_member_org_role(org, membership, new_role, *, caller=None):
         ValueError: If demoting the last owner, or if `caller` lacks authority
             to either remove the existing role or set the requested one.
     """
-    from .permission_management import audit, lock_organization
+    from django.core.exceptions import ValidationError
+
+    from .permission_management import audit, ensure_organization_owner_remains, lock_organization
 
     org = lock_organization(org.pk)
     membership = OrgMembership.objects.select_related("user").get(pk=membership.pk, organization=org)
@@ -568,10 +619,10 @@ def update_member_org_role(org, membership, new_role, *, caller=None):
         if new_level >= admin_level and new_level >= caller_level:
             raise ValueError("Only organization owners can promote someone to admin.")
 
-    if membership.org_role == OrgMembership.OrgRole.OWNER:
-        owner_count = OrgMembership.objects.filter(organization=org, org_role=OrgMembership.OrgRole.OWNER).count()
-        if owner_count <= 1:
-            raise ValueError("Cannot change the role of the last organization owner.")
+    try:
+        ensure_organization_owner_remains(membership, "Cannot change the role of the last organization owner.")
+    except ValidationError as exc:
+        raise ValueError(exc.messages[0]) from exc
 
     before = membership.org_role
     membership.org_role = new_role
