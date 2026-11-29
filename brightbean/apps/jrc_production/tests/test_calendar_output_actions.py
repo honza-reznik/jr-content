@@ -612,6 +612,7 @@ def test_past_calendar_cells_remain_drop_targets_in_month_week_and_day(client, w
     assert f'data-drop-datetime="{past.isoformat()}T09:00"'.encode() in week.content
     day = client.get(calendar, {"mode": "calendar", "view": "day", "date": past})
     assert f'data-drop-datetime="{past.isoformat()}T09:00"'.encode() in day.content
+    assert f'data-agenda-date="{past.isoformat()}" data-drop-date="{past.isoformat()}"'.encode() in week.content
 
 
 @pytest.mark.django_db

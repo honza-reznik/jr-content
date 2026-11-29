@@ -1,7 +1,7 @@
 {# P1-B28: stejné filtrované položky jako v mřížce, na telefonu čitelné po dnech. #}
 <section class="calendar-mobile-agenda" role="region" aria-label="Calendar by day">
     {% for day in mobile_calendar_days %}
-    <section class="calendar-agenda-day cal-drop{% if day.is_today %} is-today{% endif %}" data-agenda-date="{{ day.date|date:'Y-m-d' }}"{% if not day.is_past %} data-drop-date="{{ day.date|date:'Y-m-d' }}"{% endif %}>
+    <section class="calendar-agenda-day cal-drop{% if day.is_today %} is-today{% endif %}" data-agenda-date="{{ day.date|date:'Y-m-d' }}" data-drop-date="{{ day.date|date:'Y-m-d' }}">
         <div class="calendar-agenda-heading">
             <h3>{{ day.date|date:"l, M j" }}</h3>
             {% if not day.is_past %}
