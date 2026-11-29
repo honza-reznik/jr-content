@@ -166,7 +166,8 @@ def test_planned_content_leaves_the_plan_with_a_clear_message(make, mode):
     post.refresh_from_db()
     assert (copy.status, copy.scheduled_at) == ("pending_review", None)
     assert post.scheduled_at is None
-    assert post.proposed_publish_at == when  # the planned date stays as a proposal
+    # P2-B48 (JRC-91): the planned date stays as the output's own proposed date, not the content's.
+    assert copy.proposed_publish_at == when and post.proposed_publish_at is None
     assert not QueueEntry.objects.filter(post=post).exists()
 
 

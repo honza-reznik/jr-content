@@ -146,9 +146,11 @@ def test_calendar_selection_actions_follow_workspace_rights(
     )
     assert response.status_code == (204 if date_allowed else 403)
     if date_allowed:
+        # P2-B48 (JRC-91): each output keeps its own date; the content's Target date is not touched.
         post.refresh_from_db()
-        assert post.proposed_publish_at == datetime(2035, 5, 10, 11, tzinfo=ZoneInfo(workspace.effective_timezone))
-        assert not post.platform_posts.filter(proposed_publish_at__isnull=False).exists()
+        assert post.proposed_publish_at is None
+        moved = datetime(2035, 5, 10, 11, tzinfo=ZoneInfo(workspace.effective_timezone))
+        assert set(post.platform_posts.values_list("proposed_publish_at", flat=True)) == {moved}
     trash_url = reverse("calendar:bulk_platform_action", args=[workspace.pk])
     response = client.post(trash_url, {"platform_post_ids": selected, "action": "trash"})
     assert response.status_code == (200 if trash_allowed else 403)
@@ -179,9 +181,9 @@ def test_client_changes_existing_output_date_without_changing_workflow(
     if status == "scheduled":
         reel.scheduled_at = post.scheduled_at = old
     else:
-        post.proposed_publish_at = old
+        reel.proposed_publish_at = old  # P2-B48: the output's own date
     post.save(update_fields=["scheduled_at", "proposed_publish_at"])
-    reel.save(update_fields=["status", "scheduled_at"])
+    reel.save(update_fields=["status", "scheduled_at", "proposed_publish_at"])
 
     calendar = reverse("calendar:calendar", args=[workspace.pk])
     for view in ("month", "week", "day"):
@@ -201,16 +203,15 @@ def test_client_changes_existing_output_date_without_changing_workflow(
 
     detail = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
     response = client.get(detail)
-    if status == "scheduled":
-        assert f"output={reel.pk}&change_date=1" in response.context["change_date_url"]
-    else:
-        header = reverse("jrc_production:proposed_date", args=[workspace.pk, post.pk])
-        assert response.context["can_edit_proposal"]
-        assert b"data-clear-proposal" not in response.content
-        assert client.post(header, {"proposed_publish_at": ""}).status_code == 400
-        assert client.post(header, {"proposed_publish_at": new.strftime("%Y-%m-%dT%H:%M")}).status_code == 200
-        sibling = PlatformPost.objects.get(pk=sibling.pk)
-        assert sibling.publication_timing.at == new and sibling.scheduled_at is None
+    # P2-B48 (AK1): the client changes the output's date from its tag in the header.
+    tag_action = "change_output_date" if status == "scheduled" else "change_proposed_output_date"
+    assert f'name="action" value="{tag_action}"' in response.content.decode()
+    # No Target date: the client can neither set nor see one on content with outputs.
+    assert not response.context["can_edit_proposal"] and b"data-target-date" not in response.content
+    header = reverse("jrc_production:proposed_date", args=[workspace.pk, post.pk])
+    assert client.post(header, {"proposed_publish_at": new.strftime("%Y-%m-%dT%H:%M")}).status_code == 403
+    sibling = PlatformPost.objects.get(pk=sibling.pk)
+    assert sibling.publication_timing.at is None
 
     data = {"platform_post": reel.pk, "scheduled_at": "2035-05-11T13:30"}
     publish = f"{detail}?tab=publish&output={reel.pk}"
@@ -250,7 +251,7 @@ def test_detail_rejects_date_only_output_edits_without_planning_rights(
     page = client.get(publish)
     assert b'value="change_output_date"' not in page.content
     assert b'value="change_proposed_output_date"' not in page.content
-    assert page.context["change_date_url"] == ""
+    assert b"data-output-date-form" not in page.content
     if role == "viewer":
         assert b"data-proposal-form" not in page.content
         header = reverse("jrc_production:proposed_date", args=[workspace.pk, post.pk])
@@ -277,6 +278,7 @@ def test_custom_client_dates_follow_its_grants(client, workspace, user, outputs,
     client.force_login(user)
     post.proposed_publish_at = datetime(2035, 5, 8, 9, tzinfo=ZoneInfo(workspace.effective_timezone))
     post.save(update_fields=["proposed_publish_at"])
+    PlatformPost.objects.filter(pk=reel.pk).update(proposed_publish_at=post.proposed_publish_at)  # P2-B48
     calendar = reverse("calendar:calendar", args=[workspace.pk])
     response = client.get(calendar, {"mode": "calendar", "date": post.proposed_publish_at.date()})
     assert (f'data-platform-post-id="{reel.pk}"' in response.content.decode()) == grant
@@ -289,7 +291,7 @@ def test_custom_client_dates_follow_its_grants(client, workspace, user, outputs,
     publish = f"{detail}?tab=publish&output={reel.pk}"
     page = client.get(publish)
     assert (b'value="change_proposed_output_date"' in page.content) == grant
-    assert b"data-proposal-form" not in page.content and page.context["change_date_url"] == ""
+    assert b"data-proposal-form" not in page.content
     edit = {"platform_post": reel.pk, "scheduled_at": "2035-05-11T11:00"}
     assert client.post(publish, {**edit, "action": "change_proposed_output_date"}).status_code == (
         302 if grant else 403
@@ -466,7 +468,8 @@ def test_inherited_schedule_appears_as_a_proposal_for_a_draft(client, workspace,
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("change", ["header", "calendar", "scheduled_calendar"])
-def test_changing_a_shared_date_also_clears_the_date_of_an_output_in_trash(client, workspace, user, outputs, change):
+def test_a_date_change_leaves_the_date_of_an_output_in_trash(client, workspace, user, outputs, change):
+    """P2-B48 (JRC-91): outputs own their dates; a restored output comes back on its own date."""
     post, reel, sibling = outputs
     old = datetime(2035, 5, 8, 9, tzinfo=ZoneInfo("UTC"))
     new = datetime(2035, 5, 10, 9, tzinfo=ZoneInfo(workspace.effective_timezone))
@@ -496,14 +499,15 @@ def test_changing_a_shared_date_also_clears_the_date_of_an_output_in_trash(clien
     )
     assert restored.status_code == 200
     sibling.refresh_from_db()
-    assert sibling.proposed_publish_at is None
-    assert sibling.publication_timing.at == new
+    assert sibling.proposed_publish_at == old and sibling.publication_timing.at == old
     post.refresh_from_db()
-    if change == "scheduled_calendar":
-        # P2-B42: the committed move stores the date as the schedule; the content keeps no proposal.
-        assert post.scheduled_at == new and post.proposed_publish_at is None
+    reel.refresh_from_db()
+    if change == "header":
+        assert post.proposed_publish_at == new and reel.publication_timing.at is None
+    elif change == "scheduled_calendar":
+        assert post.scheduled_at == new and post.proposed_publish_at is None and reel.scheduled_at == new
     else:
-        assert post.proposed_publish_at == new
+        assert post.proposed_publish_at is None and reel.proposed_publish_at == new
 
 
 @pytest.mark.django_db
@@ -544,18 +548,17 @@ def test_calendar_date_uses_the_rendered_timezone_and_refuses_missing_dst_time(c
 
 
 @pytest.mark.django_db
-def test_calendar_dates_are_shared_with_the_board_and_detail_and_can_be_cleared(client, workspace, user, outputs):
+def test_calendar_dates_reach_the_board_and_detail_per_output(client, workspace, user, outputs):
+    """P2-B48 (JRC-91, JRC-85): a calendar move changes one output; board and detail show it at once."""
     post, reel, sibling = outputs
     client.force_login(user)
     tz = ZoneInfo(workspace.effective_timezone)
     initial = datetime(2035, 5, 14, 9, tzinfo=tz)
     earlier = datetime(2035, 5, 10, 18, 15, tzinfo=tz)
     next_date = datetime(2035, 5, 18, 13, 30, tzinfo=tz)
-    post.proposed_publish_at = initial
-    post.save(update_fields=["proposed_publish_at"])
+    PlatformPost.objects.filter(post=post).update(proposed_publish_at=initial)
     reschedule = reverse("calendar:reschedule", args=[workspace.pk])
     detail_url = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
-    header_url = reverse("jrc_production:proposed_date", args=[workspace.pk, post.pk])
 
     def change_date(ids, target):
         response = client.post(
@@ -566,35 +569,25 @@ def test_calendar_dates_are_shared_with_the_board_and_detail_and_can_be_cleared(
     change_date([reel.pk], earlier)
     board = client.get(reverse("jrc_production:board"), {"client": workspace.pk})
     card = next(card for column in board.context["columns"] for card in column["cards"] if card["post"] == post)
-    assert card["date"] == earlier and card["date_label"] == "Proposed"
+    assert card["date"] == earlier and card["date_label"] == "Proposed" and card["date_more"] == 1
     detail = client.get(detail_url, {"tab": "publish"})
-    assert (
-        b'id="content-proposed-date" name="proposed_publish_at" type="datetime-local" value="2035-05-10T18:15"'
-        in detail.content
-    )
+    assert b'id="content-proposed-date"' not in detail.content  # no Target date set
+    tags = {tag["output"].pk: tag["date"].at for tag in detail.context["output_date_tags"]}
+    assert tags == {reel.pk: earlier, sibling.pk: initial}
     assert {item["variant"].pk: item["scheduled_at"] for item in detail.context["publish_channels"]} == {
         reel.pk: earlier,
         sibling.pk: initial,
     }
 
-    # Saving the same value as the old shared proposal still clears a different individual date.
-    assert client.post(header_url, {"proposed_publish_at": "2035-05-14T09:00"}).status_code == 200
-    assert not post.platform_posts.filter(proposed_publish_at__isnull=False).exists()
-    calendar = reverse("calendar:calendar", args=[workspace.pk])
-    params = {"mode": "calendar", "view": "day", "date": initial.date()}
-    html = client.get(calendar, params).content.decode()
-    assert all(f'data-calendar-output="{output.pk}"' in html for output in (reel, sibling))
-
     change_date([reel.pk, sibling.pk], next_date)
     post.refresh_from_db()
-    assert post.proposed_publish_at == next_date
-    assert not post.platform_posts.filter(proposed_publish_at__isnull=False).exists()
-    # Clearing the heading also removes a proposal that exists only on an output.
-    change_date([reel.pk], earlier)
-    assert client.post(header_url, {"proposed_publish_at": ""}).status_code == 200
-    post.refresh_from_db()
-    assert post.publication_timing.at is None
-    for day in [initial.date(), earlier.date(), next_date.date()]:
+    assert post.proposed_publish_at is None
+    assert set(post.platform_posts.values_list("proposed_publish_at", flat=True)) == {next_date}
+    calendar = reverse("calendar:calendar", args=[workspace.pk])
+    params = {"mode": "calendar", "view": "day", "date": next_date.date()}
+    html = client.get(calendar, params).content.decode()
+    assert all(f'data-calendar-output="{output.pk}"' in html for output in (reel, sibling))
+    for day in [initial.date(), earlier.date()]:
         html = client.get(calendar, {**params, "date": day}).content.decode()
         assert all(f'data-calendar-output="{output.pk}"' not in html for output in (reel, sibling))
 
@@ -670,10 +663,10 @@ def test_migration_refuses_to_drop_saved_output_dates(outputs):
 
 
 @pytest.mark.django_db
-def test_undo_calendar_move_restores_the_inherited_date_and_rejects_a_stale_move(client, workspace, user, outputs):
+def test_undo_calendar_move_restores_the_output_date_and_rejects_a_stale_move(client, workspace, user, outputs):
     post, reel, sibling = outputs
     old = datetime(2035, 5, 8, 9, tzinfo=ZoneInfo("UTC"))
-    Post.objects.filter(pk=post.pk).update(proposed_publish_at=old)
+    PlatformPost.objects.filter(post=post).update(proposed_publish_at=old)
     client.force_login(user)
     url = reverse("calendar:reschedule", args=[workspace.pk])
     common = {"platform_post_id": reel.pk, "date_only": "1"}
@@ -685,7 +678,7 @@ def test_undo_calendar_move_restores_the_inherited_date_and_rejects_a_stale_move
     assert client.post(url, undo).status_code == 200
     for output in (reel, sibling):
         output.refresh_from_db()
-        assert output.proposed_publish_at is None
+        assert output.proposed_publish_at == old
         assert output.publication_timing.at == old
         assert output.status == "draft"
     assert client.post(url, undo).status_code == 409

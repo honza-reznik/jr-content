@@ -930,7 +930,10 @@ class PublishTabTimezoneTests(TestCase):
             caption="x",
             proposed_publish_at=datetime(2027, 9, 1, 9, 0, tzinfo=zoneinfo.ZoneInfo("Europe/Berlin")),
         )
-        PlatformPost.objects.create(post=self.post, social_account=self.sa, status="draft")
+        # P2-B48 (JRC-91): an output carries its own date; it does not inherit the content's Target date.
+        PlatformPost.objects.create(
+            post=self.post, social_account=self.sa, status="draft", proposed_publish_at=self.post.proposed_publish_at
+        )
         self.client.force_login(self.user)
 
     def test_coerce_timezone_falls_back_on_bad_input(self):

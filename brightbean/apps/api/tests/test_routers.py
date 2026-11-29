@@ -737,10 +737,12 @@ class TestProposedPublishAt:
         )
         assert r.status_code == 200, r.content
         assert r.json()["proposed_publish_at"] == self._WHEN
+        # P2-B48 (JRC-91): the content's Target date; the output keeps its own date.
+        kept = output.proposed_publish_at
         output.refresh_from_db()
-        assert output.proposed_publish_at is None
+        assert output.proposed_publish_at == kept
 
-    def test_patch_cannot_clear_a_trashed_proposal_outside_the_key_scope(self, client_with_token, social_account):
+    def test_patch_leaves_a_trashed_output_date_outside_the_key_scope(self, client_with_token, social_account):
         pid = self._create_draft(client_with_token, social_account).json()["id"]
         other_account = type(social_account).objects.create(
             workspace=social_account.workspace, platform="linkedin_personal", account_platform_id="li-other"
@@ -754,8 +756,9 @@ class TestProposedPublishAt:
             data=json.dumps({"proposed_publish_at": self._WHEN}),
             content_type="application/json",
         )
-        assert r.status_code == 404, r.content
-        assert Post.objects.get(pk=pid).proposed_publish_at is None
+        # P2-B48: the Target date no longer clears outputs' dates, so no output outside the key is touched.
+        assert r.status_code == 200, r.content
+        assert Post.objects.get(pk=pid).proposed_publish_at is not None
         output.refresh_from_db()
         assert output.proposed_publish_at == old
 

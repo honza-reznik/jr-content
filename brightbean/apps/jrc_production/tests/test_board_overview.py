@@ -101,7 +101,7 @@ def test_compact_card_shows_only_useful_details(http, workspace, organization, u
     assert 'class="board-channel-none"' in second and ">No channel</span>" in second
     assert '3<span class="board-sr"> comments</span>' in first
     assert "board-comments" not in second
-    assert "Proposed " in second and "<time" not in first
+    assert "Target " in second and "<time" not in first  # P2-B48: the Target date of content without outputs
 
 
 def test_clients_count_only_comments_they_may_read(client, workspace, user):

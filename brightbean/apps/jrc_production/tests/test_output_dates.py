@@ -148,7 +148,9 @@ def test_header_tag_refuses_a_past_date_or_a_stale_form_with_a_message(client, w
 @pytest.mark.django_db
 def test_header_tags_follow_the_date_rights(client, workspace, user, four_outputs, django_user_model):
     post, reel_1, *_rest, forendors_post = four_outputs
-    viewer = django_user_model.objects.create_user(email="viewer-b48@example.invalid", password="x")
+    viewer = django_user_model.objects.create_user(
+        email="viewer-b48@example.invalid", password="x", tos_accepted_at=timezone.now()
+    )
     WorkspaceMembership.objects.create(workspace=workspace, user=viewer, workspace_role="viewer")
     client.force_login(viewer)
     html = _detail(client, workspace, post).content.decode()

@@ -217,7 +217,7 @@ def test_proposal_affects_board_order_without_channel(data, user, client):
     response = client.get(reverse("jrc_production:board"), {"client": post.workspace_id})
     cards = next(column["cards"] for column in response.context["columns"] if column["value"] == "idea")
     assert [card["post"].pk for card in cards] == [other.pk, post.pk]
-    assert cards[0]["date_label"] == "Proposed"
+    assert cards[0]["date_label"] == "Target"  # P2-B48 (AK2, AK3)
 
 
 def test_version_history_limits_events_to_newest_hundred_in_database(data, user, client):

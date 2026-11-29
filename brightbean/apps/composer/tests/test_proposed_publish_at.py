@@ -151,7 +151,8 @@ class ProposedPublishAtSaveTests(TestCase):
         post.refresh_from_db()
         self.assertIsNone(post.proposed_publish_at)
         output.refresh_from_db()
-        self.assertIsNone(output.publication_timing.at)
+        # P2-B48 (JRC-91): the post's date is the content's Target date; the output keeps its own date.
+        self.assertEqual(output.publication_timing.at, PROPOSED_LOCAL + timedelta(days=1))
 
     def _post_with_output_date(self, proposed=PROPOSED_LOCAL):
         post = create_post(
@@ -205,15 +206,16 @@ class ProposedPublishAtSaveTests(TestCase):
         self.assertEqual(post.proposed_publish_at, stored)
         self.assertEqual(output.proposed_publish_at, PROPOSED_LOCAL + timedelta(days=2))
 
-    def test_changed_panel_replaces_the_outputs_own_dates(self):
+    def test_changed_panel_changes_the_target_date_and_keeps_the_outputs_own_dates(self):
+        # P2-B48 (JRC-91): the panel edits the content's Target date; each output keeps its own date.
         post, output = self._post_with_output_date()
         resp = self._save_with_panel(post, "save_draft", panel_time="10:00")
         self.assertIn(resp.status_code, (200, 204, 302))
         post.refresh_from_db()
         output.refresh_from_db()
         self.assertEqual(post.proposed_publish_at, PROPOSED_LOCAL + timedelta(hours=1))
-        self.assertIsNone(output.proposed_publish_at)
-        self.assertEqual(output.publication_timing.at, PROPOSED_LOCAL + timedelta(hours=1))
+        self.assertEqual(output.proposed_publish_at, PROPOSED_LOCAL + timedelta(days=2))
+        self.assertEqual(output.publication_timing.at, PROPOSED_LOCAL + timedelta(days=2))
 
     def test_schedule_clears_proposed_and_sets_scheduled(self):
         post = create_post(
