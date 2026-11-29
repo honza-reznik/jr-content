@@ -1651,6 +1651,10 @@ def bulk_platform_action(request, workspace_id):
         .order_by(F("effective_at").asc(nulls_last=True), "post__created_at", "id")
     )
     pps = [pp for pp in pps if may_edit_bulk_output(pp, membership)]
+    if action == "publish" and not pps:
+        # JR Content (P2-B49): planning rights alone (the client holds them since JRC-78) do not let a
+        # member publish rows they may not edit; say so instead of answering an empty success.
+        return JsonResponse({"error": "You cannot publish the selected posts."}, status=403)
 
     if action == "draft":
         # P1-B36: refuse the whole batch (as Publish does) rather than silently skip
