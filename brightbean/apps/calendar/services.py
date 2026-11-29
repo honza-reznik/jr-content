@@ -169,11 +169,12 @@ def queue_entries_of(platform_post):
     ).exclude(pk=platform_post.pk)
     match = Q(platform_post=platform_post)
     if not siblings.exists():
-        match |= Q(
+        legacy = QueueEntry.objects.filter(
             platform_post__isnull=True,
             post_id=platform_post.post_id,
             queue__social_account_id=platform_post.social_account_id,
-        )
+        ).exclude(queue_id__in=QueueEntry.objects.filter(platform_post=platform_post).values("queue_id"))
+        match |= Q(pk__in=legacy.values("pk"))
     return QueueEntry.objects.filter(match)
 
 
@@ -196,14 +197,15 @@ def entry_output(entry):
 
 
 def _queue_output(post, queue, output):
-    if output is None:
-        return _platform_post_for(post, queue.social_account)
     from apps.composer.services import lock_copies
 
-    copies = lock_copies([post.pk], [output.pk])
-    if not copies or copies[0].social_account_id != queue.social_account_id:
+    copies = lock_copies([post.pk], [output.pk] if output is not None else None)
+    matching = [copy for copy in copies if copy.social_account_id == queue.social_account_id]
+    if output is not None and not matching:
         raise AmbiguousOutputError("Choose an active output of this queue's channel.")
-    return copies[0]
+    if len(matching) > 1:
+        raise AmbiguousOutputError()
+    return matching[0] if matching else None
 
 
 def _is_protected(pp):
@@ -384,15 +386,16 @@ def remove_from_queue(entry):
     """
     from django.db import transaction
 
-    from apps.composer.services import lock_copies, sync_post_scheduled_at, transition_platform_post
+    from apps.composer.services import sync_post_scheduled_at, transition_platform_post
 
     with transaction.atomic():
         post = entry.post
         queue = entry.queue
         _lock_channel(queue)
-        # JR Content (P1-B37): the copy's state under the publisher's lock order, never a stale read.
-        lock_copies([post.pk])
-        pp = entry_output(entry)
+        entry = QueueEntry.objects.filter(pk=entry.pk).first()
+        if entry is None:
+            return
+        pp = _queue_output(post, queue, entry.platform_post)
         # Clear the schedule for any non-protected child (scheduled OR failed),
         # not just 'scheduled', so a removed failed post stops rendering on the
         # calendar at its past attempt time. Published/publishing stay (history).
@@ -507,7 +510,7 @@ def repair_future_published_scheduled_at(*, workspace_id=None, apply=True):
 
     rows = []
     post_ids = set()
-    queue_targets = []
+    queue_entry_targets = []
     for pp in affected:
         rows.append(
             {
@@ -521,24 +524,9 @@ def repair_future_published_scheduled_at(*, workspace_id=None, apply=True):
             }
         )
         post_ids.add(pp.post_id)
-        queue_targets.append((pp.post_id, pp.social_account_id, pp.published_at))
-
-    # The bug stamped the same future slot onto the matching QueueEntry
-    # (queue.social_account == pp.social_account); queue_detail renders it, and
-    # the published-status guard now keeps assign_queue_slots from ever
-    # recomputing a published entry. Snap those stale timestamps back too — same
-    # ``> published_at`` signature, so a correctly null/past entry is left alone.
-    queue_entry_targets = [
-        (
-            published_at,
-            QueueEntry.objects.filter(
-                post_id=post_id,
-                queue__social_account_id=social_account_id,
-                assigned_slot_datetime__gt=published_at,
-            ),
+        queue_entry_targets.append(
+            (pp.published_at, queue_entries_of(pp).filter(assigned_slot_datetime__gt=pp.published_at))
         )
-        for post_id, social_account_id, published_at in queue_targets
-    ]
     queue_entry_count = 0
 
     if apply and rows:

@@ -37,3 +37,19 @@ test('rename, remove and restore preserve the text of both output sections', () 
   const restored = syncOutputSections(removed, [{ id: first, label: 'Intro' }, { id: second, label: 'Long take' }])
   assert.deepEqual(values(restored.content), ['Intro', 'A', 'Long take', 'B'])
 })
+
+test('binds the headings that came back from the API as Markdown', () => {
+  const doc = {
+    type: 'doc',
+    content: [
+      text('heading', 'Notes', { level: 1 }),
+      text('heading', 'Reel 1', { level: 2 }), text('paragraph', 'First take'),
+      text('heading', 'Reel 2', { level: 2 }), text('paragraph', 'Second take'),
+    ],
+  }
+  const outputs = [{ id: first, label: 'Reel 1' }, { id: second, label: 'Reel 2' }]
+  const synced = syncOutputSections(doc, outputs).content
+  assert.deepEqual(values(synced), ['Notes', 'Reel 1', 'First take', 'Reel 2', 'Second take'])
+  assert.equal(synced[1].attrs.outputId, first)
+  assert.equal(synced[3].attrs.outputId, second)
+})

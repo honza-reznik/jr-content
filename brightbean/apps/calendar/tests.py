@@ -516,6 +516,19 @@ class RepairPublishedScheduledAtTests(TestCase):
         self.assertEqual(self.corrupt_pp.scheduled_at, self.last_week)
 
     def test_repair_resets_stale_queue_entry_slot(self):
+        self.corrupt_entry.platform_post = self.corrupt_pp
+        self.corrupt_entry.save(update_fields=["platform_post"])
+        sibling = PlatformPost.objects.create(
+            post=self.corrupt_post,
+            social_account=self.corrupt_pp.social_account,
+            output_format=self.corrupt_pp.output_format,
+            output_number=2,
+            status="scheduled",
+            scheduled_at=self.next_week + timedelta(days=1),
+        )
+        sibling_entry = QueueEntry.objects.create(
+            queue=self.queue, post=self.corrupt_post, platform_post=sibling, assigned_slot_datetime=sibling.scheduled_at
+        )
         result = repair_future_published_scheduled_at(apply=True)
         self.assertEqual(result["queue_entry_count"], 1)
 
@@ -526,6 +539,8 @@ class RepairPublishedScheduledAtTests(TestCase):
         # A correctly-scheduled queue entry is untouched.
         self.healthy_entry.refresh_from_db()
         self.assertEqual(self.healthy_entry.assigned_slot_datetime, self.last_week - timedelta(minutes=5))
+        sibling_entry.refresh_from_db()
+        self.assertEqual(sibling_entry.assigned_slot_datetime, sibling.scheduled_at)
 
     def test_dry_run_counts_stale_queue_entry_without_writing(self):
         result = repair_future_published_scheduled_at(apply=False)

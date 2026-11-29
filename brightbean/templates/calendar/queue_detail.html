@@ -77,13 +77,15 @@
                     {{ entry.post.title|default:entry.post.caption_snippet|default:"(no caption)" }}{% if entry.platform_post_id %} · {{ entry.platform_post.output_label }}{% endif %}
                 </a>
                 <div class="flex items-center gap-2 mt-0.5">
+                    {% with planned=entry.platform_post|default:entry.post %}
                     <span class="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-full
-                        {% if entry.post.status == 'draft' %}bg-stone-100 text-stone-600
-                        {% elif entry.post.status == 'scheduled' %}bg-blue-50 text-blue-700
-                        {% elif entry.post.status == 'published' %}bg-green-50 text-green-700
+                        {% if planned.status == 'draft' %}bg-stone-100 text-stone-600
+                        {% elif planned.status == 'scheduled' %}bg-blue-50 text-blue-700
+                        {% elif planned.status == 'published' %}bg-green-50 text-green-700
                         {% else %}bg-stone-100 text-stone-600{% endif %}">
-                        {{ entry.post.get_status_display }}
+                        {{ planned.get_status_display }}
                     </span>
+                    {% endwith %}
                     {% if entry.post.author %}
                     <span class="text-[10px] text-stone-400">{{ entry.post.author.name|default:entry.post.author.email }}</span>
                     {% endif %}

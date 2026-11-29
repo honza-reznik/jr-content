@@ -8,16 +8,21 @@ export function syncOutputSections(document, outputs) {
   const blocks = document.content || []
   const tagged = new Set(blocks.map(block => block.attrs?.outputId).filter(Boolean))
   const legacy = new Map()
-  for (const { id, legacyLabel } of outputs) {
+  const titles = new Map()
+  for (const { id, label, legacyLabel } of outputs) {
     if (legacyLabel && !legacy.has(legacyLabel)) legacy.set(legacyLabel, id)
+    if (!tagged.has(id)) titles.set(label, [...(titles.get(label) || []), id])
   }
   const introduction = []
   const sections = new Map()
   let section = introduction
   for (const block of blocks) {
     if (block.type === 'heading') {
-      const legacyId = legacy.get(headingText(block))
-      const id = block.attrs?.outputId || (legacyId && !tagged.has(legacyId) ? legacyId : null)
+      const title = headingText(block).trim()
+      const sameTitle = block.attrs?.level === 2 ? titles.get(title) : undefined
+      const legacyId = legacy.get(title)
+      const id = block.attrs?.outputId || sameTitle?.find(id => !sections.has(id))
+        || (legacyId && !tagged.has(legacyId) ? legacyId : null)
       if (id && !sections.has(id)) {
         section = [block]
         sections.set(id, section)

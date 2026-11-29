@@ -205,7 +205,9 @@ def _script_response(post, membership, selected_id=None, *, kind=TextDocument.Ki
         versions=[_version_info(v) for v in versions],
         output_sections=[
             ScriptOutputSection(id=row["id"], label=row["label"]) for row in text_services.script_output_sections(post)
-        ] if kind == TextDocument.Kind.SCRIPT else [],
+        ]
+        if kind == TextDocument.Kind.SCRIPT
+        else [],
     )
 
 
@@ -714,8 +716,10 @@ class ChannelWrite(Schema):
     social_account_id: uuid.UUID = Field(description="Enabled client channel in the key's account allowlist.")
     output_format: str = Field(
         "",
-        description="Enabled built-in or custom format ID. Empty uses the channel default. "
-        "Each call adds an independent output.",
+        description="Enabled built-in or custom format ID. Empty uses the channel default.",
+    )
+    allow_duplicate: bool = Field(
+        False, description="Create a new output even if the channel already has an active output of this format."
     )
 
 
@@ -731,7 +735,9 @@ def channel_add(request, post_id: uuid.UUID, payload: ChannelWrite):
         if not can_manage_channels(post, _membership(request, post)):
             raise HttpError(403, "You cannot change channels for this content.")
         with _http_errors():
-            add_content_channel(post, account.pk, request.user, payload.output_format)
+            add_content_channel(
+                post, account.pk, request.user, payload.output_format, allow_duplicate=payload.allow_duplicate
+            )
         post.refresh_from_db()
         log_audit_entry(request, action="content.channel.add", target_id=post.id, status_code=200)
         return _post_to_response(request, post)

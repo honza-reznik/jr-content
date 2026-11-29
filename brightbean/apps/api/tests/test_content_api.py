@@ -744,7 +744,12 @@ def test_openapi_documents_unassigned_and_channel_routes(key):
 
 def test_repeated_output_api_renames_and_writes_shotlist_by_id(key, content, channel):
     path = f"{content.pk}/channels"
-    created = api(key, "post", path, {"social_account_id": str(channel.pk), "output_format": "short_form"})
+    created = api(
+        key,
+        "post",
+        path,
+        {"social_account_id": str(channel.pk), "output_format": "short_form", "allow_duplicate": True},
+    )
     assert created.status_code == 200, created.content
     outputs = created.json()["platform_posts"]
     assert {pp["output_label"] for pp in outputs} == {"Instagram · Reel 1", "Instagram · Reel 2"}
@@ -768,6 +773,30 @@ def test_repeated_output_api_renames_and_writes_shotlist_by_id(key, content, cha
         api(key, "post", f"{content.pk}/shotlist", {"text": "Ambiguous", "output_format": "short_form"}).status_code
         == 422
     )
+
+
+def test_script_markdown_edit_preserves_output_heading_identity(key, content, user):
+    output = content.platform_posts.get()
+    heading = {
+        "type": "heading",
+        "attrs": {"level": 2, "outputId": str(output.pk)},
+        "content": [{"type": "text", "text": output.output_title}],
+    }
+    paragraph = {"type": "paragraph", "content": [{"type": "text", "text": "Original take"}]}
+    document = texts.create_document(
+        content.pk, user, kind="script", content={"type": "doc", "content": [heading, paragraph]}
+    )
+    base = document.versions.get()
+    path = f"{content.pk}/script"
+
+    same = api(key, "post", path, {"markdown": base.text, "base_version": str(base.pk)})
+    assert same.status_code == 200
+    edited = api(
+        key, "post", path, {"markdown": base.text.replace("Original take", "New take"), "base_version": str(base.pk)}
+    )
+    assert edited.status_code == 201, edited.content
+    saved = document.versions.get(pk=edited.json()["version"]["id"])
+    assert saved.content["content"][0]["attrs"]["outputId"] == str(output.pk)
 
 
 def _concurrent_channel_request(key, method, path, data=None, pid_queue=None):

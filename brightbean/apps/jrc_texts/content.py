@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from collections import defaultdict, deque
 
 from django.core.exceptions import ValidationError
 
@@ -79,6 +80,20 @@ def _inline(node):
         elif child.get("type") == "hardBreak":
             parts.append("\n")
     return "".join(parts)
+
+
+def retain_output_headings(content, previous):
+    """Restore stable IDs on script headings that survived a Markdown edit."""
+    ids_by_heading = defaultdict(deque)
+    for node in _children(previous):
+        attrs = node.get("attrs") or {}
+        if node.get("type") == "heading" and (output_id := attrs.get("outputId")):
+            ids_by_heading[(attrs.get("level"), _inline(node))].append(output_id)
+    for node in _children(content):
+        if node["type"] == "heading":
+            ids = ids_by_heading.get((node["attrs"]["level"], _inline(node)))
+            if ids:
+                node["attrs"]["outputId"] = ids.popleft()
 
 
 def _blocks(nodes):

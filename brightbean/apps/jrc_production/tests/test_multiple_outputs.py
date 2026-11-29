@@ -2,6 +2,7 @@ import pytest
 from django.core.exceptions import ValidationError
 from django.urls import reverse
 
+from apps.approvals.models import PostComment
 from apps.composer.output_formats import channel_allows_images, channel_formats
 from apps.jrc_channels.services import FormatChangeConfirmationError, change_channel_format, create_manual_channel
 from apps.jrc_production import shotlist
@@ -40,6 +41,16 @@ def test_repeated_output_keeps_its_work_and_number_through_trash(workspace, user
     assert second.effective_caption == "Teaser caption"
     assert shotlist.current_version(post, second_key) == before
     assert [item.text for item in shotlist.items_for(post, second_key)] == ["Ending"]
+
+    first_comment = PostComment.objects.create(
+        post=post, author=user, body="Keep", shotlist_version=shotlist.current_version(post, first_key)
+    )
+    second_comment = PostComment.objects.create(post=post, author=user, body="Purge", shotlist_version=before)
+    trash_output(second, user)
+    manage_output_trash(second.pk, user, permanently=True)
+    assert PostComment.objects.filter(pk=first_comment.pk).exists()
+    assert not PostComment.objects.filter(pk=second_comment.pk).exists()
+    assert [item.text for item in shotlist.items_for(post, first_key) if item.platform_post_id] == ["Intro"]
 
 
 def test_channel_custom_format_is_named_by_stable_id_and_kept_after_removal(workspace, user, client):

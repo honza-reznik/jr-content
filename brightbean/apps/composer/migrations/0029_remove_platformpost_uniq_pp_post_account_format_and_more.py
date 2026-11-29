@@ -10,9 +10,7 @@ import apps.composer.output_formats
 def refuse_lossy_reversal(apps, schema_editor):
     output = apps.get_model("composer", "PlatformPost")._base_manager.using(schema_editor.connection.alias)
     if output.filter(
-        models.Q(output_number__gt=0)
-        | ~models.Q(output_name="")
-        | models.Q(output_format__startswith="custom_")
+        models.Q(output_number__gt=0) | ~models.Q(output_name="") | models.Q(output_format__startswith="custom_")
     ).exists():
         raise IrreversibleError("Cannot go back before numbered, renamed and custom outputs without losing data.")
 

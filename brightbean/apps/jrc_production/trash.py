@@ -112,8 +112,13 @@ def manage_output_trash(output_id, user, *, permanently=False):
     if not can_manage_trash(membership, post):
         raise TrashReadOnly("You cannot change this item in Trash.")
     if permanently:
+        from apps.approvals.models import PostComment
         from apps.jrc_video.models import VideoAsset
 
+        # These version links protect comments until the output is explicitly purged.
+        PostComment.objects.filter(
+            models.Q(shotlist_version__platform_post=output) | models.Q(text_version__document__platform_post=output)
+        ).delete()
         for asset_id in VideoAsset.all_objects.filter(platform_post=output).values_list("ff_asset_id", flat=True):
             VideoDeletionRequest.objects.get_or_create(ff_asset_id=asset_id)
             transaction.on_commit(lambda asset_id=asset_id: delete_remote_video(asset_id))

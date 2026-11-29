@@ -22,7 +22,7 @@ from apps.members.access import effective_workspace_membership
 from apps.members.models import WorkspaceMembership
 from apps.members.permissions import can_manage_trash, can_move_to_trash
 
-from .content import normalize_content
+from .content import normalize_content, retain_output_headings
 from .models import TextDocument, TextVersion, TextVersionEvent
 
 
@@ -279,9 +279,15 @@ def _draft(version_id, user, expected_revision, *, recover_orphan=False):
 
 
 def _set_content(draft, content, markdown):
-    draft.content, draft.text = normalize_content(
+    normalized, text = normalize_content(
         content=content, markdown=markdown, plain=draft.document.format == TextDocument.Format.PLAIN
     )
+    if markdown is not None and draft.document.kind == TextDocument.Kind.SCRIPT:
+        if text == draft.text:
+            normalized = draft.content
+        else:
+            retain_output_headings(normalized, draft.content)
+    draft.content, draft.text = normalized, text
     draft.revision += 1
     draft.draft_heartbeat_at = timezone.now()
 

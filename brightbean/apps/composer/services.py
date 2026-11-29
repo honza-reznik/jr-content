@@ -363,14 +363,25 @@ def create_post(
     return post
 
 
-@transaction.atomic
-def add_platform_post(post, account, *, status="draft", scheduled_at=None, override=None, output_format=""):
-    """Create one explicitly selected copy; never infer a client's other channels.
-
-    JR Content (P2-B14): ``output_format`` picks the output's format; empty means the platform default.
-    """
+def _next_output_number(post, account, output_format):
+    """Number an output while the caller holds the content lock, including outputs in Trash."""
     from django.db.models import Max
 
+    from apps.composer.models import PlatformPost
+
+    siblings = PlatformPost.all_objects.filter(post=post, social_account=account, output_format=output_format)
+    latest_number = siblings.aggregate(latest=Max("output_number"))["latest"]
+    if latest_number is None:
+        return 0
+    if latest_number == 0:
+        siblings.update(output_number=1)
+        return 2
+    return latest_number + 1
+
+
+@transaction.atomic
+def add_platform_post(post, account, *, status="draft", scheduled_at=None, override=None, output_format=""):
+    """Create one explicitly selected copy. Empty format uses the channel's default."""
     from apps.composer.models import PlatformPost, Post
 
     if account.workspace_id != post.workspace_id:
@@ -381,17 +392,12 @@ def add_platform_post(post, account, *, status="draft", scheduled_at=None, overr
     if output_format not in channel_formats(account):
         raise ValueError("Choose a format this channel offers.")
     Post.all_objects.select_for_update().only("pk").get(pk=post.pk)
-    siblings = PlatformPost.all_objects.filter(post=post, social_account=account, output_format=output_format)
-    latest_number = siblings.aggregate(latest=Max("output_number"))["latest"]
-    if latest_number == 0:
-        siblings.update(output_number=1)
-        latest_number = 1
     override = override or {}
     return PlatformPost.objects.create(
         post=post,
         social_account=account,
         output_format=output_format,
-        output_number=0 if latest_number is None else latest_number + 1,
+        output_number=_next_output_number(post, account, output_format),
         status=status,
         scheduled_at=scheduled_at,
         platform_specific_title=override.get("title"),
@@ -411,11 +417,16 @@ def account_copy(post, account, defaults=None):
     """
     from apps.composer.models import PlatformPost, Post
 
+    from .output_formats import channel_default
+
     Post.all_objects.select_for_update().only("pk").get(pk=post.pk)
     existing = sorted(PlatformPost.objects.filter(post=post, social_account=account), key=lambda pp: pp.output_sort_key)
     if existing:
         return existing[0], False
-    return PlatformPost.objects.create(post=post, social_account=account, **(defaults or {})), True
+    fields = dict(defaults or {})
+    output_format = fields.get("output_format") or channel_default(account)
+    fields.update(output_format=output_format, output_number=_next_output_number(post, account, output_format))
+    return PlatformPost.objects.create(post=post, social_account=account, **fields), True
 
 
 def transition_platform_post(

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Prefetch, Q, QuerySet
+from django.db.models import Count, Exists, OuterRef, Prefetch, Q, QuerySet
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
@@ -515,7 +515,6 @@ def _publish_tab_counts(workspace, request):
     reading "12" over a channel-filtered list of 3 is exactly the drift the
     out-of-band refresh exists to prevent.
     """
-    from django.db.models import Exists, OuterRef
 
     def _pp(**kwargs):
         return _apply_pp_publish_filters(
@@ -738,7 +737,6 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
     # to the team under "All".
     from collections import defaultdict
 
-    from django.db.models import Count, Exists, OuterRef, Q
     from django.utils.http import urlencode
 
     from apps.approvals.comments import get_visible_comments

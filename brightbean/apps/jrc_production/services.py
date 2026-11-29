@@ -1,4 +1,5 @@
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
@@ -123,16 +124,25 @@ def _chosen_outputs(workspace, choices):
     """
     from apps.composer import output_formats
 
+    choices = [parse_output_choice(value) for value in choices]
+    if not choices:
+        return []
+    try:
+        account_ids = [UUID(account_id) for account_id, _ in choices]
+    except ValueError:
+        raise ValidationError("Choose enabled channels of this client.") from None
     channels = list(
-        ChannelProfile.objects.filter(social_account__workspace=workspace, is_enabled=True)
+        ChannelProfile.objects.filter(
+            social_account__workspace=workspace, social_account_id__in=account_ids, is_enabled=True
+        )
+        .select_for_update(of=("self",))
         .select_related("social_account")
         .order_by("created_at", "social_account_id")
     )
     # The formats a channel offers are set in its settings (P2-B26).
     by_id = {str(channel.social_account_id): channel.social_account for channel in channels}
     wanted = []
-    for value in choices:
-        account_id, _, output_format = str(value).partition(":")
+    for account_id, output_format in choices:
         account = by_id.get(account_id)
         if account is None:
             raise ValidationError("Choose enabled channels of this client.")
@@ -325,8 +335,8 @@ def _lock_channel_content(post, user):
 
 
 @transaction.atomic
-def add_content_channel(post, account_id, user, output_format=""):
-    """Add a fresh output using the configured default when the format is omitted."""
+def add_content_channel(post, account_id, user, output_format="", *, allow_duplicate=True):
+    """Add an output using the configured default when the format is omitted."""
     from apps.composer import output_formats
     from apps.composer.services import add_platform_post
 
@@ -342,6 +352,14 @@ def add_content_channel(post, account_id, user, output_format=""):
     output_format = output_format or output_formats.channel_default(channel.social_account)
     if output_format not in output_formats.channel_formats(channel.social_account):
         raise ValidationError("Choose a format this channel offers.")
+    if not allow_duplicate:
+        existing = (
+            post.platform_posts.filter(social_account_id=account_id, output_format=output_format)
+            .order_by("output_number")
+            .first()
+        )
+        if existing is not None:
+            return existing
     from apps.calendar.services import queue_entries_of
 
     channel_outputs = list(post.platform_posts.filter(social_account_id=account_id)[:2])
