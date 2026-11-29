@@ -31,12 +31,13 @@ from apps.workspaces.models import Workspace
 from .date_undo import date_snapshot, restore_dates
 from .drag import (
     IMPLICIT_SCHEDULE_STATUSES,
+    calendar_output_date,
+    calendar_output_date_expression,
     change_output_dates,
     date_target_refusal,
     drop_refusal,
-    is_published_date_correction,
+    manual_publication,
     may_edit_bulk_output,
-    output_date_expression,
     promotes_to_scheduled,
 )
 from .holidays import get_holidays_for_range
@@ -208,13 +209,13 @@ def _get_filtered_posts(workspace, request):
 def _get_filtered_platform_posts(workspace, request):
     """Return a PlatformPost queryset filtered by calendar query params.
 
-    Each row falls back to the aggregate schedule, then to the proposed date
-    for draft copies only. A proposal never schedules publication.
+    A manually published row uses its actual date. Other rows use their
+    planning dates, including eligible inherited dates from the parent.
     """
     qs = (
         _enabled_platform_posts()
         .filter(post__workspace_id=workspace.id)
-        .select_related("post", "post__author", "post__category", "social_account")
+        .select_related("post", "post__author", "post__category", "social_account", "jrc_publication")
         # Chips render the post's first media thumbnail; without this each chip
         # would fire its own media_attachments + media_asset queries (N+1) on
         # every month/week/day render.
@@ -227,7 +228,7 @@ def _get_filtered_platform_posts(workspace, request):
             )
         )
         .prefetch_related("post__platform_posts")
-        .annotate(effective_at=output_date_expression())
+        .annotate(effective_at=calendar_output_date_expression())
     )
 
     # Status filter — editorial status now lives on the PlatformPost itself,
@@ -449,10 +450,15 @@ def _get_calendar_slot_occurrences(workspace, request, display_tz, visible_dates
         pp.takes_calendar_slot = False
         if not pp.effective_at:
             continue
-        if pp.social_account_id and pp.scheduled_at is None and pp.post.scheduled_at is None:
-            # A draft's proposed date is only a display hint, not a reservation.
-            continue
         local_dt = pp.effective_at.astimezone(display_tz)
+        if pp.social_account_id:
+            planned_at = pp.scheduled_at or pp.post.scheduled_at
+            if planned_at is None:
+                continue
+            if manual_publication(pp) and planned_at.astimezone(display_tz).replace(
+                second=0, microsecond=0
+            ) != local_dt.replace(second=0, microsecond=0):
+                continue
         key = (pp.social_account_id, local_dt.date(), local_dt.hour, local_dt.minute)
         if key in slot_keys:
             pp.takes_calendar_slot = True
@@ -1453,7 +1459,11 @@ def _calendar_output_action(request, workspace, action):
         with transaction.atomic():
             parents = set(queryset.values_list("post_id", flat=True))
             lock_copies(parents, None if action in {"date", "undo_date"} else ids)
-            outputs = list(queryset.select_related("post", "social_account__jrc_channel").order_by("post_id", "pk"))
+            outputs = list(
+                queryset.select_related("post", "social_account__jrc_channel", "jrc_publication").order_by(
+                    "post_id", "pk"
+                )
+            )
             if action == "delete":
                 # Compatibility for callers of the previous List action, which skipped ineligible rows.
                 # P2-B38: the Trash right (``can_move_to_trash``), not edit rights, decides who may move.
@@ -1533,14 +1543,14 @@ def _calendar_target_datetime(request, workspace, outputs, now):
 
     tz = ZoneInfo(_coerce_timezone(request.POST.get("timezone"), workspace.effective_timezone))
     if day := request.POST.get("new_date"):
-        if len(outputs) != 1 or (source := outputs[0].publication_timing.at) is None:
+        if len(outputs) != 1 or (source := calendar_output_date(outputs[0])) is None:
             raise ValueError("A month drop needs one dated output.")
         target_day = date.fromisoformat(day)
         local_now = now.astimezone(tz)
         wall_time = datetime.combine(target_day, source.astimezone(tz).time())
         with timezone.override(tz):
             target_dt = from_current_timezone(wall_time)
-        if target_day == local_now.date() and is_published_date_correction(outputs[0]):
+        if target_day == local_now.date() and manual_publication(outputs[0]):
             # P2-B45: a published output moved to today keeps its time unless that is still ahead;
             # the correction never moves the publication into the future.
             return min(target_dt, now.replace(second=0, microsecond=0))

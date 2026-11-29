@@ -46,9 +46,9 @@
    above, below or between the notices. Its height is then exactly what it adds to the page flow,
    which is also the offset ui.js gives sticky page headers below it (--jrc-notices-offset). */
 main[data-jrc-app-main] > .jrc-notices:has(> :not([hidden])) { margin-bottom: 0; padding-block: .5rem .75rem; background: white; box-shadow: -1.5rem 0 white, 1.5rem 0 white; }
-.jrc-toast { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; padding: .625rem 2.8rem .625rem .85rem; border: 1px solid #d6d3d1; border-inline-start-width: 4px; border-radius: .5rem; background: #fff; color: #292524; font-size: .875rem; overflow-wrap: anywhere; }
-.jrc-toast[data-jrc-notice=success] { border-inline-start-color: #15803d; background: #f0fdf4; }
-.jrc-toast[data-jrc-notice=error] { border-inline-start-color: #b91c1c; background: #fef2f2; }
+.jrc-toast { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; padding: .625rem 2.8rem .625rem .85rem; border: 1px solid #d6d3d1; border-inline-start-width: 4px; border-inline-start-color: var(--jrc-notice-tone, #d6d3d1); border-radius: .5rem; background: #fff; color: #292524; font-size: .875rem; overflow-wrap: anywhere; }
+.jrc-toast[data-jrc-notice=success] { --jrc-notice-tone: #15803d; background: #f0fdf4; }
+.jrc-toast[data-jrc-notice=error] { --jrc-notice-tone: #b91c1c; background: #fef2f2; }
 /* P2-B45: Undo stays on the line after the text and wraps below it, right aligned, only when the
    text column would get narrower than 10rem. */
 .jrc-toast-content { display: flex; align-items: center; flex: 1 1 10rem; flex-wrap: wrap; gap: .2rem .45rem; min-width: 0; }
@@ -60,7 +60,7 @@ main[data-jrc-app-main] > .jrc-notices:has(> :not([hidden])) { margin-bottom: 0;
 .jrc-toast strong + a { margin-inline-start: .3rem; }
 .jrc-toast a { display: inline-block; margin-right: .75rem; color: var(--accent-link); text-decoration: underline; }
 .jrc-toast-action { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; min-height: 36px; margin: 0; padding: .25rem .65rem; border: 1px solid currentColor; border-radius: .4rem; color: inherit; font-weight: 600; white-space: nowrap; cursor: pointer; }
-.jrc-undo-icon { flex: none; width: 1rem; height: 1rem; }
+.jrc-undo-icon { flex: none; width: 1rem; height: 1rem; color: var(--jrc-notice-tone, currentColor); }
 .sidebar-workspace-option:hover { background: var(--accent-soft); }
 .sidebar-workspace-option[aria-current=true] { background: var(--accent); color: var(--accent-text); font-weight: 600; }
 .sidebar-workspace-option[aria-current=true] :is(.sidebar-workspace-icon, .sidebar-workspace-swatch) { outline: 1px solid var(--accent-text); }

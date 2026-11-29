@@ -30,12 +30,12 @@ def drop_refusal(pp, membership, *, date_only=False):
     """
     if date_only and not can_change_dates(membership, pp.post):
         return 403, "You do not have permission to change this output's publication date."
-    if not pp.is_reschedulable and not (date_only and is_published_date_correction(pp)):
+    if not pp.is_reschedulable and not (date_only and manual_publication(pp)):
         return 400, "Post cannot be rescheduled in its current status."
     if date_only:
         if not getattr(getattr(pp.social_account, "jrc_channel", None), "is_enabled", False):
             return 400, "Choose an output on an enabled channel."
-        if is_client(membership) and not pp.publication_timing.at:
+        if is_client(membership) and not calendar_output_date(pp):
             return 400, "This output does not have a publication date yet."
         return None
     permissions = membership.effective_permissions if membership else {}
@@ -54,15 +54,27 @@ def drop_refusal(pp, membership, *, date_only=False):
 PUBLISHED_FUTURE_REFUSAL = "A published output's date can only be corrected to a past date or time."
 
 
-def is_published_date_correction(output):
-    """A published output keeps its calendar date as the record of when it went out (P2-B45).
+def manual_publication(output):
+    """Only an output recorded as manually published can have its actual date corrected.
 
     Calendar rows include channel-less ideas (a stand-in without workflow fields), which are never published.
     """
-    return (
-        getattr(output, "status", None) == PlatformPost.Status.PUBLISHED
-        and getattr(output, "published_at", None) is not None
-    )
+    if getattr(output, "status", None) == PlatformPost.Status.PUBLISHED:
+        return getattr(output, "jrc_publication", None)
+    return None
+
+
+def calendar_output_date(output):
+    publication = manual_publication(output)
+    return publication.published_at if publication else output.publication_timing.at
+
+
+def save_publication_date(output, published_at, *, recorded_at):
+    publication = manual_publication(output)
+    publication.published_at = recorded_at
+    publication.save(update_fields=["published_at"])
+    output.published_at = published_at
+    output.save(update_fields=["published_at", "updated_at"])
 
 
 def date_target_refusal(outputs, new_dt, now, tz):
@@ -73,10 +85,10 @@ def date_target_refusal(outputs, new_dt, now, tz):
     therefore has no valid target and is refused as a whole.
     """
     if new_dt > now:
-        if any(is_published_date_correction(output) for output in outputs):
+        if any(manual_publication(output) for output in outputs):
             return PUBLISHED_FUTURE_REFUSAL
         return None
-    if all(is_published_date_correction(output) for output in outputs):
+    if all(manual_publication(output) for output in outputs):
         return None
     local = new_dt.astimezone(tz)
     if local.date() < now.astimezone(tz).date():
@@ -85,12 +97,19 @@ def date_target_refusal(outputs, new_dt, now, tz):
 
 
 def output_date_expression():
-    """A chip shows its own date first, with the inherited dates as a fallback."""
+    """Use this output's planning date first, with inherited dates as a fallback."""
     return Coalesce(
         "scheduled_at",
         "proposed_publish_at",
         "post__scheduled_at",
         Case(When(~Q(status__in=PlatformPost.PROTECTED_STATUSES), then=F("post__proposed_publish_at"))),
+    )
+
+
+def calendar_output_date_expression():
+    return Coalesce(
+        Case(When(status=PlatformPost.Status.PUBLISHED, then=F("jrc_publication__published_at"))),
+        output_date_expression(),
     )
 
 
@@ -150,8 +169,10 @@ def change_output_date(output, membership, new_dt, *, proposal_only=False):
         if refusal := drop_refusal(locked, membership, date_only=True):
             status, message = refusal
             raise (PermissionDenied if status == 403 else ValidationError)(message)
-        timing = locked.publication_timing
-        if not timing.at or (proposal_only and not timing.proposed):
+        publication = manual_publication(locked)
+        if not calendar_output_date(locked) or (
+            proposal_only and (publication or not locked.publication_timing.proposed)
+        ):
             raise ValidationError("This output's publication date changed. Refresh and try again.")
         if refusal := date_target_refusal(
             [locked], new_dt, timezone.now(), ZoneInfo(locked.post.workspace.effective_timezone)
@@ -168,14 +189,13 @@ def change_output_dates(outputs, new_dt):
 
     by_parent = {}
     for output in outputs:
-        by_parent.setdefault(output.post_id, []).append(output)
+        if manual_publication(output):
+            save_publication_date(output, new_dt, recorded_at=new_dt)
+        else:
+            by_parent.setdefault(output.post_id, []).append(output)
     for siblings in by_parent.values():
         post = siblings[0].post
-        committed = {
-            pp.pk
-            for pp in siblings
-            if pp.scheduled_at or pp.status in {PlatformPost.Status.SCHEDULED, PlatformPost.Status.PUBLISHED}
-        }
+        committed = {pp.pk for pp in siblings if pp.scheduled_at or pp.status == PlatformPost.Status.SCHEDULED}
         others = post.platform_posts.exclude(pk__in=[pp.pk for pp in siblings])
         all_selected = not others.exists()
         if committed:
@@ -198,13 +218,9 @@ def change_output_dates(outputs, new_dt):
         for output in siblings:
             if output.pk in committed:
                 output.scheduled_at = new_dt
-                if output.status == PlatformPost.Status.PUBLISHED:
-                    output.published_at = new_dt
                 queue_entries_of(output).update(assigned_slot_datetime=new_dt)
             output.proposed_publish_at = None if all_selected or output.pk in committed else new_dt
             fields = ["scheduled_at", "proposed_publish_at", "updated_at"]
-            if output.status == PlatformPost.Status.PUBLISHED:
-                fields.append("published_at")
             if output.status == PlatformPost.Status.FAILED:
                 output.next_retry_at = None
                 output.retry_count = 0

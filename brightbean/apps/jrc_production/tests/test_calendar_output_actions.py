@@ -6,9 +6,11 @@ import pytest
 from django.urls import reverse
 from django.utils import timezone
 
-from apps.calendar.services import create_default_queue_and_slots
+from apps.calendar.models import QueueEntry
+from apps.calendar.services import create_default_queue_and_slots, repair_future_published_scheduled_at
 from apps.composer.models import PlatformPost, Post
 from apps.jrc_channels.services import create_manual_channel
+from apps.jrc_production.models import ManualPublication
 from apps.jrc_production.services import create_content
 from apps.members.models import CustomRole, OrgMembership, WorkspaceMembership
 
@@ -547,12 +549,27 @@ def test_calendar_date_uses_the_rendered_timezone_and_refuses_missing_dst_time(c
 def test_published_output_can_correct_its_past_publication_date_and_undo(client, workspace, user, outputs):
     post, reel, _ = outputs
     client.force_login(user)
-    initial = timezone.now() - timedelta(days=2)
-    corrected = timezone.now() - timedelta(days=3)
-    reel.status = PlatformPost.Status.PUBLISHED
-    reel.published_at = initial
-    reel.scheduled_at = initial
-    reel.save(update_fields=["status", "published_at", "scheduled_at"])
+    initial = timezone.now().replace(second=0, microsecond=0) - timedelta(days=2)
+    corrected = initial - timedelta(days=1)
+    reel.status = PlatformPost.Status.APPROVED
+    reel.platform_specific_caption = "A saved caption"
+    reel.save(update_fields=["status", "platform_specific_caption"])
+    with patch("django.utils.timezone.now", return_value=initial):
+        marked = client.post(
+            reverse("jrc_production:mark_published", args=[workspace.pk, post.pk]), {"platform_post": reel.pk}
+        )
+    assert marked.status_code == 302
+    reel.refresh_from_db()
+    assert reel.status == PlatformPost.Status.PUBLISHED
+    assert reel.scheduled_at is None
+    assert reel.jrc_publication.published_at == initial
+    calendar = reverse("calendar:calendar", args=[workspace.pk])
+
+    def day_page(day):
+        return client.get(calendar, {"mode": "calendar", "view": "day", "date": day, "tz": "UTC"}).content.decode()
+
+    assert f'data-platform-post-id="{reel.pk}"' in day_page(initial.date())
+    assert f'data-output-date="{initial:%Y-%m-%dT%H:%M}"' in day_page(initial.date())
     url = reverse("calendar:reschedule", args=[workspace.pk])
 
     moved = client.post(
@@ -561,14 +578,18 @@ def test_published_output_can_correct_its_past_publication_date_and_undo(client,
             "date_only": "1",
             "with_undo": "1",
             "platform_post_id": reel.pk,
-            "new_datetime": corrected.isoformat(),
+            "new_date": corrected.date().isoformat(),
+            "timezone": "UTC",
         },
     )
     assert moved.status_code == 200
     reel.refresh_from_db()
     assert reel.status == PlatformPost.Status.PUBLISHED
     assert reel.published_at == corrected
-    assert reel.scheduled_at == corrected
+    assert reel.jrc_publication.published_at == corrected
+    assert reel.scheduled_at is None
+    assert f'data-platform-post-id="{reel.pk}"' not in day_page(initial.date())
+    assert f'data-output-date="{corrected:%Y-%m-%dT%H:%M}"' in day_page(corrected.date())
 
     undone = client.post(
         url,
@@ -582,7 +603,56 @@ def test_published_output_can_correct_its_past_publication_date_and_undo(client,
     assert undone.status_code == 200
     reel.refresh_from_db()
     assert reel.published_at == initial
-    assert reel.scheduled_at == initial
+    assert reel.jrc_publication.published_at == initial
+    assert reel.scheduled_at is None
+    assert f'data-platform-post-id="{reel.pk}"' in day_page(initial.date())
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("active_sibling", [True, False])
+def test_correcting_publication_leaves_the_entire_plan_intact(client, workspace, user, outputs, active_sibling):
+    post, reel, sibling = outputs
+    client.force_login(user)
+    plan = timezone.now() + timedelta(days=12)
+    actual = timezone.now().replace(second=0, microsecond=0) - timedelta(days=2)
+    _publish(reel, actual)
+    reel.scheduled_at = plan
+    reel.save(update_fields=["scheduled_at"])
+    post.scheduled_at = plan
+    post.save(update_fields=["scheduled_at"])
+    queue = create_default_queue_and_slots(reel.social_account)
+    entry = QueueEntry.objects.create(post=post, queue=queue, assigned_slot_datetime=plan)
+    archive_channel = create_manual_channel(workspace, "instagram", "Archived output channel")
+    archived = PlatformPost.all_objects.create(
+        post=post, social_account=archive_channel, proposed_publish_at=plan, trashed_at=timezone.now()
+    )
+    sibling.status = PlatformPost.Status.SCHEDULED
+    sibling.scheduled_at = plan + timedelta(days=1)
+    sibling.trashed_at = None if active_sibling else timezone.now()
+    sibling.save(update_fields=["status", "scheduled_at", "trashed_at"])
+
+    def assert_plan():
+        post.refresh_from_db()
+        reel.refresh_from_db()
+        sibling.refresh_from_db()
+        archived.refresh_from_db()
+        entry.refresh_from_db()
+        assert post.scheduled_at == reel.scheduled_at == entry.assigned_slot_datetime == plan
+        assert sibling.scheduled_at == plan + timedelta(days=1)
+        assert archived.proposed_publish_at == plan
+
+    corrected = actual - timedelta(days=1)
+    url = reverse("calendar:reschedule", args=[workspace.pk])
+    fields = {"platform_post_id": reel.pk, "date_only": "1", "timezone": "UTC"}
+    moved = client.post(url, {**fields, "with_undo": "1", "new_date": corrected.date().isoformat()})
+    assert moved.status_code == 200, moved.content
+    assert_plan()
+    assert reel.published_at == reel.jrc_publication.published_at == corrected
+    assert not repair_future_published_scheduled_at(workspace_id=workspace.pk, apply=False)["rows"]
+    undone = client.post(url, {**fields, "action": "undo_date", "token": moved.json()["undo"]})
+    assert undone.status_code == 200, undone.content
+    assert_plan()
+    assert reel.published_at == reel.jrc_publication.published_at == actual
 
 
 @pytest.mark.django_db
@@ -604,8 +674,39 @@ PUBLISHED_FUTURE = "A published output's date can only be corrected to a past da
 
 def _publish(output, when):
     output.status = PlatformPost.Status.PUBLISHED
-    output.published_at = output.scheduled_at = when
-    output.save(update_fields=["status", "published_at", "scheduled_at"])
+    output.published_at = when
+    output.save(update_fields=["status", "published_at"])
+    ManualPublication.objects.create(platform_post=output, published_at=when)
+
+
+@pytest.mark.django_db
+def test_automatic_publication_cannot_be_corrected_or_undone(client, workspace, user, outputs):
+    _, automatic, manual = outputs
+    client.force_login(user)
+    original = timezone.now() - timedelta(days=1)
+    automatic.status = PlatformPost.Status.PUBLISHED
+    automatic.published_at = automatic.scheduled_at = original
+    automatic.save(update_fields=["status", "published_at", "scheduled_at"])
+    _publish(manual, original)
+    calendar = reverse("calendar:calendar", args=[workspace.pk])
+    content = client.get(calendar, {"mode": "calendar", "view": "week", "date": original.date()}).content.decode()
+    assert f'data-calendar-output="{automatic.pk}" data-can-date=""' in content
+    assert f'data-platform-post-id="{automatic.pk}"' not in content
+    assert f'data-platform-post-id="{manual.pk}"' in content
+
+    url = reverse("calendar:reschedule", args=[workspace.pk])
+    date = {"date_only": "1", "with_undo": "1", "new_datetime": (original - timedelta(days=1)).isoformat()}
+    assert client.post(url, {**date, "platform_post_id": automatic.pk}).status_code == 400
+    token = client.post(url, {**date, "platform_post_id": manual.pk}).json()["undo"]
+    manual.jrc_publication.delete()
+    assert (
+        client.post(
+            url, {"date_only": "1", "action": "undo_date", "token": token, "platform_post_id": manual.pk}
+        ).status_code
+        == 400
+    )
+    automatic.refresh_from_db()
+    assert automatic.published_at == original
 
 
 @pytest.mark.django_db
@@ -639,12 +740,13 @@ def test_published_output_date_is_only_corrected_into_the_past(client, workspace
     if expected is None:
         assert response.status_code == 400
         assert response.json()["error"] == PUBLISHED_FUTURE
-        assert reel.published_at == reel.scheduled_at == original
+        assert reel.published_at == reel.jrc_publication.published_at == original
     else:
         assert response.status_code == 204, response.content
-        assert reel.published_at == reel.scheduled_at == expected
+        assert reel.published_at == reel.jrc_publication.published_at == expected
         assert reel.published_at <= now
     assert reel.status == PlatformPost.Status.PUBLISHED
+    assert reel.scheduled_at is None
 
 
 @pytest.mark.django_db
@@ -670,7 +772,8 @@ def test_selection_with_published_and_planned_outputs_is_refused_as_a_whole(clie
     )
     reel.refresh_from_db()
     sibling.refresh_from_db()
-    assert reel.published_at == reel.scheduled_at == published
+    assert reel.published_at == reel.jrc_publication.published_at == published
+    assert reel.scheduled_at is None
     assert sibling.proposed_publish_at == planned and sibling.scheduled_at is None
 
 
@@ -711,7 +814,8 @@ def test_detail_date_change_cannot_move_a_published_output_into_the_future(clien
     channels = {item["variant"].pk: item for item in response.context["publish_channels"]}
     assert channels[reel.pk]["date_error"] == PUBLISHED_FUTURE
     reel.refresh_from_db()
-    assert reel.published_at == reel.scheduled_at == original
+    assert reel.published_at == reel.jrc_publication.published_at == original
+    assert reel.scheduled_at is None
 
 
 @pytest.mark.django_db

@@ -447,12 +447,9 @@ def repair_future_published_scheduled_at(*, workspace_id=None, apply=True):
     calendar places chips by ``scheduled_at``, those posts then showed as
     "published" up to a week ahead.
 
-    A correctly-published post always has ``scheduled_at <= published_at`` (you
-    schedule, then it fires at or after that instant). ``scheduled_at >
-    published_at`` is therefore an unambiguous signature of this corruption, so
-    the repair targets exactly those rows and resets ``scheduled_at`` to the true
-    ``published_at``. Idempotent and safe to re-run: once reset, a row no longer
-    matches the filter.
+    An automatically published post fires at or after its scheduled time.
+    The repair resets a later ``scheduled_at`` to the true ``published_at``.
+    A manually published post may legitimately go out before its planned date.
 
     The same bad future slot was also written to the matching
     ``QueueEntry.assigned_slot_datetime`` (the queue the bug walked, where
@@ -466,6 +463,7 @@ def repair_future_published_scheduled_at(*, workspace_id=None, apply=True):
     row is a plain dict describing one affected ``PlatformPost`` (for dry-run
     reporting).
     """
+    from django.apps import apps
     from django.db.models import F
 
     from apps.composer.models import PlatformPost, Post
@@ -481,6 +479,8 @@ def repair_future_published_scheduled_at(*, workspace_id=None, apply=True):
         .select_related("social_account", "post")
         .order_by("scheduled_at")
     )
+    if apps.is_installed("apps.jrc_production"):
+        affected = affected.filter(jrc_publication__isnull=True)
     if workspace_id is not None:
         affected = affected.filter(post__workspace_id=workspace_id)
 

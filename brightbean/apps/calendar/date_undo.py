@@ -7,6 +7,7 @@ from django.utils.dateparse import parse_datetime
 from apps.composer.models import PlatformPost, Post
 from apps.jrc_ui.undo import read_undo_token
 
+from .drag import manual_publication, save_publication_date
 from .services import queue_entries_of
 
 
@@ -19,7 +20,20 @@ def _datetime(value):
 
 
 def date_snapshot(outputs):
-    """A move can update the inherited date for siblings, and the queue entry of a selected output."""
+    """Snapshot either actual publications or the plan, including inherited dates and queue entries."""
+    if all(manual_publication(output) for output in outputs):
+        return {
+            "publications": {
+                str(output.pk): [
+                    output.jrc_publication.pk,
+                    _stamp(output.jrc_publication.published_at),
+                    _stamp(output.published_at),
+                    _stamp(output.updated_at),
+                ]
+                for output in outputs
+            },
+        }
+
     parents = {output.post_id for output in outputs}
     return {
         "posts": {
@@ -31,7 +45,6 @@ def date_snapshot(outputs):
                 _stamp(output.scheduled_at),
                 _stamp(output.proposed_publish_at),
                 output.status,
-                _stamp(output.published_at),
                 _stamp(output.updated_at),
             ]
             for output in PlatformPost.objects.filter(post_id__in=parents)
@@ -56,24 +69,27 @@ def restore_dates(workspace, user, outputs, token):
         raise ValidationError("The calendar changed since this move. Refresh it and check the publication dates.")
 
     before, after = undo["before"], undo["after"]
+    if "publications" in before:
+        for output in outputs:
+            pk = str(output.pk)
+            _, recorded_at, published_at, _ = before["publications"][pk]
+            if before["publications"][pk][1:3] != after["publications"][pk][1:3]:
+                save_publication_date(output, _datetime(published_at), recorded_at=_datetime(recorded_at))
+        return
+
     now = timezone.now()
     for output in outputs:
         previous = before["outputs"][str(output.pk)][0]
         if not previous and output.status == PlatformPost.Status.SCHEDULED:
             previous = before["posts"][str(output.post_id)][0]
-        if previous and _datetime(previous) <= now and output.status != PlatformPost.Status.PUBLISHED:
+        if previous and _datetime(previous) <= now:
             raise ValidationError("The previous publication time has passed. Choose a future time in the calendar.")
 
     for pk, dates in before["outputs"].items():
-        if dates[:2] != after["outputs"][pk][:2] or dates[3] != after["outputs"][pk][3]:
-            fields = {
-                "scheduled_at": _datetime(dates[0]),
-                "proposed_publish_at": _datetime(dates[1]),
-                "updated_at": now,
-            }
-            if dates[2] == PlatformPost.Status.PUBLISHED:
-                fields["published_at"] = _datetime(dates[3])
-            PlatformPost.objects.filter(pk=pk).update(**fields)
+        if dates[:2] != after["outputs"][pk][:2]:
+            PlatformPost.objects.filter(pk=pk).update(
+                scheduled_at=_datetime(dates[0]), proposed_publish_at=_datetime(dates[1]), updated_at=now
+            )
     for pk, dates in before["posts"].items():
         if dates != after["posts"][pk]:
             Post.objects.filter(pk=pk).update(

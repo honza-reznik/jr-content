@@ -307,3 +307,40 @@ def test_session_properties_survive_a_move_without_javascript(workspace, user):
     assert http.get(BOARD, {"view": "board"}).status_code == 200
     assert http.post(SAVE, properties).status_code == 204
     assert "properties" not in http.session[BOARD_QUERY_KEY]
+
+
+def test_save_for_me_updates_personal_preset_after_switching_views(workspace, user):
+    http = board(user, workspace)
+    preset = create_preset(http, workspace, "My view", "personal", properties="thumbnail", only_mine="1")
+    assert http.get(BOARD, {"view": "board"}).status_code == 200
+
+    rejected = change(http, preset, "save_personal_properties", properties="unknown")
+    assert rejected.status_code == 400
+    preset.refresh_from_db()
+    assert preset.properties == ["thumbnail"]
+    saved = change(http, preset, "save_personal_properties", properties="category")
+    assert saved.status_code == 200 and saved.json()["saved"] is True
+    page = board(user, workspace).get(BOARD, {"view": preset.pk})
+    assert page.context["visible_properties"] == "category"
+    assert page.context["board_filter_form"].cleaned_data["only_mine"]
+
+
+def test_save_for_me_for_shared_and_builtin_views_is_private(workspace, user):
+    owner = board(user, workspace)
+    viewer_user = member(workspace, "viewer")
+    viewer = board(viewer_user, workspace)
+    shared = create_preset(owner, workspace, "Shared", "shared", properties="thumbnail")
+    owner_private = create_preset(owner, workspace, "Private", "personal", properties="author")
+
+    assert change(viewer, owner_private, "save_personal_properties", properties="category").status_code == 404
+    assert change(viewer, shared, "save_personal_properties", properties="").json() == {"saved": True}
+    assert viewer.post(
+        SAVE,
+        {"workspace": workspace.pk, "id": "board", "action": "save_personal_properties", "properties": "category"},
+    ).json() == {"saved": True}
+
+    fresh = board(viewer_user, workspace)
+    assert fresh.get(BOARD, {"view": shared.pk}).context["visible_properties"] == ""
+    assert fresh.get(BOARD, {"view": "board"}).context["visible_properties"] == "category"
+    assert owner.get(BOARD, {"view": shared.pk}).context["visible_properties"] == "thumbnail"
+    assert owner.get(BOARD, {"view": "board"}).context["visible_properties"] == " ".join(DEFAULT_PROPERTIES)

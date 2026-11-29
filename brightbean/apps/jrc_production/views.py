@@ -1232,8 +1232,8 @@ def content_detail(request, workspace_id, post_id):
             caption = carousel_output["caption"]
             content = [row["item"] for row in carousel_output["items"]]
             timing = variant.publication_timing
-            proposed_date = timing.proposed
-            scheduled_at = timing.at
+            proposed_date = not publication and timing.proposed
+            scheduled_at = publication.published_at if publication else timing.at
             if scheduled_at:
                 scheduled_at = timezone.localtime(scheduled_at, ZoneInfo(workspace.effective_timezone or "UTC"))
             video_final = bool(
