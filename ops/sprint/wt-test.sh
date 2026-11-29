@@ -13,6 +13,10 @@ if [ ! -s "$C/jrct-bb.env" ]; then
 fi
 id=$1; t=$2; shift 2
 db=$(echo "$id" | tr 'A-Z-' 'a-z_')
-docker run --rm --network jrc-t_internal --env-file "$C/jrct-bb.env" -v "$C/plug:/plug" -e PYTHONPATH=/plug -e WT_DB="$db" \
+# Serverový převod textů (/opt/jrc-texts) bere z worktree, ne z obrazu (P2-B47/B50: jinak testy běží proti starému mostu).
+E=/home/honza/jr-content-wt/$id/brightbean/apps/jrc_texts/editor; M=""
+for f in "$E"/*.mjs; do [ -f "$f" ] && M="$M -v $f:/opt/jrc-texts/$(basename "$f"):ro"; done
+# shellcheck disable=SC2086
+docker run --rm $M --network jrc-t_internal --env-file "$C/jrct-bb.env" -v "$C/plug:/plug" -e PYTHONPATH=/plug -e WT_DB="$db" \
   -v /home/honza/jr-content-wt/$id/brightbean:/app -w /app --user 1000:1000 jrc-bb:jrc-t \
   timeout "$t" pytest -p no:cacheprovider -o addopts="" -q --tb=short --ds=wt_settings "$@"
