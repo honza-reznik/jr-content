@@ -626,8 +626,12 @@ def test_image_version_trash_hides_comments_and_restores_original_version(client
 
 
 def test_video_version_trash_obeys_roles_and_last_version_rule(client, output, setup, user):
-    from apps.jrc_production.approval import _video_summaries
     from apps.jrc_video.presentation import content_outputs
+
+    def approval_item(membership=None):
+        # P2-B49: Approval shows the latest finished version (the Content view of the output) and whether it is final.
+        membership = membership or effective_workspace_membership(user, setup.workspace)
+        return content_outputs(setup, user, membership, outputs=[output], for_content=True)[0]["items"][0]
 
     asset = VideoAsset.objects.create(platform_post=output, ff_asset_id=uuid.uuid4())
     first, second = [
@@ -678,14 +682,14 @@ def test_video_version_trash_obeys_roles_and_last_version_rule(client, output, s
     assert asset.versions.get(pk=second.pk).ff_version_id == second.ff_version_id
 
     client.force_login(user)
-    assert _video_summaries(setup, [output])[0]["number"] == 2
+    assert approval_item()["number"] == 2
     assert post_json(client, endpoint(first.pk), {"action": "latest"}).status_code == 200
     membership = effective_workspace_membership(user, setup.workspace)
     cards = uploads.channel_cards(user, setup, membership)
     card = next(card for card in cards if card["key"] == f"item:{asset.content_item.pk}")
     assert [row["number"] for row in card["versions"]] == [1, 2]
     assert card["versions"][0]["action_url"] == endpoint(first.pk)
-    assert _video_summaries(setup, [output])[0]["number"] == 1
+    assert approval_item()["number"] == 1
     asset.refresh_from_db()
     assert asset.final_version_id is None
 
@@ -697,7 +701,8 @@ def test_video_version_trash_obeys_roles_and_last_version_rule(client, output, s
         content_outputs(setup, user, membership, outputs=[output], for_content=True)[0]["items"][0]["preview_url"]
         == poster
     )
-    assert _video_summaries(setup, [output])[0]["number"] == 2
+    item = approval_item()
+    assert item["number"] == 1 and item["latest_is_final"] is False  # v1 made latest; v2 is the final
 
 
 def test_content_names_scope_and_image_version_guard(client, output, setup, user):
