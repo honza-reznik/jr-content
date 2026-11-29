@@ -197,12 +197,13 @@ def test_card_summarizes_only_caption_and_final_video(workspace, team, ella, con
 
     assert response.status_code == 200
     body = response.content.decode()
-    assert "data-approval-summary" in body
+    # P2-B49: per output, what goes out: the latest finished video (here v2, also final), the caption; no script.
+    assert "data-approval-content" in body
     assert "data-approval-script" not in body
     assert "Ella waters the roses at dawn." not in body
     assert "Roses at dawn #garden" in body
-    assert "Final for publishing" in body and "version 2" in body and "0:26" in body
-    assert "Waiting for your decision." in body
+    assert "· v2 · Final for publishing" in body
+    assert "Waiting for your decision on 1 output." in body
     assert 'name="decision" value="approve"' in body
     assert 'name="decision" value="request_changes"' in body
     assert "TEAM ONLY" not in body
@@ -219,7 +220,7 @@ def test_card_without_video_or_script_says_so(workspace, team, ella):
     to_review(post, team)
     body = login(ella).get(detail_url(post)).content.decode()
     assert "data-approval-script" not in body
-    assert "No content item yet." in body
+    assert "No content item yet. This output goes out with its caption only." in body
 
 
 # ---- AK1/AK2: single stage ---------------------------------------------------------------------

@@ -217,8 +217,8 @@ def test_client_changes_existing_output_date_without_changing_workflow(
     response = client.get(publish)
     action = "change_output_date" if status == "scheduled" else "change_proposed_output_date"
     assert f'value="{action}"' in response.content.decode()
-    assert b'value="set_date"' not in response.content
-    assert client.post(publish, dict(data, action="set_date")).status_code == 403
+    # P2-B49 (JRC-78): the client may also plan (Schedule publication, test_approval_outputs); changing the
+    # existing date keeps the workflow status, which is what this test is about.
     assert client.post(publish, dict(data, action=action)).status_code == 302
     reel.refresh_from_db()
     assert reel.status == status and reel.publication_timing.at == datetime(2035, 5, 11, 13, 30, tzinfo=tz)
@@ -294,7 +294,6 @@ def test_custom_client_dates_follow_its_grants(client, workspace, user, outputs,
     assert client.post(publish, {**edit, "action": "change_proposed_output_date"}).status_code == (
         302 if grant else 403
     )
-    assert client.post(publish, {**edit, "action": "set_date"}).status_code == 403
     reel.refresh_from_db()
     assert reel.status == "draft" and reel.scheduled_at is None
 
@@ -304,6 +303,11 @@ def test_custom_client_dates_follow_its_grants(client, workspace, user, outputs,
     custom.save(update_fields=["permissions"])
     assert b"data-clear-proposal" in client.get(detail).content
     assert client.post(header, {"proposed_publish_at": ""}).status_code == 200
+    # P2-B49: planning follows the same grant (publish_directly) for a client with a custom role.
+    planned = client.post(publish, {**edit, "action": "set_date"})
+    assert planned.status_code == (302 if grant else 403)
+    reel.refresh_from_db()
+    assert reel.status == ("scheduled" if grant else "draft")
 
 
 @pytest.mark.django_db

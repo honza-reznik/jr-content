@@ -325,8 +325,12 @@ def test_roles_without_approval_cannot_decide_an_output(workspace, user, three, 
     assert "Your decision" not in page and "Approve all" not in page
     for body in (
         {"decision": "approve", "platform_post": three["reel"].pk, "expected_status": "pending_review"},
-        {"decision": "request_changes", "platform_post": three["reel"].pk, "expected_status": "pending_review",
-         "comment": "x"},
+        {
+            "decision": "request_changes",
+            "platform_post": three["reel"].pk,
+            "expected_status": "pending_review",
+            "comment": "x",
+        },
         {"decision": "approve_all", "output": [f"{pk}:pending_review" for pk in statuses(post)]},
     ):
         assert login(person).post(decide_url(post), body).status_code == 403

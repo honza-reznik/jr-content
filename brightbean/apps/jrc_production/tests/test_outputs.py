@@ -505,10 +505,14 @@ def _custom_with_two_outputs(workspace, user, first_status, second_status):
 @pytest.mark.parametrize("cover", ["approved", "scheduled"])
 @pytest.mark.parametrize("draft_first", [True, False])
 def test_r1_composer_release_weighs_every_output_of_a_channel(client, workspace, user, action, cover, draft_first):
-    """An approved or planned output must not carry its unapproved sibling on the same channel out."""
+    """An approved or planned output must not carry its unapproved sibling on the same channel out.
+
+    P2-B49: the owner publishes directly, so a plain draft sibling would go out with it; a sibling sent back
+    with changes requested is held for everybody.
+    """
     workspace.approval_workflow_mode = "required_internal"
     workspace.save(update_fields=["approval_workflow_mode"])
-    statuses = ("draft", cover) if draft_first else (cover, "draft")
+    statuses = ("changes_requested", cover) if draft_first else (cover, "changes_requested")
     custom, post, first, second = _custom_with_two_outputs(workspace, user, *statuses)
     client.force_login(user)
 

@@ -275,7 +275,9 @@ def test_owner_and_admin_approve_for_the_client_on_the_detail(org, posts, author
     client = login(approver)
     card = client.get(detail_url(post, "approval")).content.decode()
     assert "Approve on behalf of the client" in card and "Request changes</button>" not in card
-    assert 'data-jrc-confirm="Approve this content on behalf of the client?' in card
+    # P2-B49: the Approval tab decides per output; "Approve all" names the outputs it approves for the client.
+    assert 'data-jrc-confirm="Approve the output waiting for your approval:' in card
+    assert "you approve on behalf of the client" in card
     Notification.objects.all().delete()
     response = client.post(
         reverse("jrc_production:approval_decision", kwargs={"workspace_id": post.workspace_id, "post_id": post.pk}),

@@ -87,7 +87,8 @@ def test_intro_video_case_review_back_to_idea_explains_what_to_do(workspace, use
         ("no_channel", "owner", "ready", "Add a channel first. Only content with a channel can be planned"),
         ("draft", "editor", "ready", "Your role (editor) cannot plan publications."),
         ("no_approvals", "owner", "review", "This client works without approvals, so there is no Review step."),
-        ("required", "owner", "ready", "It needs approval by the team first. Drag it to Approved"),
+        # P2-B49: whoever may plan publishes directly, so a draft is no longer refused Ready for a missing approval.
+        ("pending_review", "owner", "ready", "It cannot be planned yet. It is waiting for a review decision."),
         ("pending_client", "owner", "idea", "Only the client can approve it or request changes now."),
         ("pending_client", "owner", "approved", "Now it waits for the client's approval, which only the client"),
         ("pending_review", "client", "approved", "waiting for approval by the team first"),
@@ -351,10 +352,10 @@ def test_window_in_ready_needs_a_date_and_plans_it(workspace, user, channel, cli
     "actor_role,mode,expected",
     [
         ("owner", "optional", {"idea", "script", "shooting", "editing", "review", "ready"}),
-        ("owner", "required_internal", {"idea", "script", "shooting", "editing", "review"}),
+        ("owner", "required_internal", {"idea", "script", "shooting", "editing", "review", "ready"}),  # P2-B49
         ("editor", "optional", {"idea", "script", "shooting", "editing", "review"}),
         ("contributor", "none", {"idea", "script", "shooting", "editing"}),
-        ("client", "required_internal_and_client", {"idea", "script", "shooting", "editing", "review"}),
+        ("client", "required_internal_and_client", {"idea", "script", "shooting", "editing", "review", "ready"}),
         ("viewer", "optional", set()),
     ],
 )
@@ -476,7 +477,8 @@ def test_undo_to_ready_requires_one_shared_publication_time(workspace, user, cha
 
 @pytest.mark.parametrize(
     "status,target",
-    [("draft", "review"), ("pending_review", "approved"), ("approved", "ready"), ("scheduled", "editing")],
+    # P2-B49: scheduled -> editing now offers undo: the owner may plan the draft again in every mode.
+    [("draft", "review"), ("pending_review", "approved"), ("approved", "ready")],
 )
 def test_stage_move_only_offers_undo_for_an_allowed_return(workspace, user, channel, client, status, target):
     workspace.approval_workflow_mode = "required_internal"
@@ -493,12 +495,11 @@ def test_stage_move_only_offers_undo_for_an_allowed_return(workspace, user, chan
     "mode,status,role,target,alternative,explanation",
     [
         ("none", "draft", "owner", "published", "ready", "Publish tab"),
-        ("required_internal", "draft", "owner", "published", "review", "Review before publication"),
+        ("required_internal", "draft", "owner", "published", "ready", "Publish tab"),  # P2-B49: publishes directly
         ("required_internal", "pending_review", "owner", "published", None, ""),
         ("none", "draft", "owner", "review", "ready", "without approvals"),
         ("none", "draft", "owner", "approved", "ready", "without approvals"),
         ("required_internal", "draft", "owner", "approved", "review", "go through Review"),
-        ("required_internal", "draft", "owner", "ready", "review", "needs approval"),
         ("required_internal", "pending_review", "owner", "ready", None, ""),
         ("required_internal", "pending_review", "owner", "script", None, ""),
         ("required_internal_and_client", "pending_client", "owner", "script", None, ""),
