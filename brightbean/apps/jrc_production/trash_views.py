@@ -240,11 +240,15 @@ def context(request, *, write=False, post_required=True):
             for row in loader(membership, post_id or None):
                 if post_id and str(row["post"].pk) != post_id:
                     continue
-                cards.append({
-                    **row, "type": key, "label": label,
-                    "can_manage": can_manage_trash(membership, row["post"]),
-                    "can_purge": can_manage_trash(membership, row["post"], permanently=True),
-                })
+                cards.append(
+                    {
+                        **row,
+                        "type": key,
+                        "label": label,
+                        "can_manage": can_manage_trash(membership, row["post"]),
+                        "can_purge": can_manage_trash(membership, row["post"], permanently=True),
+                    }
+                )
     cards.sort(key=lambda row: (row["date"], str(row["id"])), reverse=True)
     return {
         "cards": cards,

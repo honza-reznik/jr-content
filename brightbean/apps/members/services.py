@@ -256,9 +256,17 @@ def create_invitation(org, email, org_role, workspace_assignments, invited_by, *
         send_count=already_sent,
     )
     if workspace is not None:
-        audit(org, effective_inviter, "workspace_invited", {
-            "invitation": str(invitation.pk), "email": email, "role": assignment.get("custom_role_id", base),
-        }, workspace=workspace)
+        audit(
+            org,
+            effective_inviter,
+            "workspace_invited",
+            {
+                "invitation": str(invitation.pk),
+                "email": email,
+                "role": assignment.get("custom_role_id", base),
+            },
+            workspace=workspace,
+        )
 
     if not _send_invite_email(invitation):
         # The invitation row is kept on purpose: it is valid, it shows up in the
@@ -350,7 +358,9 @@ def accept_invitation(invitation, user, *, require_email_match=True):
 
     assignments = []
     for assignment in invitation.workspace_assignments:
-        workspace = Workspace.objects.filter(pk=assignment["workspace_id"], organization=invitation.organization).first()
+        workspace = Workspace.objects.filter(
+            pk=assignment["workspace_id"], organization=invitation.organization
+        ).first()
         if workspace is None:
             if assignment.get("workspace_invite"):
                 raise ValueError("This workspace is no longer available.")
@@ -384,9 +394,16 @@ def accept_invitation(invitation, user, *, require_email_match=True):
             defaults={"workspace_role": role, "custom_role": custom},
         )
         if workspace_invite and added:
-            audit(invitation.organization, user, "workspace_invite_accepted", {
-                "invitation": str(invitation.pk), "role": str(custom.pk) if custom else role,
-            }, workspace=workspace)
+            audit(
+                invitation.organization,
+                user,
+                "workspace_invite_accepted",
+                {
+                    "invitation": str(invitation.pk),
+                    "role": str(custom.pk) if custom else role,
+                },
+                workspace=workspace,
+            )
 
     invitation.accepted_at = timezone.now()
     invitation.accepted_by = user
@@ -480,7 +497,9 @@ def remove_member(org, membership, removed_by):
     Raises:
         ValueError: If trying to remove the last owner or yourself.
     """
-    from .permission_management import lock_organization
+    from django.core.exceptions import ValidationError
+
+    from .permission_management import ensure_workspace_owner_remains, lock_organization
 
     org = lock_organization(org.pk)
     membership = OrgMembership.objects.get(pk=membership.pk, organization=org)
@@ -492,13 +511,13 @@ def remove_member(org, membership, removed_by):
         if owner_count <= 1:
             raise ValueError("Cannot remove the last organization owner.")
 
-    # Delete workspace memberships in this org's workspaces
-    org_workspace_ids = Workspace.objects.filter(organization=org).values_list("id", flat=True)
-    WorkspaceMembership.objects.filter(
-        user=membership.user,
-        workspace_id__in=org_workspace_ids,
-    ).delete()
-
+    assignments = WorkspaceMembership.objects.filter(user_id=membership.user_id, workspace__organization=org)
+    for assignment in assignments.filter(workspace_role=WorkspaceMembership.WorkspaceRole.OWNER):
+        try:
+            ensure_workspace_owner_remains(assignment)
+        except ValidationError as exc:
+            raise ValueError(exc.messages[0]) from exc
+    assignments.delete()
     membership.delete()
 
 

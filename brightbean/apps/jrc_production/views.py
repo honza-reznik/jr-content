@@ -268,6 +268,8 @@ def _board_context(request):
     """The board of the current workspace (P2-B13): one client, no client filter."""
     client = request.GET.get("client", "")
     membership = open_workspace(request, client) if client else current_membership(request)
+    if membership is not None and not request.headers.get("HX-Request"):
+        request.navigated_workspace_membership = membership
     selected = str(membership.workspace_id) if membership else ""
     stage_choices = board_stage_choices(membership.workspace if membership else None)
     preferences = board_preferences(request, membership, stage_choices)

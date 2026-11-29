@@ -43,7 +43,7 @@
                 </form>
               {% elif not row.org_access %}{{ row.role_name }}{% endif %}
             </td>
-            <td>{% if row.member.user.last_login %}{{ row.member.user.last_login|date:"j M Y, H:i" }}{% else %}Never signed in{% endif %}</td>
+            <td><span class="permission-mobile-label" aria-hidden="true">Last activity</span>{% if row.member.last_active_at %}{{ row.member.last_active_at|date:"j M Y, H:i" }}{% else %}—{% endif %}</td>
             <td>
               {% if permissions.remove_workspace_users and not row.protected %}
                 <form method="post" x-data @submit.prevent="$refs.confirm.showModal()">

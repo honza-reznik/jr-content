@@ -269,9 +269,12 @@ def accept_invite(request, token):
             ws = Workspace.objects.get(id=a["workspace_id"], organization=invitation.organization)
             role = a.get("role", "viewer")
             if a.get("custom_role_id"):
-                role = CustomRole.objects.filter(
-                    organization=invitation.organization, pk=a["custom_role_id"]
-                ).values_list("name", flat=True).first() or role
+                role = (
+                    CustomRole.objects.filter(organization=invitation.organization, pk=a["custom_role_id"])
+                    .values_list("name", flat=True)
+                    .first()
+                    or role
+                )
             ws_display.append({"name": ws.name, "role": role})
         except Workspace.DoesNotExist:
             pass

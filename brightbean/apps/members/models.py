@@ -72,6 +72,7 @@ class WorkspaceMembership(models.Model):
         related_name="memberships",
     )
     added_at = models.DateTimeField(auto_now_add=True)
+    last_active_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = "members_workspace_membership"

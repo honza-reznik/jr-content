@@ -43,7 +43,9 @@ def create_account_under_invitation(request, save):
 
     token = request.session.get("pending_invite_token")
     with transaction.atomic():
-        invites = Invitation.objects.filter(token=token, accepted_at__isnull=True, organization__deleted_at__isnull=True)
+        invites = Invitation.objects.filter(
+            token=token, accepted_at__isnull=True, organization__deleted_at__isnull=True
+        )
         organization_id = invites.values_list("organization_id", flat=True).first() if token else None
         if organization_id:
             # Keep the same lock order as workspace invites and role replacement.

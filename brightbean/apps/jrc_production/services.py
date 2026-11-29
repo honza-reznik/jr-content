@@ -104,9 +104,11 @@ def initial_stages(membership):
     if not can_create_content(membership):
         return []
     workspace = membership.workspace
-    stages = list(ProductionStage.values)
-    if review_available(workspace):
-        stages.append(PipelineStage.REVIEW)
+    stages = [ProductionStage.IDEA]
+    if membership.effective_permissions.get("move_stage", False):
+        stages = list(ProductionStage.values)
+        if review_available(workspace):
+            stages.append(PipelineStage.REVIEW)
     if can_schedule(membership) and not release_blocker(workspace, PlatformPost.Status.DRAFT):
         stages.append(PipelineStage.READY)
     return stages

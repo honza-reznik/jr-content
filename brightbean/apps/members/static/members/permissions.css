@@ -68,6 +68,7 @@
 .permission-role-tools { display: grid; gap: 14px; }
 .permission-links { display: flex; flex-wrap: wrap; gap: 8px; }
 .permission-muted { color: var(--text-secondary, #57534e); font-size: 13px; }
+.permission-mobile-label { display: none; }
 .permission-page dialog { position: fixed; inset: 0; margin: auto; box-sizing: border-box; width: min(420px, 92vw); }
 .permission-page dialog::backdrop { background: #29252480; }
 .permission-page dialog .permission-toolbar { justify-content: end; margin-top: 16px; }
@@ -80,4 +81,5 @@
   .permission-users tr { padding: 8px; border-bottom: 1px solid #e7e5e4; }
   .permission-users tr:last-child { border-bottom: 0; }
   .permission-users td { border: 0; }
+  .permission-mobile-label { display: block; color: var(--text-secondary, #57534e); font-size: 13px; }
 }

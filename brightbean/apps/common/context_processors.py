@@ -131,8 +131,10 @@ def sidebar_context(request):
             getattr(request, "workspace_membership", None)
             and (
                 request.workspace_membership.workspace_role in ("owner", "manager")
-                or any(request.workspace_membership.effective_permissions.get(key)
-                       for key in ("manage_workspace_settings", "manage_social_accounts", "manage_formats"))
+                or any(
+                    request.workspace_membership.effective_permissions.get(key)
+                    for key in ("manage_workspace_settings", "manage_social_accounts", "manage_formats")
+                )
             )
         ),
         "organization_memberships": getattr(request, "organization_memberships", []),

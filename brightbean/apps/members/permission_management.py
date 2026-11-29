@@ -29,29 +29,36 @@ def audit(organization, actor, action, details, *, workspace=None):
 
 
 def lock_organization(organization_id):
-    return get_object_or_404(
-        Organization.objects.select_for_update(), pk=organization_id, deleted_at__isnull=True
-    )
+    return get_object_or_404(Organization.objects.select_for_update(), pk=organization_id, deleted_at__isnull=True)
 
 
 def org_admin(actor, organization_id):
     if not actor.is_active:
         return None
-    return OrgMembership.objects.filter(
-        organization_id=organization_id, organization__deleted_at__isnull=True,
-        user=actor, org_role__in=FULL_ACCESS_ORG_ROLES,
-    ).select_related("organization").first()
+    return (
+        OrgMembership.objects.filter(
+            organization_id=organization_id,
+            organization__deleted_at__isnull=True,
+            user=actor,
+            org_role__in=FULL_ACCESS_ORG_ROLES,
+        )
+        .select_related("organization")
+        .first()
+    )
 
 
 def workspace_membership_manager(membership):
     return bool(
         membership
         and membership.user.is_active
-        and (membership.is_org_access or (
-            not membership.workspace.is_archived
-            and membership.workspace_role == "client"
-            and membership.custom_role_id is None
-        ))
+        and (
+            membership.is_org_access
+            or (
+                not membership.workspace.is_archived
+                and membership.workspace_role == "client"
+                and membership.custom_role_id is None
+            )
+        )
     )
 
 
@@ -65,9 +72,7 @@ def workspace_manager(actor, workspace, action):
 
 
 def role_choices(organization, *, allow_owner=True, exclude=None):
-    return [
-        (key, name) for key, name in BUILTIN_ROLES.items() if allow_owner or key != "owner"
-    ] + [
+    return [(key, name) for key, name in BUILTIN_ROLES.items() if allow_owner or key != "owner"] + [
         (str(role.pk), role.name)
         for role in CustomRole.objects.filter(organization=organization).exclude(pk=exclude).order_by("name")
     ]
@@ -95,17 +100,17 @@ def role_id(membership):
 def protected_target(membership, manager, admins):
     """Organization roles are changed only on the existing organization members page."""
     return membership.user_id == manager.user_id or (
-        not manager.is_org_access and (
-            membership.user_id in admins or membership.workspace_role == "owner"
-        )
+        not manager.is_org_access and (membership.user_id in admins or membership.workspace_role == "owner")
     )
 
 
 def ensure_workspace_owner_remains(membership, new_role=None):
     if (
-        membership.workspace_role == "owner" and new_role != "owner"
+        membership.workspace_role == "owner"
+        and new_role != "owner"
         and not WorkspaceMembership.objects.filter(workspace_id=membership.workspace_id, workspace_role="owner")
-        .exclude(pk=membership.pk).exists()
+        .exclude(pk=membership.pk)
+        .exists()
     ):
         raise ValidationError("The last workspace owner must keep their role.")
 
@@ -118,9 +123,11 @@ def change_workspace_member(workspace, actor, membership_id, *, remove=False, ne
     target = get_object_or_404(
         WorkspaceMembership.objects.select_related("user"), pk=membership_id, workspace=workspace
     )
-    admins = set(OrgMembership.objects.filter(
-        organization=organization, user_id=target.user_id, org_role__in=FULL_ACCESS_ORG_ROLES
-    ).values_list("user_id", flat=True))
+    admins = set(
+        OrgMembership.objects.filter(
+            organization=organization, user_id=target.user_id, org_role__in=FULL_ACCESS_ORG_ROLES
+        ).values_list("user_id", flat=True)
+    )
     if protected_target(target, manager, admins):
         raise PermissionDenied("You cannot change this user's workspace membership.")
     before = role_id(target)
@@ -137,7 +144,9 @@ def change_workspace_member(workspace, actor, membership_id, *, remove=False, ne
         target.save(update_fields=["workspace_role", "custom_role"])
         action, after = "workspace_role_changed", new_role
     audit(
-        organization, actor, action,
+        organization,
+        actor,
+        action,
         {"user": str(target.user_id), "email": target.user.email, "before": before, "after": after},
         workspace=workspace,
     )
@@ -156,7 +165,8 @@ def _role_name(organization, name, *, exclude=None):
 
 def pending_role_invitations(organization, custom_id):
     return [
-        invite for invite in Invitation.objects.filter(
+        invite
+        for invite in Invitation.objects.filter(
             organization=organization, accepted_at__isnull=True, expires_at__gt=timezone.now()
         )
         if any(a.get("custom_role_id") == str(custom_id) for a in invite.workspace_assignments)
@@ -176,12 +186,17 @@ def change_permissions(organization_id, actor, data):
         base, source = resolve_role(organization, data.get("source", ""))
         grants = custom_permissions(source) if source else builtin_permissions(base, overrides)
         created = CustomRole.objects.create(
-            organization=organization, name=_role_name(organization, data.get("name", "")),
+            organization=organization,
+            name=_role_name(organization, data.get("name", "")),
             base_role="manager" if base == "owner" else base,
             permissions={key: bool(grants.get(key)) for key in MATRIX_KEYS},
         )
-        audit(organization, actor, "role_created", {"role": str(created.pk), "name": created.name,
-                                                   "source": data.get("source")})
+        audit(
+            organization,
+            actor,
+            "role_created",
+            {"role": str(created.pk), "name": created.name, "source": data.get("source")},
+        )
         return "Role created."
     if action == "save":
         return _save_matrix(organization, actor, policy, overrides, data)
@@ -222,20 +237,23 @@ def _save_matrix(organization, actor, policy, overrides, data):
     if data.get("revision") != revision or set(data.getlist("columns")) != set(roles):
         raise ValidationError("Permissions changed since you opened this page. Review the latest values and try again.")
     changes = {}
-    before_overrides = overrides.copy()
     for key, custom in roles.items():
         before = custom_permissions(custom) if custom else builtin_permissions(key, overrides)
         after = {permission: data.get(f"{key}.{permission}") == "on" for permission in MATRIX_KEYS}
         delta = {
             permission: [bool(before.get(permission)), after[permission]]
-            for permission in MATRIX_KEYS if bool(before.get(permission)) != after[permission]
+            for permission in MATRIX_KEYS
+            if bool(before.get(permission)) != after[permission]
         }
         if not delta:
             continue
         changes[key] = delta
         if custom:
             # Leave untouched legacy action fallbacks for assignments with different audiences.
-            custom.permissions = {**custom.permissions, **{permission: values[1] for permission, values in delta.items()}}
+            custom.permissions = {
+                **custom.permissions,
+                **{permission: values[1] for permission, values in delta.items()},
+            }
             custom.save(update_fields=["permissions", "updated_at"])
         else:
             defaults = default_permissions(key)
@@ -277,8 +295,16 @@ def _delete_role(organization, actor, custom, replacement):
                     else:
                         assignment["custom_role_id"] = str(role.pk)
             invite.save(update_fields=["workspace_assignments"])
-    audit(organization, actor, "role_deleted", {
-        "role": str(custom.pk), "name": custom.name, "replacement": replacement,
-        "members": count, "invitations": len(invites),
-    })
+    audit(
+        organization,
+        actor,
+        "role_deleted",
+        {
+            "role": str(custom.pk),
+            "name": custom.name,
+            "replacement": replacement,
+            "members": count,
+            "invitations": len(invites),
+        },
+    )
     custom.delete()

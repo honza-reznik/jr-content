@@ -10,7 +10,8 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 from django_ratelimit.decorators import ratelimit
 
-from . import permission_management as management, services
+from . import permission_management as management
+from . import services
 from .access import FULL_ACCESS_ORG_ROLES
 from .models import CustomRole, Invitation, OrgMembership, RolePermissionPolicy, WorkspaceMembership
 from .permission_policy import PERMISSION_GROUPS, builtin_permissions, custom_permissions
@@ -60,22 +61,35 @@ def permission_matrix(request, org_id):
     choices = [(role["key"], role["name"]) for role in roles] + [(str(r.pk), r.name) for r in custom_roles]
     for role in custom_roles:
         key = str(role.pk)
-        roles.append({
-            "key": key, "name": role.name, "grants": custom_permissions(role), "custom": True,
-            "in_use": key in assigned_ids,
-            "replacements": [(value, name) for value, name in choices if value not in {key, "owner"}],
-        })
+        roles.append(
+            {
+                "key": key,
+                "name": role.name,
+                "grants": custom_permissions(role),
+                "custom": True,
+                "in_use": key in assigned_ids,
+                "replacements": [(value, name) for value, name in choices if value not in {key, "owner"}],
+            }
+        )
     groups = [
-        (group, [
-            (label, [(role, key, bool(role["grants"].get(key))) for role in roles]) for key, label in actions
-        ])
+        (group, [(label, [(role, key, bool(role["grants"].get(key))) for role in roles]) for key, label in actions])
         for group, actions in PERMISSION_GROUPS
     ]
-    return render(request, "members/permissions.html", {
-        "organization": organization, "roles": roles, "role_choices": choices, "groups": groups,
-        "revision": str(policy.revision) if policy else "", "error": error, "settings_active": "permissions",
-        "workspaces": organization.workspaces.order_by("name"),
-    }, status=422 if error else 200)
+    return render(
+        request,
+        "members/permissions.html",
+        {
+            "organization": organization,
+            "roles": roles,
+            "role_choices": choices,
+            "groups": groups,
+            "revision": str(policy.revision) if policy else "",
+            "error": error,
+            "settings_active": "permissions",
+            "workspaces": organization.workspaces.order_by("name"),
+        },
+        status=422 if error else 200,
+    )
 
 
 @login_required
@@ -93,8 +107,12 @@ def workspace_users(request, workspace_id):
         try:
             if action == "invite":
                 invitation = services.create_invitation(
-                    workspace.organization, request.POST.get("email", ""), OrgMembership.OrgRole.MEMBER,
-                    [{"role": request.POST.get("role", "")}], request.user, workspace=workspace,
+                    workspace.organization,
+                    request.POST.get("email", ""),
+                    OrgMembership.OrgRole.MEMBER,
+                    [{"role": request.POST.get("role", "")}],
+                    request.user,
+                    workspace=workspace,
                 )
                 if invitation.last_sent_at:
                     message = "Invitation sent."
@@ -102,8 +120,11 @@ def workspace_users(request, workspace_id):
                     message = "Invitation created. Check the pending invitations for delivery status."
             elif action in {"change", "remove"}:
                 management.change_workspace_member(
-                    workspace, request.user, request.POST.get("member", ""),
-                    remove=action == "remove", new_role=request.POST.get("role", ""),
+                    workspace,
+                    request.user,
+                    request.POST.get("member", ""),
+                    remove=action == "remove",
+                    new_role=request.POST.get("role", ""),
                 )
                 message = "User removed." if action == "remove" else "Role updated."
             else:
@@ -114,19 +135,23 @@ def workspace_users(request, workspace_id):
             messages.success(request, message)
             return redirect("members:workspace_users", workspace_id=workspace_id)
 
-    members = WorkspaceMembership.objects.filter(workspace=workspace).select_related(
-        "user", "custom_role"
-    ).order_by("user__name", "user__email")
+    members = (
+        WorkspaceMembership.objects.filter(workspace=workspace)
+        .select_related("user", "custom_role")
+        .order_by("user__name", "user__email")
+    )
     admins = {
         m.user_id: m.get_org_role_display()
         for m in OrgMembership.objects.filter(
-            organization=workspace.organization, org_role__in=FULL_ACCESS_ORG_ROLES,
+            organization=workspace.organization,
+            org_role__in=FULL_ACCESS_ORG_ROLES,
             user_id__in=members.values("user_id"),
         )
     }
     rows = [
         {
-            "member": member, "role": management.role_id(member),
+            "member": member,
+            "role": management.role_id(member),
             "role_name": admins.get(
                 member.user_id, member.custom_role.name if member.custom_role else member.get_workspace_role_display()
             ),
@@ -144,14 +169,31 @@ def workspace_users(request, workspace_id):
             organization=workspace.organization, accepted_at__isnull=True, expires_at__gt=timezone.now()
         ).order_by("-created_at"):
             for entry in invite.workspace_assignments:
-                if entry.get("workspace_id") == str(workspace.pk) and (manager.is_org_access or entry.get("workspace_invite")):
-                    pending.append({
-                        "invite": invite, "role": choice_labels.get(
-                            entry.get("custom_role_id", entry["role"]), management.BUILTIN_ROLES.get(entry["role"], "")
-                        ),
-                    })
-    return render(request, "members/workspace_users.html", {
-        "workspace": workspace, "rows": rows, "role_choices": choices,
-        "permissions": permissions, "pending": pending, "error": error,
-        "matrix_url": reverse("members:permissions", args=[workspace.organization_id]) if manager.is_org_access else "",
-    }, status=422 if error else 200)
+                if entry.get("workspace_id") == str(workspace.pk) and (
+                    manager.is_org_access or entry.get("workspace_invite")
+                ):
+                    pending.append(
+                        {
+                            "invite": invite,
+                            "role": choice_labels.get(
+                                entry.get("custom_role_id", entry["role"]),
+                                management.BUILTIN_ROLES.get(entry["role"], ""),
+                            ),
+                        }
+                    )
+    return render(
+        request,
+        "members/workspace_users.html",
+        {
+            "workspace": workspace,
+            "rows": rows,
+            "role_choices": choices,
+            "permissions": permissions,
+            "pending": pending,
+            "error": error,
+            "matrix_url": reverse("members:permissions", args=[workspace.organization_id])
+            if manager.is_org_access
+            else "",
+        },
+        status=422 if error else 200,
+    )

@@ -88,7 +88,9 @@ def _can_change_trash(membership, post, permission):
         return False
     permissions = membership.effective_permissions
     return bool(permissions.get(permission, False)) and (
-        membership.workspace_role == "client" or post is None or post.author_id == membership.user_id
+        membership.workspace_role == "client"
+        or post is None
+        or post.author_id == membership.user_id
         or permissions.get("edit_others_posts", False)
     )
 

@@ -79,20 +79,16 @@ class _KeyMembership:
         self.custom_role_id = membership.custom_role_id
         # P2-B30: the access of an organization owner/admin (approving on behalf of the client) as in the UI.
         self.is_org_access = membership.is_org_access
-        self.effective_permissions = {
-            key: bool(value and key_permissions.get(key, False))
-            for key, value in membership.effective_permissions.items()
-        }
         from apps.members.permission_policy import ACTION_SCOPES
 
+        grants = membership.effective_permissions
+        self.effective_permissions = {
+            key: bool(value and key_permissions.get(key, False)) for key, value in grants.items()
+        }
         for action, scope in ACTION_SCOPES.items():
-            self.effective_permissions[action] = bool(
-                membership.effective_permissions.get(action, False) and key_permissions.get(scope, False)
-            )
+            self.effective_permissions[action] = bool(grants.get(action, False) and key_permissions.get(scope, False))
         if self.workspace_role not in {"client", "viewer"} and key_permissions.get("create_posts"):
-            self.effective_permissions["move_to_trash"] = bool(
-                membership.effective_permissions.get("move_to_trash", False)
-            )
+            self.effective_permissions["move_to_trash"] = bool(grants.get("move_to_trash", False))
 
 
 def _membership(request: HttpRequest, post) -> _KeyMembership:
