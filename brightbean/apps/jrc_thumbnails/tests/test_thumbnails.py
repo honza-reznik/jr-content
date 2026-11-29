@@ -1298,3 +1298,21 @@ def test_refused_thumbnail_actions_return_to_the_tab_with_the_reason(client, pos
     assert response["Location"].endswith(f"?tab=thumbnails&output={variant.pk}")
     page = client.get(response["Location"]).content.decode()
     assert "Cannot be done: you cannot change thumbnails for this content." in page
+
+
+def test_worker_process_registers_the_preview_task():
+    """A fresh process (like ``run_studio_worker``) knows the task without importing its module itself.
+
+    django-background-tasks discovers ``<INSTALLED_APPS entry>.tasks``; this app is listed by its
+    AppConfig, so a queued preview task would otherwise wait forever.
+    """
+    import subprocess
+    import sys
+
+    code = (
+        "import django; django.setup(); "
+        "from background_task.tasks import autodiscover, tasks; autodiscover(); "
+        f"print({render_thumbnail_previews.name!r} in tasks._tasks)"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=False)
+    assert result.stdout.strip().splitlines()[-1:] == ["True"], result.stdout + result.stderr
