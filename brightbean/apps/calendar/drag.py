@@ -55,8 +55,14 @@ PUBLISHED_FUTURE_REFUSAL = "A published output's date can only be corrected to a
 
 
 def is_published_date_correction(output):
-    """A published output keeps its calendar date as the record of when it went out (P2-B45)."""
-    return output.status == PlatformPost.Status.PUBLISHED and output.published_at is not None
+    """A published output keeps its calendar date as the record of when it went out (P2-B45).
+
+    Calendar rows include channel-less ideas (a stand-in without workflow fields), which are never published.
+    """
+    return (
+        getattr(output, "status", None) == PlatformPost.Status.PUBLISHED
+        and getattr(output, "published_at", None) is not None
+    )
 
 
 def date_target_refusal(outputs, new_dt, now, tz):

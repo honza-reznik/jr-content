@@ -629,8 +629,8 @@ def test_published_output_date_is_only_corrected_into_the_past(client, workspace
     original = datetime(2035, 5, day, hour, minute, tzinfo=ZoneInfo("UTC"))
     _publish(reel, original)
     now = datetime(2035, 5, 10, 16, 34, 45, tzinfo=ZoneInfo("UTC"))
-    client.force_login(user)
     with patch("django.utils.timezone.now", return_value=now):
+        client.force_login(user)
         response = client.post(
             reverse("calendar:reschedule", args=[workspace.pk]),
             {"platform_post_id": reel.pk, "date_only": "1", "timezone": "UTC", **fields},
@@ -657,8 +657,8 @@ def test_selection_with_published_and_planned_outputs_is_refused_as_a_whole(clie
     _publish(reel, published)
     sibling.proposed_publish_at = planned
     sibling.save(update_fields=["proposed_publish_at"])
-    client.force_login(user)
     with patch("django.utils.timezone.now", return_value=datetime(2035, 5, 10, 12, tzinfo=ZoneInfo("UTC"))):
+        client.force_login(user)
         response = client.post(
             reverse("calendar:reschedule", args=[workspace.pk]),
             {"platform_post_ids": [reel.pk, sibling.pk], "date_only": "1", "timezone": "UTC", "new_datetime": target},
@@ -717,8 +717,8 @@ def test_detail_date_change_cannot_move_a_published_output_into_the_future(clien
 @pytest.mark.django_db
 def test_planned_output_dropped_on_a_passed_hour_of_today_names_the_time(client, workspace, user, outputs):
     _, reel, _ = outputs
-    client.force_login(user)
     with patch("django.utils.timezone.now", return_value=datetime(2035, 5, 10, 16, 34, tzinfo=ZoneInfo("UTC"))):
+        client.force_login(user)
         response = client.post(
             reverse("calendar:reschedule", args=[workspace.pk]),
             {"platform_post_id": reel.pk, "date_only": "1", "timezone": "UTC", "new_datetime": "2035-05-10T09:00"},
