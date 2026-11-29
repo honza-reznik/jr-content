@@ -31,6 +31,11 @@ def preview_task_hash(thumbnail_id):
     return Task.objects.new_task(render_thumbnail_previews.name, args=(str(thumbnail_id),)).task_hash
 
 
+def preview_failed(thumbnail_id):
+    """No retry remains after a permanent failure or exhausted storage retries."""
+    return CompletedTask.objects.failed().filter(task_hash=preview_task_hash(thumbnail_id)).exists()
+
+
 @transaction.atomic
 def queue_missing_preview(thumbnail_id, field):
     """Queue at most one task per version, even if both preview sizes are requested.
@@ -43,6 +48,6 @@ def queue_missing_preview(thumbnail_id, field):
     if thumbnail is not None and not getattr(thumbnail, field):
         task_hash = preview_task_hash(thumbnail_id)
         queued = Task.objects.filter(task_hash=task_hash).exists()
-        if not queued and not CompletedTask.objects.failed().filter(task_hash=task_hash).exists():
+        if not queued and not preview_failed(thumbnail_id):
             render_thumbnail_previews(str(thumbnail_id))
     return thumbnail

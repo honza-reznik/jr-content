@@ -11,7 +11,7 @@ transaction commits, so a rolled-back deletion keeps its files.
 import logging
 
 from django.db import transaction
-from django.db.models.signals import post_delete
+from django.db.models.signals import pre_delete
 from django.dispatch import receiver
 
 from .models import ChannelThumbnail
@@ -26,9 +26,21 @@ def delete_file(storage, name):
         logger.exception("Could not remove stored thumbnail file %s", name)
 
 
-@receiver(post_delete, sender=ChannelThumbnail)
+@receiver(pre_delete, sender=ChannelThumbnail)
 def thumbnail_deleted(sender, instance, using, **kwargs):
-    for field in (instance.image, instance.small_image, instance.preview_image):
+    # The cascade collector may have loaded this row before the preview worker
+    # saved the derivatives. Take the same row lock and read the current names
+    # in the delete transaction, for direct deletes and for either parent.
+    thumbnail = (
+        ChannelThumbnail.all_objects.using(using)
+        .select_for_update()
+        .only("image", "small_image", "preview_image")
+        .filter(pk=instance.pk)
+        .first()
+    )
+    if thumbnail is None:
+        return
+    for field in (thumbnail.image, thumbnail.small_image, thumbnail.preview_image):
         if field:
             storage, name = field.storage, field.name
             transaction.on_commit(lambda storage=storage, name=name: delete_file(storage, name), using=using)

@@ -96,7 +96,16 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
   const hostIsWide = useMediaQuery('(min-width: 640px)', isEmbed)
   const embeddedVideo = isEmbed && asset?.asset_type === 'video'
   const media = currentVersion?.files?.find(file => file.file_type === 'video')
-  const portrait = !!(media?.width && media.height && media.height > media.width)
+  const [playbackSize, setPlaybackSize] = useState<{ versionId: string; aspect: number }>()
+  const versionId = currentVersion?.id
+  const onMediaAspect = useCallback((aspect: number) => {
+    if (versionId) setPlaybackSize({ versionId, aspect })
+  }, [versionId])
+  // Older versions stored the encoded size of the source. The stream reports
+  // its displayed size when it loads, including the baked-in rotation.
+  const portrait = playbackSize && playbackSize.versionId === versionId
+    ? playbackSize.aspect < 1
+    : !!(media?.width && media.height && media.height > media.width)
   const commentsBelow = embeddedVideo && (!hostIsWide || !portrait)
   const useSheet = !embeddedVideo && !isWide && !isLandscape
   const showComments = embeddedVideo ? sidebarOpen : shouldShowEmbedCommentsPanel(isEmbed, isLandscape, sidebarOpen, useSheet)
@@ -104,6 +113,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
   const [sheetHeight, setSheetHeight] = useState(PEEK_PX)
   const { isPlaying, togglePlay } = useMediaTransport()
   const reviewRootRef = useRef<HTMLDivElement>(null)
+  const viewerColumnRef = useRef<HTMLDivElement>(null)
 
   // MUST be stable: MobileCommentSheet lists it as an effect dependency, so an
   // unstable reference would re-fire it on every render.
@@ -129,7 +139,11 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
   // Capping instead of shifting means the whole frame stays visible at every
   // sheet state and the picture scales rather than moves. The player reports
   // the measured height of its controls, comment markers included (P1-B26).
-  const { onControlsHeight } = useStageCap(reviewRootRef, useSheet, sheetHeight)
+  const { onControlsHeight } = useStageCap(
+    embeddedVideo ? viewerColumnRef : reviewRootRef,
+    embeddedVideo || useSheet,
+    embeddedVideo ? 0 : sheetHeight,
+  )
 
 
   const deepLinkApplied = useRef(false)
@@ -422,9 +436,11 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
       case 'video':
         return (
           <VideoPlayer
+            key={embeddedVideo ? versionId : undefined}
             assetId={asset.id}
             comments={comments}
             onControlsHeight={onControlsHeight}
+            onMediaAspect={embeddedVideo ? onMediaAspect : undefined}
             className="flex-1 min-h-0"
             overlay={
               <>
@@ -726,9 +742,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
         <CompareOverlay asset={asset} versions={versions} rightVersion={currentVersion} onClose={closeCompare} canComment={canComment} allowInternal={canPostInternal} />
       ) : (
       <>
-      {/* Embedded review starts with Comments open. Reserve its measured height
-          so the player's transport row remains tappable above the sheet, even
-          while dragging it. The normal review keeps its existing peek band. */}
+      {/* The review column has its own height when embedded comments are below the player. */}
       <div
         ref={reviewRootRef}
         className={cn("relative flex flex-1 overflow-hidden min-h-0", commentsBelow && "flex-col", useSheet && !isEmbed && "pb-14")}
@@ -737,6 +751,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
       >
         {/* Left: viewer column */}
         <div
+          ref={viewerColumnRef}
           className="flex-1 flex flex-col bg-bg-primary overflow-hidden min-w-0 min-h-0"
         >
           {/* Media viewer */}

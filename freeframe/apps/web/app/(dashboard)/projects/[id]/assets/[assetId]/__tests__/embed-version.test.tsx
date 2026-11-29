@@ -3,7 +3,7 @@
  * the provider (which opens it instead of the newest), and the clock reads "0:17" (not SMPTE).
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render } from '@testing-library/react'
+import { act, render } from '@testing-library/react'
 
 const { search, store, embed, providerProps } = vi.hoisted(() => ({
   providerProps: [] as Array<Record<string, unknown>>,
@@ -60,7 +60,15 @@ vi.mock('@/stores/upload-store', () => ({ useUploadStore: storeHook({ startVersi
 vi.mock('@/stores/view-store', () => ({ useViewStore: storeHook({ sortKey: 'custom', sortDirection: 'asc' }) }))
 vi.mock('@/stores/breadcrumb-store', () => ({ useBreadcrumbStore: storeHook({ setExtraCrumbs: vi.fn(), setLabel: vi.fn() }) }))
 vi.mock('@/lib/api', () => ({ api: { get: vi.fn().mockResolvedValue([]), post: vi.fn() } }))
-vi.mock('@/components/review/video-player', () => ({ VideoPlayer: () => null }))
+const { player } = vi.hoisted(() => ({
+  player: { onMediaAspect: undefined as ((aspect: number) => void) | undefined },
+}))
+vi.mock('@/components/review/video-player', () => ({
+  VideoPlayer: ({ onMediaAspect }: typeof player) => {
+    player.onMediaAspect = onMediaAspect
+    return null
+  },
+}))
 vi.mock('@/components/review/audio-player', () => ({ AudioPlayer: () => null }))
 vi.mock('@/components/review/image-viewer', () => ({ ImageViewer: () => null }))
 vi.mock('@/components/review/annotation-canvas', () => ({ AnnotationCanvas: () => null }))
@@ -81,6 +89,7 @@ beforeEach(() => {
   embed.on = true
   embed.hostIsWide = true
   store.currentVersion = versions[0]
+  player.onMediaAspect = undefined
 })
 
 describe('embedded viewer driven by the host page', () => {
@@ -104,6 +113,19 @@ describe('embedded viewer driven by the host page', () => {
     embed.hostIsWide = hostIsWide
     const { container } = render(<ReviewPage params={{ id: 'p1', assetId: 'a2' }} />)
     expect(container.querySelector(`[data-comment-layout="${layout}"] [data-review-comments]`)).not.toBeNull()
+  })
+
+  it('uses the rendition dimensions for a legacy rotated upload and resets on version change', () => {
+    const files = [{ file_type: 'video', width: 1920, height: 1080 }]
+    store.currentVersion = { ...versions[0], files }
+    const view = <ReviewPage params={{ id: 'p1', assetId: 'a2' }} />
+    const { container, rerender } = render(view)
+    expect(container.querySelector('[data-comment-layout="below"]')).not.toBeNull()
+    act(() => player.onMediaAspect?.(1080 / 1920))
+    expect(container.querySelector('[data-comment-layout="beside"]')).not.toBeNull()
+    store.currentVersion = { ...versions[1], files }
+    rerender(<ReviewPage params={{ id: 'p1', assetId: 'a2' }} />)
+    expect(container.querySelector('[data-comment-layout="below"]')).not.toBeNull()
   })
 
   it('leaves the normal viewer alone: no version from the address, timecode stays', () => {

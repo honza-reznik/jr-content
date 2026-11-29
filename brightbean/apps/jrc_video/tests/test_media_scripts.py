@@ -11,8 +11,8 @@ STATIC = Path(package.__file__).parent / "static/jrc_video"
 VERSION_ACTIONS = ("data-video-rename", "data-video-latest", "data-video-trash", "data-video-reuse")
 
 
-def test_carousel_pointer_node_suite():
-    """JRC-72 bod 7: a touch beside the grip neither throws nor drags; the grip alone reorders."""
+def test_carousel_node_suite():
+    """The carousel handles pointer reorder and keeps an interrupted new upload accessible."""
     suite = Path(__file__).parent / "js/carousel_pointer.test.mjs"
     result = subprocess.run(
         ["timeout", "30s", "node", "--max-old-space-size=2048", "--test", str(suite)],

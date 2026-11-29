@@ -63,36 +63,54 @@ document.querySelectorAll("[data-thumbnail-trash]").forEach((form) => {
     const previewStatus = dialog?.querySelector("[data-thumbnail-preview-status]");
     let stopPreviewRetry;
 
-    // A missing derivative can be queued by its first request. Try again for a
-    // few seconds while the worker prepares it.
-    function retryPreview(image, status) {
-        let retries = 0;
+    function loadPreview(image, url, status, fallback) {
+        const request = new AbortController();
         let timer;
+        let objectUrl;
+        image.removeAttribute("src");
+        if (fallback) image.src = fallback;
         const stop = () => {
+            request.abort();
             clearTimeout(timer);
-            image.removeEventListener("load", loaded);
-            image.removeEventListener("error", failed);
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
         };
-        const loaded = () => {
-            if (status) status.textContent = "";
-            stop();
-        };
-        const failed = () => {
-            if (status) status.textContent = retries < 2 ? "Preparing preview…" : "Preview unavailable.";
-            if (retries === 2) return stop();
-            retries += 1;
-            timer = setTimeout(() => {
-                if (image.isConnected) image.src = image.src;
-                else stop();
-            }, 3000);
-        };
-        image.addEventListener("load", loaded);
-        image.addEventListener("error", failed);
+        function say(message) {
+            if (status) status.textContent = message;
+        }
+        async function load() {
+            try {
+                const response = await fetch(url, {signal: request.signal});
+                const retryAfter = response.headers.get("Retry-After");
+                if (response.status === 503 && retryAfter) {
+                    say("Preparing preview…");
+                    timer = setTimeout(load, Math.max(1, Number(retryAfter) || 5) * 1000);
+                    return;
+                }
+                if (!response.ok || !response.headers.get("Content-Type")?.startsWith("image/")) {
+                    throw new Error("Preview unavailable");
+                }
+                const preview = await response.blob();
+                if (request.signal.aborted) return;
+                objectUrl = URL.createObjectURL(preview);
+                image.src = objectUrl;
+                say("");
+            } catch {
+                if (!request.signal.aborted) say("Preview unavailable.");
+            }
+        }
+        load();
         return stop;
     }
 
-    const smallImage = root.querySelector("[data-thumbnail-image]");
-    if (smallImage) retryPreview(smallImage);
+    const smallImage = root.querySelector("[data-thumbnail-image][data-preview-src]");
+    const stopSmallPreview = smallImage && loadPreview(smallImage, smallImage.dataset.previewSrc);
+    function cleanupPreviews(event) {
+        if (event.detail?.panel && !event.detail.panel.contains(root)) return;
+        stopSmallPreview?.();
+        stopPreviewRetry?.();
+        document.removeEventListener("jrc:panel-unload", cleanupPreviews);
+    }
+    document.addEventListener("jrc:panel-unload", cleanupPreviews);
     dialog?.addEventListener("close", () => stopPreviewRetry?.());
     root.addEventListener("click", event => {
         const trigger = event.target.closest("[data-thumbnail-preview]");
@@ -104,8 +122,7 @@ document.querySelectorAll("[data-thumbnail-trash]").forEach((form) => {
         const image = dialog.querySelector("img");
         stopPreviewRetry?.();
         previewStatus.textContent = "";
-        stopPreviewRetry = retryPreview(image, previewStatus);
-        image.src = trigger.dataset.src;
+        stopPreviewRetry = loadPreview(image, trigger.dataset.src, previewStatus, trigger.dataset.fallback);
         image.alt = trigger.dataset.alt || trigger.querySelector("img")?.alt || "";
         dialog.showModal();
     });

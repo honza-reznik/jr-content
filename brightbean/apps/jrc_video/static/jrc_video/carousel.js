@@ -100,6 +100,7 @@
     pending[0].progress.scrollIntoView({block: "nearest", inline: "nearest"});
     const errors = [];
     let saved;
+    let interrupted;
     try {
       for (const {file, status, progress} of pending) {
         const report = (label, percent) => {
@@ -118,6 +119,7 @@
           }
         } catch (error) {
           report("Upload failed", 0);
+          interrupted ||= error.upload;
           errors.push(file.name + " · " + error.message.replace(/^Cannot be done: /, ""));
         }
       }
@@ -126,13 +128,15 @@
       addButton.disabled = false;
       root.removeAttribute("data-adding-items");
     }
+    const selection = interrupted || saved;
     if (errors.length) {
       // The file name leads each line as written; errorText() would change its first letter.
       const message = "Cannot be done: " + errors.join("\n");
-      if (saved) window.jrcUI.flash({title: message, tone: "error"});
+      if (selection) window.jrcUI.flash({title: message, tone: "error"});
       else showError(message);
     }
-    if (saved) reload(saved.item, saved.version);
+    // Reopen the persisted item, including its original filename and the normal resume actions.
+    if (selection) reload(selection.item, selection.version);
     else list.querySelectorAll("[data-upload-item]").forEach(tile => tile.remove());
   }
 

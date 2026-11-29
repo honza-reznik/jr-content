@@ -1,6 +1,5 @@
 // JR Content: přidáno 2026-11-29 (blok P2-B46, JRC-72 bod 7), AGPL-3.0.
-// Pointer handling of the content item strip (carousel.js) on a minimal DOM double:
-// a tap beside the grip must not throw, and the grip alone reorders on touch.
+// Content item strip (carousel.js) on a minimal DOM double: touch, reorder and interrupted uploads.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -33,6 +32,10 @@ class El {
     if (at < 0) this.children.push(node);
     else this.children.splice(at, 0, node);
     return node;
+  }
+  remove() {
+    if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1);
+    this.parent = null;
   }
   matches(selector) {
     if (selector.startsWith(".")) return this.className.split(" ").includes(selector.slice(1));
@@ -72,6 +75,7 @@ class El {
   addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); }
   setPointerCapture(id) { this.captured.push(id); }
   focus() {}
+  scrollIntoView() {}
   getBoundingClientRect() { return { left: 0, right: 1000, top: 0, bottom: 200 }; }
   compareDocumentPosition(other) {
     const order = this.parent.children;
@@ -79,10 +83,14 @@ class El {
   }
 }
 
-function strip() {
+function strip(upload) {
   const root = new El("section", { "data-carousel": "", "data-action": "/action/", "data-csrf": "t", "data-selected-output": "o" });
   const list = new El("ol", {}, "jrc-media-items");
   root.append(list);
+  if (upload) {
+    root.append(new El("input", {"data-item-files": ""}), new El("button", {"data-item-add": ""}));
+    root.jrcUploadNewVideo = upload;
+  }
   const items = ["a", "b", "c"].map(id => {
     const row = new El("li", { "data-item": id }, "jrc-media-item");
     const link = new El("a", { "data-content-item-link": "" });
@@ -97,17 +105,20 @@ function strip() {
     return row;
   });
   const requests = [];
+  const navigations = [];
+  const flashes = [];
   let pointAt = null;
   const context = {
     console, URL, FormData, AbortController, CSS: { escape: value => value },
     Node: { DOCUMENT_POSITION_FOLLOWING: 4 },
-    location: { href: "http://jrc.test/content/", replace() {} },
+    location: { href: "http://jrc.test/content/", replace: url => navigations.push(url) },
     fetch: async (url, init) => {
       requests.push({ url, order: init.body.getAll("order"), action: init.body.get("action") });
       return { status: 204 };
     },
     document: {
       querySelector: selector => (selector === "[data-carousel]" ? root : null),
+      createElement: tag => new El(tag),
       addEventListener() {},
       elementFromPoint: () => pointAt,
     },
@@ -115,7 +126,7 @@ function strip() {
   context.window = Object.assign(context, {
     addEventListener() {},
     jrcMedia: { bindMenus() {}, errorText: text => text },
-    jrcUI: { message() {}, flash() {} },
+    jrcUI: { message() {}, flash: message => flashes.push(message) },
   });
   vm.runInNewContext(SOURCE, context);
   const fire = (type, target, extra = {}) => {
@@ -126,7 +137,7 @@ function strip() {
     for (const listener of list.listeners[type] || []) listener(event);
     return event;
   };
-  return { list, items, requests, fire, point: node => { pointAt = node; } };
+  return { root, list, items, requests, navigations, flashes, fire, point: node => { pointAt = node; } };
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -174,4 +185,17 @@ test("a mouse may drag by the preview; a click after the drag does not open the 
   assert.equal(fire("click", image).defaultPrevented, true);
   await settle();
   assert.deepEqual(requests.map(request => request.order), [["b", "a", "c"]]);
+});
+
+test("an interrupted new video opens the persisted item and version instead of dropping the tile", async () => {
+  const upload = async () => {
+    throw Object.assign(new Error("The connection was interrupted."), {
+      upload: {item: "unfinished", version: "v1"},
+    });
+  };
+  const {root, navigations, flashes} = strip(upload);
+  await root.listeners["jrc-media:add"][0]({detail: [{name: "clip.mp4", type: "video/mp4"}]});
+  assert.equal(navigations[0].searchParams.get("item"), "unfinished");
+  assert.equal(navigations[0].searchParams.get("version"), "v1");
+  assert.match(flashes[0].title, /connection was interrupted/);
 });
