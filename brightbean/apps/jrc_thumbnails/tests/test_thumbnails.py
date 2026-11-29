@@ -177,7 +177,8 @@ def test_upload_permissions_and_controls(client, post, variant, workspace, user,
     for tab in ("thumbnails", "publish"):
         response = client.get(detail(post), {"tab": tab})
         assert response.status_code == 200
-        assert (b"data-thumbnail-form" in response.content) == allowed
+        marker = b"data-thumbnail-add-form" if tab == "thumbnails" else b"data-thumbnail-form"
+        assert (marker in response.content) == allowed
         if allowed:
             assert b'accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"' in response.content
 
@@ -469,7 +470,7 @@ def test_screens_include_current_and_complete_history(client, post, variant, use
     client.force_login(user)
     for tab in ("thumbnails", "publish"):
         content = client.get(detail(post), {"tab": tab}).content
-        assert b"Version 23" in content
+        assert (b"Version 23" if tab == "publish" else b"v23") in content
         assert (
             (b"Earlier versions (22)" in content)
             if tab == "publish"
@@ -477,11 +478,12 @@ def test_screens_include_current_and_complete_history(client, post, variant, use
         )
         current = ChannelThumbnail.objects.get(number=23)
         assert f'src="{current.small_image.url}"'.encode() in content
-        assert f'href="{current.image.url}"'.encode() in content
+        assert current.image.url.encode() not in content
         if tab == "thumbnails":
             assert f"thumbnail_version={thumbnail.pk}".encode() in content
             content = client.get(detail(post), {"tab": tab, "thumbnail_version": thumbnail.pk}).content
-        assert f'href="{thumbnail.image.url}"'.encode() in content
+        assert thumbnail.small_image.url.encode() in content
+        assert thumbnail.image.url.encode() not in content
     approval = client.get(detail(post), {"tab": "approval"}).content
     assert b"data-thumbnail-image" not in approval
     assert b"Thumbnail for Instagram" not in approval
@@ -602,8 +604,7 @@ def test_invalid_image_error_is_by_the_field_and_keeps_previous_version(client, 
     )
     page = response.content.decode()
     assert 'aria-invalid="true"' in page
-    assert "data-thumbnail-status>Upload a JPG, PNG or WebP image." in page
-    assert "up to 20 MB" in page
+    assert "Cannot be done: Upload a JPG, PNG or WebP image." in page
     assert list(ChannelThumbnail.objects.values_list("pk", flat=True)) == [first.pk]
 
 
@@ -628,7 +629,7 @@ def test_small_preview_follows_exif_orientation_and_flattens_transparency(post, 
         assert preview.getpixel((5, 5)) == (255, 255, 255)
 
 
-def test_failed_preview_keeps_upload_and_falls_back_to_original(client, post, variant, user, monkeypatch):
+def test_failed_preview_keeps_upload_and_points_to_resized_preview(client, post, variant, user, monkeypatch):
     def broken(_file):
         raise OSError("cannot decode")
 
@@ -638,7 +639,8 @@ def test_failed_preview_keeps_upload_and_falls_back_to_original(client, post, va
     assert not thumbnail.small_image
     client.force_login(user)
     content = client.get(detail(post), {"tab": "publish"}).content
-    assert f'src="{thumbnail.image.url}"'.encode() in content
+    assert f'src="{url("preview", post, variant, thumbnail)}"'.encode() in content
+    assert f'src="{thumbnail.image.url}"'.encode() not in content
 
 
 # P2-B29: thumbnails have their own tab, per-version conversations and reversible deletion.
@@ -948,3 +950,31 @@ def test_output_purge_removes_active_and_trashed_thumbnails_with_comments(
     assert not ChannelThumbnail.all_objects.exists()
     assert not PostComment.objects.filter(post=post).exists()
     assert not any(default_storage.exists(name) for name in names)
+
+
+def test_legacy_thumbnail_preview_stays_small_and_keeps_original(client, post, variant, user):
+    thumbnail = upload(post, variant, user, image_upload(size=(1920, 1080)))
+    thumbnail.small_image.delete()
+    client.force_login(user)
+    response = client.get(url("preview", post, variant, thumbnail))
+    assert response.status_code == 200
+    with Image.open(BytesIO(b"".join(response.streaming_content))) as preview:
+        assert preview.format == "JPEG"
+        assert max(preview.size) == services.SMALL_IMAGE_MAX_SIDE
+    assert thumbnail.image.storage.exists(thumbnail.image.name)
+
+
+def test_make_latest_thumbnail_is_authorized_and_respects_new_uploads(client, post, variant, user):
+    from apps.jrc_thumbnails.templatetags.jrc_thumbnails import thumbnail_preview
+
+    first = upload(post, variant, user)
+    second = upload(post, variant, user)
+    client.force_login(user)
+    action = url("latest", post, variant, first)
+    assert client.post(action).status_code == 302
+    assert thumbnail_preview(post, variant) == first.small_image.url
+    services.trash_thumbnail(first, user)
+    assert thumbnail_preview(post, variant) == second.small_image.url
+    third = upload(post, variant, user)
+    services.manage_trash(first.pk, user)
+    assert thumbnail_preview(post, variant) == third.small_image.url

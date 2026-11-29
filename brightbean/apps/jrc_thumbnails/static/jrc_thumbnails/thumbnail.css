@@ -11,23 +11,17 @@
 [data-thumbnail-input] { top: 0; left: 0; }
 [data-thumbnail-form].is-uploading [data-thumbnail-pick] { opacity: .6; pointer-events: none; }
 /* P2-B29: thumbnail version tiles; CSS is local so no image rebuild is needed. */
-.thumbnail-output-title { font-size:1rem; font-weight:600; margin:16px 0; overflow-wrap:anywhere; }
-.thumbnail-upload { display:flex; flex-wrap:wrap; align-items:center; gap:12px; border:2px dashed #d6d3d1; border-radius:12px; padding:20px; margin-bottom:20px; }
-.thumbnail-upload.is-dragging { border-color:var(--primary); background:var(--primary-light); }
-.thumbnail-upload p, .thumbnail-version-author { color:#78716c; font-size:.8rem; }
 .thumbnail-version-link { display:block; width:100%; padding:.65rem; border-radius:.55rem; overflow-wrap:anywhere; font-size:.875rem; }
 .thumbnail-version-link:hover { background:#fafaf9; }
 .thumbnail-version-link[aria-current=page] { background:var(--primary-soft); color:var(--primary-text); }
 .thumbnail-version-link:focus-visible { outline:2px solid var(--primary); outline-offset:-2px; }
 .thumbnail-version-author { display:block; font-weight:400; margin-top:5px; }
 .thumbnail-version-content { min-width:0; }
-.thumbnail-version-content > a > img { display:block; max-width:100%; max-height:260px; border-radius:8px; object-fit:contain; }
-.thumbnail-version-menu { margin:12px 0; }
-.thumbnail-version-menu > summary { display:flex; align-items:center; justify-content:center; list-style:none; cursor:pointer; width:42px; text-align:center; border:1px solid #d6d3d1; border-radius:8px; padding:4px; font-size:20px; }
-.thumbnail-version-menu > div { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:12px 0; }
-.thumbnail-version-menu form { display:flex; flex-wrap:wrap; gap:8px; max-width:100%; }
-.thumbnail-version-menu label { display:grid; gap:4px; min-width:0; max-width:100%; font-size:.8rem; }
-.thumbnail-version-menu select { max-width:100%; }
 .thumbnail-empty { padding:28px 16px; border:1px dashed #d6d3d1; border-radius:12px; margin:20px 0; color:#78716c; }
 
-.thumbnail-version-menu > summary::-webkit-details-marker { display:none; }
+.thumbnail-preview-trigger { display: block; max-width: 100%; cursor: zoom-in; }
+.thumbnail-preview-trigger img { display: block; max-width: 100%; max-height: 260px; border-radius: 8px; object-fit: contain; }
+.thumbnail-lightbox { width: fit-content; max-width: calc(100vw - 2rem); max-height: calc(100dvh - 2rem); }
+.thumbnail-lightbox form { display: flex; justify-content: flex-end; margin-bottom: .5rem; }
+.thumbnail-lightbox img { display: block; max-width: 100%; max-height: calc(100dvh - 8rem); object-fit: contain; }
+[data-thumbnail-add-status]:empty { display: none; }

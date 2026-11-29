@@ -705,7 +705,7 @@ def test_refused_content_is_a_clear_message_and_leaves_no_version(client, ff, wo
     ff.fail[("GET", "/assets/")] = 404  # the asset had no other version, so FreeFrame removed it too
     response = complete(client, workspace, setup, info)
     assert response.status_code == 422
-    assert response.json()["error"] == uploads.UNPLAYABLE_MESSAGE
+    assert response.json()["error"] == f"Cannot be done: {uploads.UNPLAYABLE_MESSAGE}"
     assert "not a playable video" in response.json()["error"]
     assert not VideoVersion.objects.exists() and not VideoAsset.objects.exists()
     # The channel is free for the next, correct file, which starts a new FreeFrame asset.

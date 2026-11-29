@@ -47,29 +47,40 @@
     </div>
     <aside class="jrc-media-rail" aria-label="Image versions">
         {% if media_group.can_edit and media_group.allows_images %}
-        <details class="jrc-image-upload">
-            <summary class="jrc-media-primary">Upload version</summary>
+        <button type="button" class="jrc-media-primary" data-image-pick>Upload version</button>
+        <input type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" data-image-file hidden>
+        <noscript>
             <form method="post" enctype="multipart/form-data" action="{{ media_action }}">
                 {% csrf_token %}<input type="hidden" name="action" value="image"><input type="hidden" name="item" value="{{ media_item.item.pk }}">
-                <label class="jrc-media-file-label">New image version <input type="file" name="image" accept="image/jpeg,image/png,image/webp" required></label>
-                <button class="jrc-media-button">Upload image</button>
+                <label>New image version <input type="file" name="image" accept="image/jpeg,image/png,image/webp" required></label>
+                <button class="jrc-media-button">Upload version</button>
             </form>
-        </details>
+        </noscript>
         {% endif %}
         <h3>Versions</h3>
         <ol>
             {% for entry in media_item.versions %}
             <li class="jrc-version-tile">
                 <a href="{{ entry.url }}" data-content-version-link class="jrc-media-version-read"{% if image_version.version.pk == entry.version.pk %} aria-current="page"{% endif %}>
-                    <strong>V{{ entry.version.number }} · {{ entry.version.original_name }}</strong>
+                    <strong>{% if entry.version.name %}{{ entry.version.name }}{% else %}v{{ entry.version.number }}{% endif %}</strong>
+                    <span>{{ entry.version.original_name }}</span>
                     <span>{{ entry.version.uploaded_by.display_name|default:'Former member' }} · {{ entry.version.created_at|date:'M j, Y · g:i A' }}</span>
                     {% if media_item.item.final_image_id == entry.version.pk %}<span>Final for publishing</span>{% endif %}
                 </a>
-                {% if entry.download_url or entry.can_latest or entry.can_final or entry.can_trash %}
+                {% if entry.download_url or entry.can_latest or entry.can_final or entry.can_trash or media_group.can_edit %}
                 <details class="jrc-media-menu">
                     <summary aria-label="Actions for image version {{ entry.version.number }}">⋯</summary>
                     <div>
+                        {% if media_group.can_edit %}<button type="button" data-image-rename data-version="{{ entry.version.pk }}" data-name="{{ entry.version.name }}">Rename</button>{% endif %}
                         {% if entry.download_url %}<a href="{{ entry.download_url }}">Download</a>{% endif %}
+                        {% if image_targets %}
+                        <form method="post" action="{{ media_action }}" class="jrc-media-copy">
+                            {% csrf_token %}
+                            <input type="hidden" name="version" value="{{ entry.version.pk }}">
+                            <label>Format <select name="target">{% for target in image_targets %}<option value="{{ target.pk }}">{{ target.output_title }}</option>{% endfor %}</select></label>
+                            <button name="action" value="copy_image">Add to other format</button>
+                        </form>
+                        {% endif %}
                         <form method="post" action="{{ media_action }}">
                             {% csrf_token %}
                             <input type="hidden" name="item" value="{{ media_item.item.pk }}">

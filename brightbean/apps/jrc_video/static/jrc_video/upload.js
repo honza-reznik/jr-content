@@ -5,7 +5,6 @@
   "use strict";
   var root = document.getElementById("jrc-video");
   if (!root) return;
-  var dragRoot = root.closest("[data-content-drop-root]") || root;
 
   var PARALLEL = 3;
   var ATTEMPTS = 5;
@@ -17,6 +16,7 @@
   var pollTimer = null;
   var stopped = false; // P2-B08: the panel was replaced by another tab
   var preparing = false;
+  var itemProgress = null;
 
   function show(el, on) { el.classList.toggle("hidden", !on); }
   function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
@@ -83,7 +83,9 @@
   }
 
   function needsPolling() {
-    return !!root.querySelector('[data-status="processing"], [data-status="uploading"]:not([data-mine="1"])') ||
+    return lastChannels.some(function (c) {
+      return c.output_key === root.dataset.selectedOutput && c.versions.some(function (v) { return v.status === "processing"; });
+    }) || !!root.querySelector('[data-status="processing"], [data-status="uploading"]:not([data-mine="1"])') ||
       !!active;
   }
 
@@ -111,7 +113,7 @@
   function errorBox(card) { return card.querySelector("[data-video-error]"); }
 
   function fail(card, message) {
-    var box = errorBox(card); window.jrcUI.message(box, message, "error"); show(box, true);
+    var box = errorBox(card); window.jrcUI.message(box, window.jrcMedia.errorText(message), "error"); show(box, true);
   }
 
   function clearError(card) { show(errorBox(card), false); }
@@ -124,6 +126,10 @@
     var panel = card.querySelector("[data-video-progress]");
     var visible = label !== null;
     var pct = visible ? Math.max(0, Math.min(100, Math.round(fraction * 100))) : 0;
+    if (itemProgress) {
+      if (visible) itemProgress(label, pct);
+      return;
+    }
     show(panel, visible);
     card.querySelector("[data-video-progress-label]").textContent = visible ? label : "";
     card.querySelector("[data-video-bar]").style.width = pct + "%";
@@ -250,21 +256,25 @@
       await finish(card, info);
       hideProgress(card);
       setNotice("Upload finished. The video is being converted.");
-      if (!(card.dataset.uploadKey || "").startsWith("item:")) {
+      if (!itemProgress && !(card.dataset.uploadKey || "").startsWith("item:")) {
         window.removeEventListener("beforeunload", warnLeave);
         await refresh();
         openVersion(info.version);
       }
+      return {item: info.item, version: info.version};
     } catch (error) {
       if (active.aborted) { hideProgress(card); }
       else if (error.status === 422) {
         // The content was checked after the upload and refused; nothing to continue (P1-B26).
         hideProgress(card);
+        if (itemProgress) throw error;
         fail(card, error.message);
       } else {
         hideProgress(card);
-        fail(card, (error.status ? error.message : "The connection was interrupted.") +
-          " Your progress is saved: choose “Continue upload” to send only what is missing.");
+        var message = (error.status ? error.message : "The connection was interrupted.") +
+          " Your progress is saved: choose “Continue upload” to send only what is missing.";
+        if (itemProgress) throw new Error(message);
+        fail(card, message);
       }
     } finally {
       active = null;
@@ -276,28 +286,30 @@
 
   function warnLeave(event) { event.preventDefault(); event.returnValue = ""; }
 
-  function validate(card, file) {
+  function validate(card, file, reject = message => fail(card, message)) {
     var extension = (file.name.match(/\.[^.]+$/) || [""])[0].toLowerCase();
     var allowed = card.querySelector("[data-video-file]").accept.split(",");
-    if (allowed.indexOf(extension) === -1) { fail(card, "Unsupported file type. Use " + allowed.join(", ") + "."); return false; }
-    if (!file.size) { fail(card, "The file is empty."); return false; }
-    if (maxBytes && file.size > maxBytes) { fail(card, "The file is larger than " + Math.floor(maxBytes / 1073741824) + " GB."); return false; }
+    if (allowed.indexOf(extension) === -1) { reject("Unsupported file type. Use " + allowed.join(", ") + "."); return false; }
+    if (!file.size) { reject("The file is empty."); return false; }
+    if (maxBytes && file.size > maxBytes) { reject("The file is larger than " + Math.floor(maxBytes / 1073741824) + " GB."); return false; }
     return true;
   }
 
-  async function startNew(card, file) {
+  async function startNew(card, file, channel) {
     clearError(card); setNotice("");
     if (active || preparing) { fail(card, "Another upload is running in this tab."); return; }
-    if (!validate(card, file)) return;
+    if (!validate(card, file, channel ? message => { throw new Error(message); } : undefined)) return;
     preparing = true;
     try {
       setProgress(card, "Preparing…", 0, false);
       var info = await api("POST", root.dataset.startUrl,
-        { channel: card.dataset.uploadKey || card.dataset.videoChannel, filename: file.name, size: file.size, type: file.type });
-      await run(card, file, info);
+        { channel: channel || card.dataset.uploadKey || card.dataset.videoChannel, filename: file.name, size: file.size, type: file.type });
+      return await run(card, file, info);
     } catch (error) {
-      hideProgress(card); fail(card, error.message);
+      hideProgress(card);
       await refresh();
+      if (channel) throw error;
+      fail(card, error.message);
     } finally {
       preparing = false;
     }
@@ -352,7 +364,7 @@
 
   function reuseError(text) {
     var box = reuseDialog.querySelector("[data-reuse-error]");
-    box.textContent = text || "";
+    box.textContent = text ? window.jrcMedia.errorText(text) : "";
     box.hidden = !text;
   }
 
@@ -444,6 +456,7 @@
     var target = event.target.closest("button");
     if (!target || !root.contains(target)) return;
     var card = cardOf(target);
+    if (root.hasAttribute("data-adding-items")) return;
     if (target.hasAttribute("data-video-upload")) {
       resumeTarget = null; card.querySelector("[data-video-file]").click();
     } else if (target.hasAttribute("data-video-resume")) {
@@ -465,114 +478,62 @@
     }
   });
 
-  // The tab owns the drag lifecycle; only the two explicit destinations accept
-  // files. SRT can also be dropped directly into any expanded version's SRT box.
-  var overlay = root.querySelector("[data-video-overlay]");
-  var dragLifetime = new AbortController();
-  var dragOptions = {capture: true, signal: dragLifetime.signal};
-  var dragTimer;
-  function fileDrag(event) {
-    return event.dataTransfer && Array.from(event.dataTransfer.types).includes("Files");
+  function newVideoCard() {
+    return root.querySelector('[data-video-channel="' + CSS.escape(root.dataset.addVideo) + '"]');
   }
-  function currentCard() {
-    return root.querySelector('[data-video-channel]:not(.hidden)') ||
-      root.querySelector('[data-video-channel="' + CSS.escape(root.dataset.addVideo) + '"]');
-  }
-  function resetDrag() {
-    clearTimeout(dragTimer);
-    dragRoot.classList.remove("jrc-media-dragging");
-    if (overlay) overlay.hidden = true;
-    root.querySelectorAll('[data-dragging="1"]').forEach(function (el) { delete el.dataset.dragging; });
-  }
-  function srtTarget(event) { return event.target.closest("[data-transcript]"); }
-  function destination(event) { return srtTarget(event) || event.target.closest("[data-video-drop-kind], [data-video-drop]"); }
-  function keepDragActive() {
-    dragRoot.classList.add("jrc-media-dragging");
-    // A file drag cancelled outside the window may deliver no final event.
-    clearTimeout(dragTimer);
-    dragTimer = setTimeout(resetDrag, 300);
-  }
-  function showOverlay(card) {
-    var data = lastChannels.find(function (entry) { return entry.key === card.dataset.videoChannel; });
-    if (!data) return;
-    overlay.querySelector("[data-video-drop-label]").textContent =
-      data.versions.length ? "Video → upload version" : "Video → add item";
-    overlay.querySelector("[data-srt-drop-label]").textContent = card.dataset.selectedNumber
-      ? "SRT → subtitles for v" + card.dataset.selectedNumber : "SRT → open a video version first";
-    keepDragActive();
-    overlay.hidden = false;
-  }
-  function handleDocumentDrag(event) {
-    if (!fileDrag(event)) return;
-    if (!dragRoot.contains(event.target)) { resetDrag(); return; }
-    var card = currentCard();
-    if (!card || card.dataset.canUpload !== "1") return;
-    event.preventDefault();
-    var target = destination(event);
-    if (srtTarget(event) || target?.hasAttribute("data-video-drop")) {
-      overlay.hidden = true;
-      keepDragActive();
-    } else showOverlay(card);
-    root.querySelectorAll('[data-dragging="1"]').forEach(function (el) { delete el.dataset.dragging; });
-    if (target) target.dataset.dragging = "1";
-    event.dataTransfer.dropEffect = active || preparing || !target ? "none" : "copy";
-  }
-  if (overlay) {
-    document.addEventListener("dragenter", handleDocumentDrag, dragOptions);
-    document.addEventListener("dragover", handleDocumentDrag, dragOptions);
-    document.addEventListener("dragleave", function (event) {
-      // A null relatedTarget also occurs when crossing the iframe boundary.
-      if (!event.relatedTarget && (event.clientX <= 0 || event.clientY <= 0 ||
-          event.clientX >= innerWidth || event.clientY >= innerHeight)) resetDrag();
-    }, dragOptions);
 
-    // An OS drag can start directly on the FreeFrame viewport, before the parent
-    // sees any dragenter. FreeFrame shares the public origin, so hand that first
-    // event to the parent and let the overlay receive subsequent events.
-    root.querySelectorAll("[data-video-frame]").forEach(function (frame) {
-      frame.addEventListener("load", function () {
-        var frameDocument = frame.contentDocument;
-        if (!frameDocument) return;
-        function startOverPlayer(event) {
-          var card = currentCard();
-          if (!fileDrag(event) || !card || card.dataset.canUpload !== "1") return;
-          event.preventDefault();
-          showOverlay(card);
-        }
-        frameDocument.addEventListener("dragenter", startOverPlayer, dragOptions);
-        frameDocument.addEventListener("dragover", startOverPlayer, dragOptions);
-      }, {signal: dragLifetime.signal});
-    });
+  function currentCard() {
+    return root.querySelector('[data-video-channel]:not(.hidden)') || newVideoCard();
   }
-  dragRoot.addEventListener("drop", function (event) {
-    if (!fileDrag(event)) return;
-    event.preventDefault();
-    var card = currentCard(), target = destination(event);
-    var files = event.dataTransfer && event.dataTransfer.files;
-    resetDrag(); resumeTarget = null;
-    if (!card || card.dataset.canUpload !== "1" || !files || !files.length) return;
-    if (!target) { fail(card, "Drop the file into the Video or SRT field."); return; }
-    if (files.length !== 1) { fail(card, "Drop one file at a time."); return; }
+
+  root.jrcUploadNewVideo = async function (file, progress) {
+    var card = newVideoCard();
+    if (!card || active || preparing) throw new Error("A video upload is already running or unavailable.");
+    itemProgress = progress;
+    try {
+      return await startNew(card, file, "append:" + root.dataset.selectedOutput);
+    } finally {
+      itemProgress = null;
+    }
+  };
+
+  function dropVideo(kind, files) {
+    if (kind === "new") {
+      root.dispatchEvent(new CustomEvent("jrc-media:add", {detail: files}));
+      return;
+    }
+    var card = currentCard();
+    if (!card) return;
+    resumeTarget = null;
+    if (files.length !== 1) { fail(card, "Drop one file at a time in this field."); return; }
     var file = files[0], srt = /\.srt$/i.test(file.name);
-    var kind = target.hasAttribute("data-transcript") ? "srt" : target.dataset.videoDropKind || "video";
-    if (kind === "video" && srt) { fail(card, "This is an SRT file. Drop it into SRT to add subtitles; no video was uploaded."); return; }
     if (kind === "srt") {
-      if (!srt) { fail(card, "This field accepts .srt subtitles. Drop videos into Video to upload a new version."); return; }
-      var section = target.hasAttribute("data-transcript") ? target
-        : card.querySelector('[data-version="' + CSS.escape(card.dataset.selectedVersion || "") + '"] [data-transcript]');
+      var section = card.querySelector('[data-transcript]:not(.hidden)');
+      if (!srt) { fail(card, "This field accepts .srt subtitles."); return; }
       if (!section) { fail(card, "Open a video version before adding its SRT subtitles."); return; }
       clearError(card);
-      root.dispatchEvent(new CustomEvent("jrc-video:srt", { detail: { target: section, file: file } }));
-    } else {
-      if (card.classList.contains("hidden")) {
-        root.dispatchEvent(new CustomEvent("jrc-video:show", {detail: {key: card.dataset.videoChannel}}));
-      }
-      startNew(card, file);
+      root.dispatchEvent(new CustomEvent("jrc-video:srt", {detail: {target: section, file: file}}));
+      return;
+    }
+    if (srt) { fail(card, "Drop subtitles into the SRT field."); return; }
+    if (card.classList.contains("hidden")) {
+      root.dispatchEvent(new CustomEvent("jrc-video:show", {detail: {key: card.dataset.videoChannel}}));
+    }
+    startNew(card, file);
+  }
+
+  window.jrcMedia.bindDrop(root, dropVideo, {
+    frames: root.querySelectorAll("[data-video-frame]"),
+    enabled: function () { return !preparing && !active && !root.hasAttribute("data-adding-items"); },
+    prepare: function () {
+      var card = currentCard();
+      var data = lastChannels.find(function (entry) { return entry.key === card?.dataset.videoChannel; });
+      root.querySelector("[data-video-drop-label]").textContent =
+        data?.versions.length ? "Video · Upload version" : "Video";
+      root.querySelector("[data-srt-drop-label]").textContent = card?.dataset.selectedNumber
+        ? "SRT · Subtitles for v" + card.dataset.selectedNumber : "SRT";
     }
   });
-  document.addEventListener("keydown", function (event) { if (event.key === "Escape") resetDrag(); }, dragOptions);
-  window.addEventListener("dragend", resetDrag);
-  window.addEventListener("drop", resetDrag);
 
   root.addEventListener("change", function (event) {
     var input = event.target;
@@ -582,6 +543,7 @@
     var resumeId = resumeTarget; resumeTarget = null;
     input.value = "";
     if (!file) return;
+    if (root.hasAttribute("data-adding-items")) return;
     if (resumeId) resumeExisting(card, resumeId, file); else startNew(card, file);
   });
 
@@ -598,10 +560,6 @@
     if (event.detail && event.detail.panel && !event.detail.panel.contains(root)) return;
     document.removeEventListener("jrc:panel-unload", stop);
     stopped = true;
-    dragLifetime.abort();
-    resetDrag();
-    window.removeEventListener("dragend", resetDrag);
-    window.removeEventListener("drop", resetDrag);
     clearTimeout(pollTimer);
     if (active) {
       active.aborted = true;

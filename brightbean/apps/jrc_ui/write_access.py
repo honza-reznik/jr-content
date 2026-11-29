@@ -116,7 +116,7 @@ _rules(
     domain="service",
 )
 _rules("jrc_video", "image_comment", domain="service", comment=True)
-_rules("jrc_thumbnails", "upload copy trash", domain="service")
+_rules("jrc_thumbnails", "upload copy trash latest", domain="service")
 
 # Organization-scoped writes on global URLs (no workspace in the path). The target
 # organization is the one the submitted page names (``organization_id`` field or

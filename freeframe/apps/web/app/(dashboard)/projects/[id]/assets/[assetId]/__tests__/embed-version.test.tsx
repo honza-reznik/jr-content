@@ -8,7 +8,7 @@ import { render } from '@testing-library/react'
 const { search, store, embed, providerProps } = vi.hoisted(() => ({
   providerProps: [] as Array<Record<string, unknown>>,
   search: { value: 'embed=1&version=v2' },
-  embed: { on: true },
+  embed: { on: true, hostIsWide: true },
   store: {
     currentVersion: { id: 'v1', version_number: 1 } as Record<string, unknown>,
     isDrawingMode: false,
@@ -48,7 +48,7 @@ vi.mock('@/hooks/use-comments', () => ({
 }))
 vi.mock('@/hooks/use-sse', () => ({ useSSE: () => undefined }))
 vi.mock('@/hooks/use-page-title', () => ({ usePageTitle: () => undefined }))
-vi.mock('@/hooks/use-media-query', () => ({ useMediaQuery: () => true }))
+vi.mock('@/hooks/use-media-query', () => ({ useMediaQuery: (_query: string, useHost: boolean) => useHost ? embed.hostIsWide : true }))
 vi.mock('@/hooks/use-media-transport', () => ({ useMediaTransport: () => ({ currentTime: 0, duration: 0, isPlaying: false }) }))
 const { storeHook } = vi.hoisted(() => ({
   storeHook: (state: Record<string, unknown>) =>
@@ -79,6 +79,8 @@ beforeEach(() => {
   providerProps.length = 0
   search.value = 'embed=1&version=v2'
   embed.on = true
+  embed.hostIsWide = true
+  store.currentVersion = versions[0]
 })
 
 describe('embedded viewer driven by the host page', () => {
@@ -90,6 +92,18 @@ describe('embedded viewer driven by the host page', () => {
   it('shows the clock as m:ss in the embedded viewer', () => {
     render(<ReviewPage params={{ id: 'p1', assetId: 'a2' }} />)
     expect(store.setTimeFormat).toHaveBeenCalledWith('standard')
+  })
+
+  it.each([
+    [1080, 1920, true, 'beside'],
+    [1920, 1080, true, 'below'],
+    [1080, 1920, false, 'below'],
+    [1920, 1080, false, 'below'],
+  ])('places comments for %i×%i on a host with wide=%s', (width, height, hostIsWide, layout) => {
+    store.currentVersion = { ...versions[0], files: [{ file_type: 'video', width, height }] }
+    embed.hostIsWide = hostIsWide
+    const { container } = render(<ReviewPage params={{ id: 'p1', assetId: 'a2' }} />)
+    expect(container.querySelector(`[data-comment-layout="${layout}"] [data-review-comments]`)).not.toBeNull()
   })
 
   it('leaves the normal viewer alone: no version from the address, timecode stays', () => {

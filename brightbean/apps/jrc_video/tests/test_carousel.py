@@ -657,7 +657,12 @@ def test_video_version_trash_obeys_roles_and_last_version_rule(client, output, s
     asset.refresh_from_db()
     assert asset.final_version_id is None
     assert list(asset.versions.all()) == [first]
-    assert post_json(client, endpoint(first.pk), {"action": "trash"}).status_code == 409
+    only = post_json(client, endpoint(first.pk), {"action": "trash"})
+    assert only.status_code == 409
+    assert (
+        only.json()["error"]
+        == "Cannot be done: This is the only version of the item. Move the whole item to Trash instead."
+    )
     assert client.get(url("transcript", setup.workspace, setup, ("version_id", second.pk))).status_code == 404
 
     client.force_login(user)
@@ -693,3 +698,71 @@ def test_video_version_trash_obeys_roles_and_last_version_rule(client, output, s
         == poster
     )
     assert _video_summaries(setup, [output])[0]["number"] == 2
+
+
+def test_content_names_scope_and_image_version_guard(client, output, setup, user):
+    first = carousel.upload_image(setup, output, user, image())
+    asset = VideoAsset.objects.create(platform_post=output, ff_asset_id=uuid.uuid4())
+    video = VideoVersion.objects.create(video=asset, number=1, ff_version_id=uuid.uuid4(), status="ready")
+    item_url = action_url(setup, output)
+    video_url = url("version_action", setup.workspace, setup, ("version_id", video.pk))
+    client.force_login(make_user(setup.workspace, "rename-viewer@example.invalid", "viewer"))
+    headers = {"HTTP_ACCEPT": "application/json"}
+    assert (
+        client.post(item_url, {"action": "rename_item", "item": first.item_id, "name": "Cover"}, **headers).status_code
+        == 403
+    )
+    assert post_json(client, video_url, {"action": "rename", "name": "Cut"}).status_code == 403
+    client.force_login(user)
+    assert (
+        client.post(
+            item_url, {"action": "rename_item", "item": first.item_id, "name": " Cover "}, **headers
+        ).status_code
+        == 204
+    )
+    assert (
+        client.post(
+            item_url, {"action": "rename_version", "version": first.pk, "name": "Retouched"}, **headers
+        ).status_code
+        == 204
+    )
+    assert post_json(client, video_url, {"action": "rename", "name": "Cut"}).status_code == 200
+    rejected = client.post(item_url, {"action": "trash_version", "version": first.pk}, **headers)
+    assert rejected.status_code == 400
+    assert rejected.json()["error"].startswith("Cannot be done: This is the only version")
+    first.refresh_from_db()
+    video.refresh_from_db()
+    assert (first.item.name, first.name, video.name) == ("Cover", "Retouched", "Cut")
+    assert post_json(client, video_url, {"action": "rename", "name": ""}).status_code == 200
+    video.refresh_from_db()
+    assert video.name == ""
+
+
+def test_copy_image_uses_only_eligible_formats_and_keeps_source(client, output, setup, user):
+    from apps.composer.output_formats import OutputFormat
+    from apps.jrc_channels.services import create_manual_channel
+
+    target = PlatformPost.objects.create(
+        post=setup,
+        social_account=create_manual_channel(setup.workspace, "instagram", "Copy target"),
+        output_format=OutputFormat.POST,
+    )
+    video_only = PlatformPost.objects.create(
+        post=setup,
+        social_account=target.social_account,
+        output_format=OutputFormat.SHORT_FORM,
+    )
+    source = carousel.upload_image(setup, output, user, image())
+    client.force_login(user)
+    endpoint = action_url(setup, output)
+    body = {"action": "copy_image", "version": source.pk}
+    denied = client.post(endpoint, {**body, "target": video_only.pk}, HTTP_ACCEPT="application/json")
+    assert denied.status_code == 400
+    assert denied.json()["error"].startswith("Cannot be done:")
+    saved = client.post(endpoint, {**body, "target": target.pk})
+    copy = ImageVersion.objects.get(item__platform_post=target)
+    assert saved.status_code == 302 and str(copy.item_id) in saved.url
+    assert copy.number == 1 and copy.image.name != source.image.name
+    assert len(list(source.item.image_versions.all())) == 1
+    with source.image.open("rb") as original, copy.image.open("rb") as copied:
+        assert original.read() == copied.read()

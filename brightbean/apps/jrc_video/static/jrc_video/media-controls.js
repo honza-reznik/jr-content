@@ -1,0 +1,148 @@
+(function () {
+  "use strict";
+
+  function errorText(message) {
+    return message.startsWith("Cannot be done:") ? message : "Cannot be done: " + message;
+  }
+
+  function bindDrop(root, handleDrop, {frames = [], enabled = () => true, prepare = () => {}} = {}) {
+    const overlay = root.querySelector("[data-media-overlay]");
+    if (!overlay) return;
+    const lifetime = new AbortController();
+    const events = {capture: true, signal: lifetime.signal};
+    const hasFiles = event => event.dataTransfer?.types.includes("Files");
+    let timer;
+
+    function reset() {
+      clearTimeout(timer);
+      if (overlay.matches(":popover-open")) overlay.hidePopover();
+      overlay.querySelector("[data-dragging]")?.removeAttribute("data-dragging");
+    }
+
+    function activate(event, zone) {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      if (!enabled()) {
+        event.dataTransfer.dropEffect = "none";
+        return;
+      }
+      if (!overlay.matches(":popover-open")) {
+        prepare();
+        overlay.showPopover();
+      }
+      overlay.querySelector("[data-dragging]")?.removeAttribute("data-dragging");
+      if (zone) zone.dataset.dragging = "1";
+      event.dataTransfer.dropEffect = zone ? "copy" : "none";
+      // Some cancelled system drags deliver no final event.
+      clearTimeout(timer);
+      timer = setTimeout(reset, 800);
+    }
+
+    function drop(event, zone) {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      reset();
+      if (zone && enabled()) handleDrop(zone.dataset.mediaDrop, [...event.dataTransfer.files]);
+    }
+
+    for (const type of ["dragenter", "dragover"]) {
+      document.addEventListener(type, event => activate(event, event.target.closest("[data-media-drop]")), events);
+    }
+
+    for (const frame of frames) {
+      // On a same-origin player the first drag event can arrive inside the frame.
+      const bindFrame = () => {
+        const frameDocument = frame.contentDocument;
+        for (const type of ["dragenter", "dragover"]) {
+          frameDocument?.addEventListener(type, event => activate(event), events);
+        }
+        frameDocument?.addEventListener("drop", event => {
+          const rect = frame.getBoundingClientRect();
+          const zone = document.elementFromPoint(rect.left + event.clientX, rect.top + event.clientY);
+          drop(event, zone?.closest("[data-media-drop]"));
+        }, events);
+      };
+      frame.addEventListener("load", bindFrame, events);
+      bindFrame();
+    }
+
+    document.addEventListener("drop", event => drop(event, event.target.closest("[data-media-drop]")), events);
+    document.addEventListener("dragleave", event => {
+      if (!event.relatedTarget && (event.clientX <= 0 || event.clientY <= 0 ||
+          event.clientX >= innerWidth || event.clientY >= innerHeight)) reset();
+    }, events);
+    window.addEventListener("dragend", reset, events);
+    document.addEventListener("keydown", event => { if (event.key === "Escape") reset(); }, events);
+    document.addEventListener("jrc:panel-unload", event => {
+      if (event.detail?.panel && !event.detail.panel.contains(root)) return;
+      reset();
+      lifetime.abort();
+    }, events);
+  }
+
+  function bindMenus(root) {
+    root.addEventListener("click", event => {
+      const trigger = event.target.closest(".jrc-media-menu > summary");
+      if (!trigger) return;
+      const menu = trigger.nextElementSibling;
+      event.preventDefault();
+      if (menu.matches(":popover-open")) {
+        menu.hidePopover();
+        return;
+      }
+      trigger.parentElement.open = true;
+      if (!menu.hasAttribute("popover")) {
+        menu.setAttribute("popover", "auto");
+        menu.addEventListener("toggle", () => {
+          const open = menu.matches(":popover-open");
+          trigger.setAttribute("aria-expanded", String(open));
+          trigger.parentElement.open = open;
+        });
+      }
+      menu.showPopover({source: trigger});
+      const rect = trigger.getBoundingClientRect();
+      const left = Math.max(8, Math.min(rect.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8));
+      const top = rect.bottom + menu.offsetHeight <= innerHeight - 8
+        ? rect.bottom + 4 : Math.max(8, rect.top - menu.offsetHeight - 4);
+      menu.style.left = left + "px";
+      menu.style.top = top + "px";
+      trigger.setAttribute("aria-expanded", "true");
+    });
+
+    const close = () => root.querySelector(".jrc-media-menu > :popover-open")?.hidePopover();
+    const lifetime = new AbortController();
+    window.addEventListener("resize", close, {signal: lifetime.signal});
+    document.addEventListener("scroll", event => {
+      const menu = root.querySelector(".jrc-media-menu > :popover-open");
+      if (menu && !menu.contains(event.target)) close();
+    }, {capture: true, signal: lifetime.signal});
+    document.addEventListener("jrc:panel-unload", event => {
+      if (!event.detail?.panel || event.detail.panel.contains(root)) {
+        close();
+        lifetime.abort();
+      }
+    }, {signal: lifetime.signal});
+  }
+
+  function rename(root, value, label) {
+    const dialog = root.querySelector("[data-media-rename-dialog]");
+    const field = dialog.querySelector("input");
+    const title = dialog.querySelector("h2");
+    const cancel = dialog.querySelector("[data-media-rename-cancel]");
+    title.textContent = label;
+    field.value = value || "";
+    dialog.returnValue = "";
+    dialog.showModal();
+    field.select();
+    return new Promise(resolve => {
+      const close = () => dialog.close();
+      cancel.addEventListener("click", close);
+      dialog.addEventListener("close", () => {
+        cancel.removeEventListener("click", close);
+        resolve(dialog.returnValue === "save" ? field.value : null);
+      }, {once: true});
+    });
+  }
+
+  window.jrcMedia = {bindDrop, bindMenus, rename, errorText};
+})();

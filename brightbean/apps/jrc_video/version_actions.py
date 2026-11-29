@@ -15,6 +15,17 @@ from .models import ContentItem, ImageVersion, VideoVersion, VideoVersionDeletio
 from .uploads import can_upload
 
 
+def media_error(reason):
+    return f"Cannot be done: {reason}"
+
+
+def save_name(instance, name):
+    if not isinstance(name, str) or len(name.strip()) > 120 or any(not char.isprintable() for char in name):
+        raise ValidationError("Enter a name of at most 120 characters.")
+    instance.name = name.strip()
+    instance.save(update_fields=["name"])
+
+
 def latest_first(versions, date_field):
     return versions.order_by(Coalesce("made_latest_at", date_field).desc(), "-number")
 
@@ -42,15 +53,15 @@ def version_item(version):
 
 
 @transaction.atomic
-def change_version(post, user, kind, version_id, action, *, output_id=None):
+def change_version(post, user, kind, version_id, action, *, output_id=None, name=None):
     post = Post.objects.select_for_update().select_related("workspace").get(pk=post.pk)
     membership = content_membership(post.workspace, user)
     if action == "trash":
         if not can_move_to_trash(post, membership):
             raise PermissionDenied("You cannot move versions to Trash.")
-    elif action == "latest":
+    elif action in {"latest", "rename"}:
         if not can_upload(post, membership):
-            raise PermissionDenied("You cannot change the latest version.")
+            raise PermissionDenied("You cannot edit versions.")
     else:
         raise ValidationError("Choose a version action.")
 
@@ -58,6 +69,9 @@ def change_version(post, user, kind, version_id, action, *, output_id=None):
     if output_id:
         items = items.filter(platform_post_id=output_id)
     version = version_query(kind, items).select_for_update(of=("self",)).get(pk=version_id)
+    if action == "rename":
+        save_name(version, name)
+        return version
     item = version_item(version)
     if isinstance(version, VideoVersion):
         versions, date_field = version.video.versions, "uploaded_at"
@@ -77,7 +91,7 @@ def change_version(post, user, kind, version_id, action, *, output_id=None):
             raise ValidationError("Discard the unfinished upload from its version tile.")
         siblings = siblings.exclude(status=VideoVersion.Status.UPLOADING)
     if not siblings.exists():
-        raise ValidationError("Move the whole item to Trash to remove its last version.")
+        raise ValidationError("This is the only version of the item. Move the whole item to Trash instead.")
     before = reviewed_content(post)
     version.trashed_at = timezone.now()
     version.trashed_by = user

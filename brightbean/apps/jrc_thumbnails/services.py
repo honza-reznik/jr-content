@@ -175,7 +175,7 @@ def upload_thumbnail(post, platform_post, user, upload, membership):
         try:
             thumbnail.small_image.save(f"{thumbnail.id}-small.jpg", generate_small_image(upload), save=False)
         except (OSError, ValueError, Image.DecompressionBombError):
-            # The original passed validation; without a preview the templates fall back to it.
+            # The original passed validation; allow preview generation to be retried later.
             logger.warning("Could not create a small preview for thumbnail %s", thumbnail.id, exc_info=True)
         thumbnail.save()
         thumbnail.returned = return_edited_to_review(post, before)
@@ -211,6 +211,28 @@ def copy_thumbnail(thumbnail, target, user):
     with source.image.open("rb") as stored:
         image = ContentFile(stored.read(), name=source.image.name.rsplit("/", 1)[-1])
     return upload_thumbnail(post, target, user, image, membership)
+
+
+def latest_versions(thumbnails):
+    from apps.jrc_video.version_actions import latest_first
+
+    return latest_first(thumbnails, "created_at")
+
+
+@transaction.atomic
+def make_latest(thumbnail, user):
+    from apps.composer.models import Post
+
+    post = Post.objects.select_for_update().select_related("workspace").get(pk=thumbnail.post_id)
+    if not can_upload(post, member(post.workspace, user)):
+        raise PermissionDenied("You cannot change the latest thumbnail.")
+    versions = ChannelThumbnail.objects.filter(
+        post=post, platform_post_id=thumbnail.platform_post_id, platform_post__trashed_at__isnull=True
+    )
+    thumbnail = versions.get(pk=thumbnail.pk)
+    if latest_versions(versions).first().pk != thumbnail.pk:
+        thumbnail.made_latest_at = timezone.now()
+        thumbnail.save(update_fields=["made_latest_at"])
 
 
 @transaction.atomic

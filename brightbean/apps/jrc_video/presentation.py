@@ -104,8 +104,11 @@ def content_outputs(post, user, membership, *, outputs=None, for_content=False):
                         download_url=address if download else "",
                         filename=item.final_image.original_name,
                     )
-                if not row.get("preview_url") and row["versions"]:
-                    row["preview_url"] = row["versions"][0]["preview_url"]
+                if row["versions"] and (for_content or not row.get("preview_url")):
+                    latest = row["versions"][0]
+                    row["preview_url"] = latest["preview_url"]
+                    if for_content:
+                        row["number"] = latest["version"].number
             else:
                 row["video_key"] = "item:" + str(item.pk)
                 final = item.video.final_version
@@ -116,7 +119,7 @@ def content_outputs(post, user, membership, *, outputs=None, for_content=False):
                         "jrc_video:version_poster",
                         kwargs={"workspace_id": post.workspace_id, "post_id": post.pk, "version_id": thumbnail.pk},
                     )
-                if final:
+                if final and not for_content:
                     kwargs = {"workspace_id": post.workspace_id, "post_id": post.pk, "version_id": final.pk}
                     row.update(
                         number=final.number,
@@ -127,6 +130,10 @@ def content_outputs(post, user, membership, *, outputs=None, for_content=False):
                         row.update(
                             player_path=f"/projects/{project.ff_project_id}/assets/{item.video.ff_asset_id}?embed=1&version={final.ff_version_id}",
                         )
+                if for_content:
+                    latest = latest_first(item.video.versions.all(), "uploaded_at").first()
+                    if latest:
+                        row["number"] = latest.number
             entry["items"].append(row)
         rows.append(entry)
     return rows
@@ -186,7 +193,7 @@ def content_panel(post, user, membership, output, query, return_to):
             entry["can_final"] = (
                 group["can_edit"] and group["can_final"] and current["item"].final_image_id != entry["version"].pk
             )
-            entry["can_trash"] = group["can_trash"] and len(versions) > 1
+            entry["can_trash"] = group["can_trash"]
             entry["url"] = tab_query(
                 "content", output=output.pk, return_to=return_to, item=current["item"].pk, version=entry["version"].pk
             )
@@ -195,8 +202,14 @@ def content_panel(post, user, membership, output, query, return_to):
             versions[0] if versions else None,
         )
 
+    image_targets = []
+    if image and group["can_edit"]:
+        from apps.jrc_production.detail_navigation import enabled_outputs
+
+        image_targets = [other for other in enabled_outputs(post) if other.pk != output.pk and allows_carousel(other)]
     return {
         "media_group": group,
+        "image_targets": image_targets,
         "media_item": current,
         "image_version": image,
         "media_action": reverse(

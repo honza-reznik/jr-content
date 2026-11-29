@@ -49,11 +49,16 @@ def _json(handler):
     """Run ``handler`` and turn UploadError into a small JSON answer without internal details."""
 
     def run(request, *args, **kwargs):
+        from .version_actions import media_error
+
         try:
             result = handler(request, *args, **kwargs)
             return result if isinstance(result, HttpResponse) else JsonResponse(result)
         except UploadError as exc:
-            return JsonResponse({"error": str(exc)}, status=exc.status)
+            reason = str(exc)
+            return JsonResponse(
+                {"error": media_error(reason) if request.method == "POST" else reason}, status=exc.status
+            )
 
     run.__name__ = handler.__name__
     return run
@@ -158,9 +163,10 @@ def version_action(request, workspace_id, post_id, version_id):
     from .version_actions import change_version
 
     _, membership, post = _context(request, workspace_id, post_id)
-    action = _body(request).get("action")
+    body = _body(request)
+    action = body.get("action")
     try:
-        version = change_version(post, request.user, "video_version", version_id, action)
+        version = change_version(post, request.user, "video_version", version_id, action, name=body.get("name"))
     except ObjectDoesNotExist:
         raise UploadError("Version not found.", 404) from None
     except PermissionDenied as exc:
@@ -172,7 +178,7 @@ def version_action(request, workspace_id, post_id, version_id):
             "message": "Video version moved to Trash.",
             "undo": trash_ticket("video_version", post, version, membership),
         }
-    return {"message": "Video version made latest."}
+    return {"message": "Video version renamed." if action == "rename" else "Video version made latest."}
 
 
 @_secure
