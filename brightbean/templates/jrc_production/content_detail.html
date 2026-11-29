@@ -39,11 +39,11 @@
                 </form>
                 {% endif %}
                 <p role="status" aria-live="polite" data-detail-status class="mt-2 text-sm text-stone-500"></p>
-                <p class="mt-2 text-sm text-stone-500">Created {{ post.created_at|date:"M j, Y" }}{% if post.author %} by {{ post.author.display_name|default:post.author.email }}{% endif %}</p>
+                <p class="content-created mt-2 text-sm text-stone-500">Created {{ post.created_at|date:"M j, Y" }}{% if post.author %} by {{ post.author.display_name }}{% endif %}</p>
                 {% if can_delete %}
                 <form id="content-delete" class="mt-2" method="post" action="{% url 'composer:post_delete' workspace_id=workspace.id post_id=post.id %}" data-title="{{ post.title|default:'Untitled content' }}">{% csrf_token %}
                     <input type="hidden" name="landing" value="board">
-                    <button type="submit" class="text-sm font-medium text-red-700 underline-offset-2 hover:underline">Move to Trash</button>
+                    <button type="submit" class="content-delete-button text-sm font-medium text-red-700 underline-offset-2 hover:underline">Move to Trash</button>
                     <p class="mt-1 text-sm text-red-700" role="alert" data-delete-error hidden></p>
                 </form>
                 {% endif %}

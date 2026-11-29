@@ -51,7 +51,7 @@
       <div><dt>Channels:</dt> <dd>{% for variant in variants %}{% include "jrc_channels/icon.html" with account=variant.social_account %} {{ variant.output_title }} ({{ variant.get_status_display }}){% if not forloop.last %}, {% endif %}{% empty %}No channel{% endfor %}</dd></div>
       {% with timing=post.publication_timing %}{% if timing.at %}<div><dt>{% if timing.proposed %}Proposed{% else %}Planned{% endif %}:</dt> <dd>{{ timing.at|date:"M j, Y H:i T" }}</dd></div>{% endif %}{% endwith %}
       {% if post.category %}<div><dt>Category:</dt> <dd>{{ post.category.name }}</dd></div>{% endif %}
-      <div><dt>Created:</dt> <dd>{{ post.created_at|date:"M j, Y" }}{% if post.author %} by {{ post.author.name|default:post.author.email }}{% endif %}</dd></div>
+      <div><dt>Created:</dt> <dd>{{ post.created_at|date:"M j, Y" }}{% if post.author %} by {{ post.author.display_name }}{% endif %}</dd></div>
     </dl>
     <div class="ovc-actions">
       <a class="ovc-open" href="{% url 'jrc_production:content_detail' workspace_id=workspace.id post_id=post.id %}">Open in {{ workspace.name|truncatechars:30 }}</a>
@@ -80,13 +80,13 @@
   </section>
   <section aria-labelledby="ovc-discussion"><h2 id="ovc-discussion">Discussion</h2>
     {% if threads %}<ul class="ovc-list">{% for thread in threads %}<li class="ovc-comment">
-      <span class="ovc-sub">{{ thread.comment.author.name|default:thread.comment.author.email|default:"Former member" }} · {{ thread.comment.created_at|date:"M j, Y H:i" }} <span class="ovc-badge{% if thread.comment.visibility == 'internal' %} is-internal{% endif %}">{% if thread.comment.visibility == 'internal' %}Team only{% else %}Visible to client{% endif %}</span>{% if thread.comment.is_resolved %} <span class="ovc-badge">Resolved</span>{% endif %}{% if thread.comment.version_label %} <span class="ovc-badge">{{ thread.comment.version_label }}</span>{% endif %}</span>
+      <span class="ovc-sub">{{ thread.comment.author.display_name|default:"Former member" }} · {{ thread.comment.created_at|date:"M j, Y H:i" }} <span class="ovc-badge{% if thread.comment.visibility == 'internal' %} is-internal{% endif %}">{% if thread.comment.visibility == 'internal' %}Team only{% else %}Visible to client{% endif %}</span>{% if thread.comment.is_resolved %} <span class="ovc-badge">Resolved</span>{% endif %}{% if thread.comment.version_label %} <span class="ovc-badge">{{ thread.comment.version_label }}</span>{% endif %}</span>
       <p class="ovc-text">{{ thread.comment.body }}</p>
-      {% if thread.replies %}<div class="ovc-replies">{% for reply in thread.replies %}<div><span class="ovc-sub">{{ reply.author.name|default:reply.author.email|default:"Former member" }} · {{ reply.created_at|date:"M j, Y H:i" }}{% if reply.version_label %} · {{ reply.version_label }}{% endif %}</span><p class="ovc-text">{{ reply.body }}</p></div>{% endfor %}</div>{% endif %}
+      {% if thread.replies %}<div class="ovc-replies">{% for reply in thread.replies %}<div><span class="ovc-sub">{{ reply.author.display_name|default:"Former member" }} · {{ reply.created_at|date:"M j, Y H:i" }}{% if reply.version_label %} · {{ reply.version_label }}{% endif %}</span><p class="ovc-text">{{ reply.body }}</p></div>{% endfor %}</div>{% endif %}
     </li>{% endfor %}</ul>{% else %}<p class="ovc-none">No comments yet.</p>{% endif %}
   </section>
   <section aria-labelledby="ovc-history"><h2 id="ovc-history">Stage history</h2>
-    {% if stage_changes %}<ul class="ovc-list">{% for change in stage_changes %}<li>{{ change.created_at|date:"M j, Y H:i" }} · {{ change.get_from_stage_display }} → {{ change.get_to_stage_display }}{% if change.user %} · <span class="ovc-sub">{{ change.user.name|default:change.user.email }}</span>{% endif %}</li>{% endfor %}</ul>{% else %}<p class="ovc-none">No stage changes yet.</p>{% endif %}
+    {% if stage_changes %}<ul class="ovc-list">{% for change in stage_changes %}<li>{{ change.created_at|date:"M j, Y H:i" }} · {{ change.get_from_stage_display }} → {{ change.get_to_stage_display }}{% if change.user %} · <span class="ovc-sub">{{ change.user.display_name }}</span>{% endif %}</li>{% endfor %}</ul>{% else %}<p class="ovc-none">No stage changes yet.</p>{% endif %}
   </section>
 </div>
 {% endtimezone %}

@@ -133,7 +133,7 @@ TRASH_TYPES = {
 }
 
 
-def trash_ticket(kind, post, item, membership):
+def trash_ticket(kind, post, item, membership, *, clears_date=False):
     if not can_manage_trash(membership, post):
         return None
     return {
@@ -141,7 +141,13 @@ def trash_ticket(kind, post, item, membership):
         "token": undo_token(
             "trash",
             membership.user,
-            {"kind": kind, "post": str(post.pk), "id": str(item.pk), "date": item.trashed_at.isoformat()},
+            {
+                "kind": kind,
+                "post": str(post.pk),
+                "id": str(item.pk),
+                "date": item.trashed_at.isoformat(),
+                "clears_date": clears_date,
+            },
         ),
     }
 
@@ -173,6 +179,8 @@ def restore_trashed(user, token, *, expected=None):
     if row is None or row["date"].isoformat() != change["date"]:
         raise ValidationError("This item has changed since it was moved to Trash. Check its current state.")
     notice = manager(row["id"], user)
+    if kind == "content" and change.get("clears_date"):
+        return "Content restored from Trash without a publication schedule."
     message = f"{label} restored from Trash."
     return f"{message} {notice}" if kind == "video_version" and notice else message
 

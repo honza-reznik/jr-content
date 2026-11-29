@@ -132,7 +132,10 @@
           cancelLabel: "Keep current stage",
           danger: false,
         });
-        if (!accepted) continue;
+        if (!accepted) {
+          row.dismissed = true;
+          continue;
+        }
         const item = { ...items.find(item => item.id === row.id), moves: [choice.stage] };
         const params = NEEDS_WINDOW.has(choice.stage)
           ? await new Promise(resolve => {
@@ -140,7 +143,10 @@
             else openAction([item], choice.stage, "move", resolve);
           })
           : { stage: choice.stage };
-        if (!params) continue;
+        if (!params) {
+          row.dismissed = true;
+          continue;
+        }
         const retried = await send([item], "move", params);
         if (retried?.length) rows[index] = retried[0];
       }

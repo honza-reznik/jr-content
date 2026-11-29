@@ -2903,14 +2903,17 @@ def post_delete(request, workspace_id, post_id):
         from apps.jrc_production.trash_views import trash_message, trash_ticket
 
         try:
-            post = trash_content(post, request.user)
+            post, clears_date = trash_content(post, request.user)
         except PermissionDenied as exc:
             return _deletion_forbidden(request, str(exc))
         except ValidationError as exc:
             return JsonResponse({"error": " ".join(exc.messages)}, status=409)
         message = "Content moved to Trash. You can restore it from the content board."
         membership = effective_workspace_membership(request.user, workspace)
-        notice = trash_message(message, trash_ticket("content", post, post, membership))
+        ticket = trash_ticket("content", post, post, membership, clears_date=clears_date)
+        if ticket and clears_date:
+            message = "Content moved to Trash. Undo will restore it without its scheduled publication date."
+        notice = trash_message(message, ticket)
 
     return deletion_response(request, workspace, message, leave_page=not account_id, notice=notice)
 

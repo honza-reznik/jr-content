@@ -6,7 +6,7 @@ Context: week_days, week_slots, workspace.
 {% include "calendar/partials/mobile_agenda.html" %}
 <div class="calendar-desktop-grid calendar-time-grid bg-white" style="animation: slideUp 200ms cubic-bezier(0.16,1,0.3,1) both;">
     <!-- Day headers -->
-    <div class="grid grid-cols-[72px_repeat(7,minmax(0,1fr))] border-b border-stone-200 sticky top-0 bg-white z-10">
+    <div class="grid grid-cols-[72px_repeat(7,minmax(0,1fr))] calendar-week-heading border-b border-stone-200 bg-white">
         <div class="border-r border-stone-200"></div>
         {% for day in week_days %}
         <div class="px-2 py-2 text-center border-r border-stone-200 last:border-r-0 {% if day == today %}bg-accent-50{% endif %}">

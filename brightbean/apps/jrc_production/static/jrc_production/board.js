@@ -13,7 +13,7 @@
   let busy = false;
 
   function report(rows, summary) {
-    const failures = rows.filter(row => !row.ok);
+    const failures = rows.filter(row => !row.ok && !row.dismissed);
     if (failures.length) {
       ui.toast({
         title: failures.length === 1 ? `Not changed: ${failures[0].title}` : `${plural(failures.length, 'item')} not changed`,
@@ -183,19 +183,22 @@
     if (!await ui.confirm(question, { title: 'Move to Trash', confirmLabel: 'Move to Trash' })) return;
     const rows = await send(items, 'trash');
     if (!rows) return;
-    const moved = rows.filter(row => row.ok).map(row => ({ id: row.id, title: row.title, token: row.trash_undo }));
+    const moved = rows.filter(row => row.ok);
     if (rows.some(row => !row.ok)) report(rows.filter(row => !row.ok));
     if (!moved.length) return;
     removeCards(moved.map(entry => entry.id));
-    const reversible = moved.filter(entry => entry.token);
+    const reversible = moved.filter(row => row.trash_undo);
     ui.toast({
       title: `${plural(moved.length, 'item')} moved to Trash`,
+      body: reversible.some(row => row.clears_publication_date)
+        ? 'Undo will restore content without its scheduled publication date.' : '',
       tone: 'success',
       actions: reversible.length ? [{ label: 'Undo', async run() {
-        const back = await send(reversible, 'restore');
+        const back = await send(reversible.map(row => ({ id: row.id, title: row.title, token: row.trash_undo })), 'restore');
         if (!back) throw new Error('Wait for the current action to finish and try again.');
         const restored = back.filter(row => row.ok).length;
-        if (restored) reloadWith(back, `${plural(restored, 'item')} restored from Trash`); else report(back);
+        if (restored) reloadWith(back, restored > 1 ? `${restored} items restored from Trash` : undefined);
+        else report(back);
       } }] : [],
     });
   }

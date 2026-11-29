@@ -22,7 +22,7 @@
             {% else %}<span class="calendar-slot-state">Open</span>{% endif %}
         </div>
         {% endfor %}
-        {% if not day.all_posts and not day.events and not day.slots %}<p class="calendar-agenda-note">No scheduled content</p>{% endif %}
+        {% if not day.events and not day.slots %}<p class="calendar-agenda-note calendar-agenda-empty">No scheduled content</p>{% endif %}
     </section>
     {% endfor %}
 </section>
