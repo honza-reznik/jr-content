@@ -201,8 +201,8 @@
   list?.addEventListener("pointerdown", event => {
     ignorePreviewClick = false;
     const grip = event.target.closest("[data-item-grip]");
-    const handle = grip || (event.pointerType === "mouse" && event.target.closest(".jrc-media-thumb"));
-    const item = handle && handle.closest("[data-item]");
+    const handle = grip || (event.pointerType === "mouse" ? event.target.closest(".jrc-media-thumb") : null);
+    const item = handle?.closest("[data-item]");
     if (!item?.querySelector("[data-item-grip]") || busy || !event.isPrimary || event.button !== 0) return;
     if (grip) event.preventDefault();
     handle.setPointerCapture(event.pointerId);
@@ -213,8 +213,9 @@
     ignorePreviewClick = false;
   }, {capture: true});
   list?.addEventListener("pointermove", event => {
-    if (!pointer || pointer.id !== event.pointerId || Math.abs(pointer.x - event.clientX) < 6) return;
+    if (!pointer || pointer.id !== event.pointerId || (!ignorePreviewClick && Math.abs(pointer.x - event.clientX) < 6)) return;
     ignorePreviewClick = true;
+    pointer.item.setAttribute("data-item-dragging", "");
     const bounds = list.getBoundingClientRect();
     if (event.clientX < bounds.left + 30) list.scrollLeft -= 14;
     if (event.clientX > bounds.right - 30) list.scrollLeft += 14;
@@ -227,6 +228,7 @@
     if (!pointer || pointer.id !== event.pointerId) return;
     const {item, target} = pointer;
     pointer = null;
+    item.removeAttribute("data-item-dragging");
     target?.removeAttribute("data-item-drop");
     if (event.type === "pointerup" && target) {
       const forward = !!(item.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING);

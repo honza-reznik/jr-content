@@ -5,9 +5,13 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import pytest
+from background_task.models import Task
+from botocore.exceptions import ClientError
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
+from django.db import DatabaseError
 from django.http import HttpResponse
 from django.template.loader import render_to_string
 from django.urls import reverse
@@ -21,6 +25,7 @@ from apps.jrc_storage import views as files
 from apps.jrc_texts.models import TextDocument, TextVersion
 from apps.jrc_thumbnails import services
 from apps.jrc_thumbnails.models import ChannelThumbnail
+from apps.jrc_thumbnails.tasks import render_thumbnail_previews
 from apps.jrc_video.models import VideoAccount, VideoAsset, VideoVersion
 from apps.members.models import CustomRole, WorkspaceMembership
 from apps.workspaces.models import Workspace
@@ -64,7 +69,7 @@ def gateway(monkeypatch):
 
 @pytest.fixture
 def stored_gateway(monkeypatch):
-    """The private file gateway reading what the storage really holds (previews stored on request)."""
+    """The private file gateway reading the stored derivatives."""
     from django.core.files.storage import default_storage
 
     client = Mock()
@@ -664,7 +669,7 @@ def test_small_preview_follows_exif_orientation_and_flattens_transparency(post, 
 
 
 def test_failed_preview_keeps_upload_and_points_to_resized_preview(client, post, variant, user, monkeypatch):
-    def broken(_file):
+    def broken(_file, *, max_side):
         raise OSError("cannot decode")
 
     monkeypatch.setattr(services, "generate_small_image", broken)
@@ -675,6 +680,44 @@ def test_failed_preview_keeps_upload_and_points_to_resized_preview(client, post,
     content = client.get(detail(post), {"tab": "publish"}).content
     assert f'src="{url("preview", post, variant, thumbnail)}"'.encode() in content
     assert f'src="{thumbnail.image.url}"'.encode() not in content
+
+
+def test_failed_large_preview_preserves_original_and_small_preview(post, variant, user, monkeypatch):
+    save = default_storage.save
+
+    def fail_large_preview(name, content, **kwargs):
+        if name.endswith("-preview.jpg"):
+            raise ClientError({"Error": {"Code": "ServiceUnavailable"}}, "PutObject")
+        return save(name, content, **kwargs)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(default_storage, "save", fail_large_preview)
+        thumbnail = upload(post, variant, user, image_upload(size=(1920, 1080)))
+    thumbnail.refresh_from_db()
+    assert default_storage.exists(thumbnail.image.name)
+    assert default_storage.exists(thumbnail.small_image.name)
+    assert not thumbnail.preview_image
+    render_thumbnail_previews.now(str(thumbnail.pk))
+    thumbnail.refresh_from_db()
+    assert default_storage.exists(thumbnail.preview_image.name)
+
+
+def test_failed_thumbnail_database_write_removes_stored_files(post, variant, user, monkeypatch):
+    save = default_storage.save
+    stored = []
+
+    def record_save(name, content, **kwargs):
+        saved = save(name, content, **kwargs)
+        stored.append(saved)
+        return saved
+
+    monkeypatch.setattr(default_storage, "save", record_save)
+    monkeypatch.setattr(ChannelThumbnail, "save", Mock(side_effect=DatabaseError("version write failed")))
+    with pytest.raises(DatabaseError, match="version write failed"):
+        upload(post, variant, user)
+    assert len(stored) == 3
+    assert not any(default_storage.exists(name) for name in stored)
+    assert not ChannelThumbnail.objects.filter(platform_post=variant).exists()
 
 
 # P2-B29: thumbnails have their own tab, per-version conversations and reversible deletion.
@@ -994,7 +1037,10 @@ def test_legacy_thumbnail_preview_stays_small_and_keeps_original(client, post, v
     thumbnail = upload(post, variant, user, image_upload(size=(1920, 1080)))
     thumbnail.small_image.delete()
     client.force_login(user)
-    response = client.get(url("preview", post, variant, thumbnail))
+    address = url("preview", post, variant, thumbnail)
+    assert client.get(address).status_code == 503
+    render_thumbnail_previews.now(str(thumbnail.pk))
+    response = client.get(address)
     assert response.status_code == 200
     with streamed_image(response) as preview:
         assert preview.format == "JPEG"
@@ -1020,6 +1066,8 @@ def test_thumbnail_lightbox_uses_larger_derivative(client, post, variant, user, 
     assert f'src="{thumbnail.small_image.url}"'.encode() in content
     assert thumbnail.image.url.encode() not in content
     if legacy:
+        assert client.get(preview_url).status_code == 503
+        render_thumbnail_previews.now(str(thumbnail.pk))
         response = client.get(preview_url)
         assert response.status_code == 200
         with streamed_image(response) as preview:
@@ -1068,41 +1116,40 @@ def test_comment_badge_and_version_read_open_the_bounded_preview(client, post, v
     assert client.get(badge).json()["image"] == url("preview", post, variant, thumbnail) + "?size=large"
 
 
-@pytest.mark.parametrize("large", [False, True])
-def test_missing_preview_is_stored_once_and_then_served_by_the_gateway(
-    client, post, variant, user, stored_gateway, monkeypatch, large
-):
+def test_missing_previews_share_one_worker_job_then_use_the_gateway(client, post, variant, user, stored_gateway):
     thumbnail = upload(post, variant, user, image_upload(size=(2000, 1000)))
-    field = "preview_image" if large else "small_image"
-    getattr(thumbnail, field).delete()
-    decoded = []
-    real = services.generate_small_image
-    monkeypatch.setattr(
-        services, "generate_small_image", lambda *a, **k: decoded.append(k.get("max_side")) or real(*a, **k)
-    )
+    thumbnail.small_image.delete()
+    thumbnail.preview_image.delete()
     client.force_login(user)
-    address = url("preview", post, variant, thumbnail) + ("?size=large" if large else "")
-    for _ in range(2):
-        response = client.get(address)
+    address = url("preview", post, variant, thumbnail)
+    large_address = address + "?size=large"
+    with patch.object(services, "generate_small_image", side_effect=AssertionError("decode inside HTTP")):
+        for path in (address, large_address, address):
+            response = client.get(path)
+            assert response.status_code == 503
+            assert response["Retry-After"] == "5"
+            assert response["Cache-Control"] == "private, no-store"
+    [task] = Task.objects.filter(task_name=render_thumbnail_previews.name)
+    args, kwargs = task.params()
+    render_thumbnail_previews.now(*args, **kwargs)
+    assert stored_gateway.leases == []
+    thumbnail.refresh_from_db()
+    for path, large in ((address, False), (large_address, True)):
+        response = client.get(path)
         assert response.status_code == 200
         assert response["Cache-Control"] == "private, no-store"
         assert response["X-Content-Type-Options"] == "nosniff"
         with streamed_image(response) as preview:
             assert max(preview.size) == (services.PREVIEW_IMAGE_MAX_SIDE if large else services.SMALL_IMAGE_MAX_SIDE)
-    # Decoded once, under the transfer budget for previews; the second request only reads the stored file.
-    assert decoded == [services.PREVIEW_IMAGE_MAX_SIDE if large else services.SMALL_IMAGE_MAX_SIDE]
-    assert stored_gateway.leases[0] is True and all(stored_gateway.leases)
-    thumbnail.refresh_from_db()
-    assert getattr(thumbnail, field).name.endswith(f"{thumbnail.pk}-{'preview' if large else 'small'}.jpg")
-    # The templates now point at the stored file through the gateway.
-    assert services.preview_url(thumbnail, large=large) == getattr(thumbnail, field).url
+        field = services.derivative_field(large=large)
+        assert services.preview_url(thumbnail, large=large) == getattr(thumbnail, field).url
+    assert stored_gateway.leases == [True, True]
 
 
-def test_missing_preview_respects_the_transfer_budget(client, post, variant, user, monkeypatch):
+def test_stored_preview_respects_the_transfer_budget(client, post, variant, user, stored_gateway, monkeypatch):
     from apps.jrc_storage.limits import TransferUnavailableError
 
     thumbnail = upload(post, variant, user)
-    thumbnail.small_image.delete()
 
     def refused(user, *, preview=False):
         raise TransferUnavailableError(429)
@@ -1116,32 +1163,15 @@ def test_missing_preview_respects_the_transfer_budget(client, post, variant, use
     assert response["Cache-Control"] == "private, no-store"
 
 
-def test_missing_preview_falls_back_to_the_rendered_jpeg_only_if_storage_refuses(
-    client, post, variant, user, stored_gateway, monkeypatch
-):
-    thumbnail = upload(post, variant, user, image_upload(size=(1000, 500)))
-    thumbnail.small_image.delete()
-    monkeypatch.setattr(services, "store_previews", Mock(side_effect=OSError("storage down")))
-    client.force_login(user)
-    response = client.get(url("preview", post, variant, thumbnail))
-    assert response.status_code == 200
-    assert response["Content-Type"] == "image/jpeg"
-    assert response["Cache-Control"] == "private, no-store"
-    assert response["Content-Security-Policy"] == "sandbox; default-src 'none'"
-    with streamed_image(response) as preview:
-        assert preview.size == (480, 240)
-    thumbnail.refresh_from_db()
-    assert not thumbnail.small_image
-    stored_gateway.head_object.assert_not_called()
-
-
-def test_preview_of_unreadable_original_or_trashed_output_is_not_found(client, post, variant, user, stored_gateway):
+def test_worker_reports_corrupt_original_and_trashed_output_stays_hidden(client, post, variant, user):
     thumbnail = upload(post, variant, user)
     thumbnail.small_image.delete()
     client.force_login(user)
     with thumbnail.image.open("wb") as stored:
         stored.write(b"not an image any more")
-    assert client.get(url("preview", post, variant, thumbnail)).status_code == 404
+    assert client.get(url("preview", post, variant, thumbnail)).status_code == 503
+    with pytest.raises(OSError):
+        render_thumbnail_previews.now(str(thumbnail.pk))
     PlatformPost.objects.filter(pk=variant.pk).update(trashed_at=timezone.now())
     assert client.get(url("preview", post, variant, thumbnail)).status_code == 404
 

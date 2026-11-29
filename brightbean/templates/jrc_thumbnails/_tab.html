@@ -1,11 +1,9 @@
 {% load version_comments %}
 <section data-thumbnail-tab>
-    <p class="mt-1 text-sm text-stone-500">One thumbnail for each video output. The latest version is used for publishing. Thumbnails do not need approval.</p>
     {% if selected %}
     <div id="thumbnail-{{ selected.pk }}" data-channel-thumbnail>
-        <h3 class="thumbnail-output-title">{{ selected.output_title }}</h3>
         {% if can_upload %}
-        <form method="post" action="{{ upload_url }}" enctype="multipart/form-data" data-thumbnail-add-form class="jrc-media-add-bar">
+        <form method="post" action="{{ upload_url }}" enctype="multipart/form-data" data-thumbnail-add-form class="jrc-media-strip-actions">
             {% csrf_token %}<input type="hidden" name="tab" value="thumbnails">
             <button type="button" data-thumbnail-add class="jrc-media-primary">+ Add</button>
             <input type="file" name="image" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple data-thumbnail-add-input hidden{% if upload_error %} aria-invalid="true"{% endif %}>
@@ -17,6 +15,8 @@
             </div>
         </div>
         {% endif %}
+        <p class="mt-1 text-sm text-stone-500">One thumbnail for each video output. The latest version is used for publishing. Thumbnails do not need approval.</p>
+        <h3 class="thumbnail-output-title">{{ selected.output_title }}</h3>
         {% if active %}
         <div class="script-layout">
             <aside class="script-sidebar script-versions" aria-label="Thumbnail versions">
@@ -55,6 +55,7 @@
         </div>
         <dialog class="jrc-media-dialog thumbnail-lightbox" data-thumbnail-lightbox aria-label="Thumbnail preview">
             <form method="dialog"><button class="jrc-media-button" autofocus>Close</button></form>
+            <p role="status" data-thumbnail-preview-status></p>
             <img alt="">
         </dialog>
         {% else %}<p class="thumbnail-empty">No thumbnail yet.</p>{% endif %}

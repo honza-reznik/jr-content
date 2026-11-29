@@ -10,7 +10,6 @@ from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.views.decorators.http import require_GET, require_POST
-from PIL import Image
 
 from apps.approvals.edits import review_return_notice
 from apps.composer.models import PlatformPost, Post
@@ -135,6 +134,8 @@ def latest(request, workspace_id, post_id, platform_post_id, thumbnail_id):
 def preview(request, workspace_id, post_id, platform_post_id, thumbnail_id):
     from apps.jrc_storage import views as files
 
+    from .tasks import queue_missing_preview
+
     workspace, _, post, variant = _context(request, workspace_id, post_id, platform_post_id)
     # Same visibility as the file gateway, checked before any original is read.
     if post.trashed_at or variant.trashed_at:
@@ -143,23 +144,9 @@ def preview(request, workspace_id, post_id, platform_post_id, thumbnail_id):
     large = request.GET.get("size") == "large"
     field = services.derivative_field(large=large)
     if not getattr(thumbnail, field):
-        # Rows from before the preview existed (until ``backfill_thumbnail_previews`` runs) or whose preview
-        # failed at upload: decode the original once, under the same transfer budget as a file read.
-        try:
-            release = files.acquire(request.user, preview=True)
-        except files.TransferUnavailableError as exc:
-            return files._headers(HttpResponse(status=exc.status, headers={"Retry-After": "60"}))
-        try:
-            thumbnail, unstored = services.ensure_preview(thumbnail, large=large)
-            if unstored is not None:
-                # Only when the storage refused the new file: send the rendered JPEG this once.
-                return files._headers(HttpResponse(unstored.read(), content_type="image/jpeg"))
-        except ChannelThumbnail.DoesNotExist as exc:
-            raise Http404 from exc
-        except (OSError, ValueError, Image.DecompressionBombError) as exc:
-            raise Http404 from exc
-        finally:
-            release()
+        thumbnail = queue_missing_preview(thumbnail.pk, field)
+        if thumbnail is None or not getattr(thumbnail, field):
+            return files._headers(HttpResponse(status=503, headers={"Retry-After": "5"}))
     return files.stored_file(request, getattr(thumbnail, field).name, workspace=workspace)
 
 

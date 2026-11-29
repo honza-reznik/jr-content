@@ -67,7 +67,7 @@ def change_version(post, user, kind, version_id, action, *, output_id=None, name
     if action == "trash":
         if not can_move_to_trash(post, membership):
             raise PermissionDenied("You cannot move versions to Trash.")
-    elif action in {"latest", "rename"}:
+    elif isinstance(action, str) and action in {"latest", "rename"}:
         if not can_upload(post, membership):
             raise PermissionDenied("You cannot edit versions.")
     else:

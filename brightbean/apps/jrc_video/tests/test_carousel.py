@@ -738,6 +738,34 @@ def test_content_names_scope_and_image_version_guard(client, output, setup, user
     assert video.name == ""
 
 
+def test_refused_image_menu_action_keeps_version_and_shows_reason(client, output, setup, user):
+    first = carousel.upload_image(setup, output, user, image())
+    current = carousel.upload_image(setup, output, user, image("second.png"), item_id=first.item_id)
+    client.force_login(make_user(setup.workspace, "carousel-client@example.invalid", "client"))
+    response = client.post(
+        action_url(setup, output), {"action": "latest", "item": first.item_id, "version": first.pk}, follow=True
+    )
+    assert response.status_code == 200
+    landing, status = response.redirect_chain[-1]
+    assert status == 302
+    assert f"item={first.item_id}&version={first.pk}" in landing
+    assert b"Cannot be done: you cannot edit versions." in response.content
+    assert first.item.image_versions.first().pk == current.pk
+    first.refresh_from_db()
+    assert first.made_latest_at is None
+
+
+@pytest.mark.parametrize("invalid_action", [[], {"action": "trash"}])
+def test_rejects_non_string_video_version_action(client, output, setup, user, invalid_action):
+    asset = VideoAsset.objects.create(platform_post=output, ff_asset_id=uuid.uuid4())
+    version = VideoVersion.objects.create(video=asset, number=1, ff_version_id=uuid.uuid4(), status="ready")
+    client.force_login(user)
+    endpoint = url("version_action", setup.workspace, setup, ("version_id", version.pk))
+    response = post_json(client, endpoint, {"action": invalid_action})
+    assert response.status_code == 409
+    assert response.json()["error"] == "Cannot be done: choose a version action."
+
+
 def test_copy_image_uses_only_eligible_formats_and_keeps_source(client, output, setup, user):
     from apps.composer.output_formats import OutputFormat
     from apps.jrc_channels.services import create_manual_channel

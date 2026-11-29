@@ -150,7 +150,7 @@
       row.dataset.actionUrl = v.action_url;
       row.dataset.versionName = v.name || "";
       row.dataset.name = v.filename; row.dataset.size = String(v.size_bytes);
-      row.querySelector("[data-version-title]").textContent = v.name || "v" + v.number;
+      row.querySelector("[data-version-title]").textContent = (v.name || "v" + v.number) + (index === 0 ? " · Latest" : "");
       row.querySelector("[data-version-meta]").textContent = [v.filename, v.uploaded_by, v.uploaded_at, v.duration, v.resolution].filter(Boolean).join(" · ");
       var copied = row.querySelector("[data-video-copied]");
       copied.textContent = v.copied_from
@@ -159,13 +159,15 @@
       var download = row.querySelector("[data-video-download]");
       if (v.download_url) download.href = v.download_url;
       else download.removeAttribute("href");
-      show(download, !!v.download_url);
+      download.hidden = !v.download_url;
       var makeLatest = c.can_upload && index > 0 && v.status === "ready";
-      show(row.querySelector("[data-video-rename]"), c.can_upload);
-      show(row.querySelector("[data-video-latest]"), makeLatest);
-      show(row.querySelector("[data-video-trash]"), !!v.can_trash);
-      show(row.querySelector("[data-video-reuse]"), !!v.can_reuse);
-      show(row.querySelector("[data-video-menu]"), !!(c.can_upload || v.download_url || makeLatest || v.can_trash || v.can_reuse));
+      row.querySelector("[data-video-rename]").hidden = !c.can_upload;
+      row.querySelector("[data-video-latest]").hidden = !makeLatest;
+      row.querySelector("[data-video-trash]").hidden = !v.can_trash;
+      row.querySelector("[data-video-reuse]").hidden = !v.can_reuse;
+      var menu = row.querySelector("[data-video-menu]");
+      menu.hidden = !(c.can_upload || v.download_url || v.can_trash || v.can_reuse);
+      if (menu.hidden) menu.querySelector(":popover-open")?.hidePopover();
       var status = row.querySelector("[data-video-status]");
       status.textContent = v.status === "ready" ? "" : v.status_label;
       show(status, v.status !== "ready");

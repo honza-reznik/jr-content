@@ -42,6 +42,7 @@ def action(request, workspace_id, post_id, platform_post_id):
     output = get_object_or_404(post.platform_posts, pk=platform_post_id)
     notice = ""
     item_id = request.POST.get("item") or None
+    version_id = request.POST.get("version") or None
     operation = request.POST.get("action")
     async_reorder = operation == "reorder" and request.headers.get("Accept") == "application/json"
     async_trash = operation == "trash" and request.headers.get("Accept") == "application/json"
@@ -52,9 +53,7 @@ def action(request, workspace_id, post_id, platform_post_id):
             if async_edit:
                 return HttpResponse(status=204)
         elif operation == "copy_image":
-            version = carousel.copy_image(
-                post, output, request.user, request.POST.get("version"), request.POST.get("target")
-            )
+            version = carousel.copy_image(post, output, request.user, version_id, request.POST.get("target"))
             messages.success(request, "Image added to the selected format.")
             return redirect(detail(request, post, output_id=version.item.platform_post_id, item_id=version.item_id))
         elif operation == "image":
@@ -79,7 +78,7 @@ def action(request, workspace_id, post_id, platform_post_id):
             messages.success(request, trash_message("Item moved to Trash.", ticket))
             return redirect(detail(request, post, output_id=output.pk, item_id=item_id))
         elif operation == "final":
-            carousel.change_items(post, output, request.user, final_image_id=request.POST.get("version"))
+            carousel.change_items(post, output, request.user, final_image_id=version_id)
         elif operation in {"latest", "trash_version", "rename_version"}:
             from apps.jrc_production.trash_views import trash_message, trash_ticket
 
@@ -89,7 +88,7 @@ def action(request, workspace_id, post_id, platform_post_id):
                 post,
                 request.user,
                 "image_version",
-                request.POST.get("version"),
+                version_id,
                 {"trash_version": "trash", "rename_version": "rename"}.get(operation, operation),
                 output_id=output.pk,
                 name=request.POST.get("name"),
@@ -113,12 +112,16 @@ def action(request, workspace_id, post_id, platform_post_id):
     except PermissionDenied as exc:
         if async_edit:
             return JsonResponse({"error": media_error(str(exc))}, status=403)
-        raise PermissionDenied(media_error(str(exc))) from exc
+        if operation == "image":
+            raise
+        messages.error(request, media_error(str(exc)))
+        return redirect(detail(request, post, output_id=output.pk, item_id=item_id, version_id=version_id))
     except (ValidationError, ObjectDoesNotExist, ValueError) as exc:
         error = " ".join(exc.messages) if isinstance(exc, ValidationError) else "Item not found. Reload and try again."
         if async_edit:
             return JsonResponse({"error": media_error(error)}, status=400)
         messages.error(request, media_error(error))
+        return redirect(detail(request, post, output_id=output.pk, item_id=item_id, version_id=version_id))
     else:
         messages.success(
             request,

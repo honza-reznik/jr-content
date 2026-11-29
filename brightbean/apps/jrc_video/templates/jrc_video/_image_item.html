@@ -76,6 +76,7 @@
                         {% if image_targets %}
                         <form method="post" action="{{ media_action }}" class="jrc-media-copy">
                             {% csrf_token %}
+                            <input type="hidden" name="item" value="{{ media_item.item.pk }}">
                             <input type="hidden" name="version" value="{{ entry.version.pk }}">
                             <label>Format <select name="target">{% for target in image_targets %}<option value="{{ target.pk }}">{{ target.output_title }}</option>{% endfor %}</select></label>
                             <button name="action" value="copy_image">Add to other format</button>

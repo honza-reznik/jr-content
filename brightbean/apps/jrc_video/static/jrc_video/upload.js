@@ -389,7 +389,7 @@
     var version = source && source.versions.filter(function (v) { return v.id === versionId; })[0];
     if (!version) return;
     reuseSource = { card: card, version: version };
-    reuseDialog.querySelector("[data-reuse-source]").textContent = "v" + version.number + " · " + source.label;
+    reuseDialog.querySelector("[data-reuse-source]").textContent = (version.name || "v" + version.number) + " · " + source.label;
     var list = reuseDialog.querySelector("[data-reuse-targets]");
     list.textContent = "";
     var outputKeys = new Set();

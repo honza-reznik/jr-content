@@ -60,6 +60,40 @@ document.querySelectorAll("[data-thumbnail-trash]").forEach((form) => {
     if (!root) return;
     window.jrcMedia.bindMenus(root);
     const dialog = root.querySelector("[data-thumbnail-lightbox]");
+    const previewStatus = dialog?.querySelector("[data-thumbnail-preview-status]");
+    let stopPreviewRetry;
+
+    // A missing derivative can be queued by its first request. Try again for a
+    // few seconds while the worker prepares it.
+    function retryPreview(image, status) {
+        let retries = 0;
+        let timer;
+        const stop = () => {
+            clearTimeout(timer);
+            image.removeEventListener("load", loaded);
+            image.removeEventListener("error", failed);
+        };
+        const loaded = () => {
+            if (status) status.textContent = "";
+            stop();
+        };
+        const failed = () => {
+            if (status) status.textContent = retries < 2 ? "Preparing preview…" : "Preview unavailable.";
+            if (retries === 2) return stop();
+            retries += 1;
+            timer = setTimeout(() => {
+                if (image.isConnected) image.src = image.src;
+                else stop();
+            }, 3000);
+        };
+        image.addEventListener("load", loaded);
+        image.addEventListener("error", failed);
+        return stop;
+    }
+
+    const smallImage = root.querySelector("[data-thumbnail-image]");
+    if (smallImage) retryPreview(smallImage);
+    dialog?.addEventListener("close", () => stopPreviewRetry?.());
     root.addEventListener("click", event => {
         const trigger = event.target.closest("[data-thumbnail-preview]");
         // Without the dialog (no active version) a link still opens the preview on its own.
@@ -68,6 +102,9 @@ document.querySelectorAll("[data-thumbnail-trash]").forEach((form) => {
         const menu = trigger.closest(":popover-open");
         if (menu) menu.hidePopover();
         const image = dialog.querySelector("img");
+        stopPreviewRetry?.();
+        previewStatus.textContent = "";
+        stopPreviewRetry = retryPreview(image, previewStatus);
         image.src = trigger.dataset.src;
         image.alt = trigger.dataset.alt || trigger.querySelector("img")?.alt || "";
         dialog.showModal();
