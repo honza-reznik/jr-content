@@ -546,6 +546,26 @@ def test_calendar_date_uses_the_rendered_timezone_and_refuses_missing_dst_time(c
 
 
 @pytest.mark.django_db
+def test_past_month_drop_reports_past_day_before_resolving_missing_dst_time(client, workspace, user, outputs):
+    _, reel, _ = outputs
+    tz = ZoneInfo("Europe/Prague")
+    source = datetime(2035, 3, 27, 2, 30, tzinfo=tz)
+    reel.proposed_publish_at = source
+    reel.save(update_fields=["proposed_publish_at"])
+    now = datetime(2035, 3, 26, 10, tzinfo=tz).astimezone(ZoneInfo("UTC"))
+    with patch("django.utils.timezone.now", return_value=now):
+        client.force_login(user)
+        response = client.post(
+            reverse("calendar:reschedule", args=[workspace.pk]),
+            {"platform_post_id": reel.pk, "date_only": "1", "new_date": "2035-03-25", "timezone": tz.key},
+        )
+    assert response.status_code == 400
+    assert response.json()["error"] == "Can't move to 2035-03-25 – the date is in the past."
+    reel.refresh_from_db()
+    assert reel.proposed_publish_at == source
+
+
+@pytest.mark.django_db
 def test_published_output_can_correct_its_past_publication_date_and_undo(client, workspace, user, outputs):
     post, reel, _ = outputs
     client.force_login(user)
@@ -677,6 +697,40 @@ def _publish(output, when):
     output.published_at = when
     output.save(update_fields=["status", "published_at"])
     ManualPublication.objects.create(platform_post=output, published_at=when)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("matching_schedule", [False, True])
+def test_client_header_links_only_to_an_editable_plan_matching_the_displayed_date(
+    client, workspace, user, outputs, matching_schedule
+):
+    post, published, scheduled = outputs
+    WorkspaceMembership.objects.filter(workspace=workspace, user=user).update(workspace_role="client")
+    client.force_login(user)
+    actual = timezone.now() - timedelta(days=1)
+    old_plan = actual - timedelta(hours=3)
+    _publish(published, actual)
+    published.scheduled_at = old_plan
+    published.save(update_fields=["scheduled_at"])
+    scheduled.status = PlatformPost.Status.SCHEDULED
+    scheduled.scheduled_at = old_plan if matching_schedule else timezone.now() + timedelta(days=3)
+    scheduled.save(update_fields=["status", "scheduled_at"])
+
+    detail = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
+    header = client.get(detail, {"tab": "publish"})
+    assert header.status_code == 200
+    assert header.context["post"].publication_timing.at == old_plan
+    link = header.context["change_date_url"]
+    if matching_schedule:
+        assert f"output={scheduled.pk}&change_date=1#publication-date-{scheduled.pk}" in link
+        header = client.get(detail + link)
+    else:
+        assert link == ""
+    rows = {item["variant"].pk: item for item in header.context["publish_channels"]}
+    assert rows[scheduled.pk]["date_open"] == matching_schedule
+    assert rows[published.pk]["published"] and not rows[published.pk]["date_open"]
+    assert rows[published.pk]["date_action"] == "change_output_date"
+    assert b"Correct publication date" in header.content
 
 
 @pytest.mark.django_db

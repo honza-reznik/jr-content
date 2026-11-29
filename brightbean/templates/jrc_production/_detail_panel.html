@@ -90,7 +90,7 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                     <p class="mt-1 text-sm text-stone-800">{% if item.scheduled_label %}{{ item.scheduled_label }}{% else %}No date or time scheduled{% endif %}</p>
                     {% if item.can_schedule %}
                     <details class="mt-3" id="publication-date-{{ item.variant.pk }}" {% if item.date_open %}open{% endif %}>
-                        <summary class="cursor-pointer text-sm text-accent-700 underline">{% if item.scheduled_at %}Change date{% else %}Set date{% endif %}</summary>
+                        <summary class="cursor-pointer text-sm text-accent-700 underline">{% if item.published %}Correct publication date{% elif item.scheduled_at %}Change date{% else %}Set date{% endif %}</summary>
                         <form method="post" action="{{ detail_tab_query }}" class="mt-3 max-w-sm space-y-3">
                             {% csrf_token %}<input type="hidden" name="platform_post" value="{{ item.variant.pk }}">
                             <label for="{{ item.date_form.scheduled_at.id_for_label }}" class="block text-sm font-medium">Publication date and time ({{ workspace.effective_timezone }})</label>

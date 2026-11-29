@@ -1196,6 +1196,7 @@ def content_detail(request, workspace_id, post_id):
                 variant
                 for variant in post.platform_posts.all()
                 if timing.at is not None
+                and variant.is_reschedulable
                 and variant.publication_timing == timing
                 and drop_refusal(variant, membership, date_only=True) is None
             ),

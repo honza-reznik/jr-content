@@ -4,6 +4,8 @@ One rule for the chip offered as draggable and for the drop endpoint (``reschedu
 calendar never offers a drag the server refuses.
 """
 
+from datetime import datetime
+
 from django.db.models import Case, F, Q, When
 from django.db.models.functions import Coalesce
 
@@ -77,23 +79,28 @@ def save_publication_date(output, published_at, *, recorded_at):
     output.save(update_fields=["published_at", "updated_at"])
 
 
-def date_target_refusal(outputs, new_dt, now, tz):
+def date_target_refusal(outputs, target, now, tz):
     """One time rule for every calendar or detail date change (P2-B45).
 
     A planned output moves only into the future. A published output's date records when it went out,
     so it can only be corrected to a moment that has already happened. A selection mixing both kinds
-    therefore has no valid target and is refused as a whole.
+    therefore has no valid time and is refused as a whole. A whole-day drop can rule out invalid
+    dates before resolving its inherited time.
     """
-    if new_dt > now:
+    local_time = target.astimezone(tz) if isinstance(target, datetime) else None
+    target_day = local_time.date() if local_time is not None else target
+    today = now.astimezone(tz).date()
+    if target_day > today or (local_time is not None and target > now):
         if any(manual_publication(output) for output in outputs):
             return PUBLISHED_FUTURE_REFUSAL
         return None
+    if local_time is None and target_day == today:
+        return None  # The time within today still has to be resolved.
     if all(manual_publication(output) for output in outputs):
         return None
-    local = new_dt.astimezone(tz)
-    if local.date() < now.astimezone(tz).date():
-        return f"Can't move to {local:%Y-%m-%d} – the date is in the past."
-    return f"Can't move to {local:%Y-%m-%d %H:%M} – the time is in the past."
+    if target_day < today:
+        return f"Can't move to {target_day:%Y-%m-%d} – the date is in the past."
+    return f"Can't move to {local_time:%Y-%m-%d %H:%M} – the time is in the past."
 
 
 def output_date_expression():

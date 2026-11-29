@@ -1487,13 +1487,8 @@ def _calendar_output_action(request, workspace, action):
                     new_dt = _calendar_target_datetime(request, workspace, outputs, now)
                 except ValueError:
                     return JsonResponse({"error": "Choose a valid date and time."}, status=400)
-                except ValidationError:
-                    return JsonResponse(
-                        {"error": "Choose a time that occurs once in the selected time zone."}, status=400
-                    )
-                zone = ZoneInfo(_coerce_timezone(request.POST.get("timezone"), workspace.effective_timezone))
-                if refusal := date_target_refusal(outputs, new_dt, now, zone):
-                    return JsonResponse({"error": refusal}, status=400)
+                except ValidationError as exc:
+                    return JsonResponse({"error": " ".join(exc.messages)}, status=400)
                 reversible = request.POST.get("with_undo") == "1"
                 before = date_snapshot(outputs) if reversible else None
                 change_output_dates(outputs, new_dt)
@@ -1535,34 +1530,41 @@ def _calendar_output_action(request, workspace, action):
 
 
 def _calendar_target_datetime(request, workspace, outputs, now):
-    """Resolve a month drop from the current output time, or use the supplied cell/dialog time."""
-    from zoneinfo import ZoneInfo
-
+    """Resolve and validate a month drop or the supplied cell/dialog time."""
     from django.forms.utils import from_current_timezone
     from django.utils import timezone
 
     tz = ZoneInfo(_coerce_timezone(request.POST.get("timezone"), workspace.effective_timezone))
+    local_now = now.astimezone(tz)
+    target_day = None
     if day := request.POST.get("new_date"):
         if len(outputs) != 1 or (source := calendar_output_date(outputs[0])) is None:
             raise ValueError("A month drop needs one dated output.")
         target_day = date.fromisoformat(day)
-        local_now = now.astimezone(tz)
+        if refusal := date_target_refusal(outputs, target_day, now, tz):
+            raise ValidationError(refusal)
         wall_time = datetime.combine(target_day, source.astimezone(tz).time())
+    else:
+        wall_time = datetime.fromisoformat(request.POST.get("new_datetime", ""))
+    try:
         with timezone.override(tz):
             target_dt = from_current_timezone(wall_time)
-        if target_day == local_now.date() and manual_publication(outputs[0]):
+    except ValidationError as exc:
+        raise ValidationError("Choose a time that occurs once in the selected time zone.") from exc
+
+    if target_day == local_now.date():
+        if manual_publication(outputs[0]):
             # P2-B45: a published output moved to today keeps its time unless that is still ahead;
             # the correction never moves the publication into the future.
-            return min(target_dt, now.replace(second=0, microsecond=0))
-        if target_day == local_now.date() and target_dt <= now:
+            target_dt = min(target_dt, now.replace(second=0, microsecond=0))
+        elif target_dt <= now:
             # Advance on the real time line so the next hour also works on a DST change.
-            return now + timedelta(
+            target_dt = now + timedelta(
                 hours=1, minutes=-local_now.minute, seconds=-local_now.second, microseconds=-local_now.microsecond
             )
-        return target_dt
-
-    with timezone.override(tz):
-        return from_current_timezone(datetime.fromisoformat(request.POST.get("new_datetime", "")))
+    if refusal := date_target_refusal(outputs, target_dt, now, tz):
+        raise ValidationError(refusal)
+    return target_dt
 
 
 def _bulk_save_platform_posts(rows):

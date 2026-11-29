@@ -344,3 +344,27 @@ def test_save_for_me_for_shared_and_builtin_views_is_private(workspace, user):
     assert fresh.get(BOARD, {"view": "board"}).context["visible_properties"] == "category"
     assert owner.get(BOARD, {"view": shared.pk}).context["visible_properties"] == "thumbnail"
     assert owner.get(BOARD, {"view": "board"}).context["visible_properties"] == " ".join(DEFAULT_PROPERTIES)
+
+
+def test_save_for_all_replaces_only_the_saving_users_override_for_that_view(workspace, user):
+    owner = board(user, workspace)
+    viewer = board(member(workspace, "viewer"), workspace)
+    shared = create_preset(owner, workspace, "Shared", "shared", properties="thumbnail")
+    other = create_preset(owner, workspace, "Other view", "shared", properties="thumbnail")
+
+    assert change(owner, shared, "save_personal_properties", properties="category").status_code == 200
+    assert change(owner, other, "save_personal_properties", properties="author").status_code == 200
+    assert change(viewer, shared, "save_personal_properties", properties="comments").status_code == 200
+    assert owner.get(BOARD, {"view": shared.pk}).context["visible_properties"] == "category"
+
+    rejected = change(owner, shared, "update", properties="invalid")
+    assert rejected.status_code == 400
+    assert owner.get(BOARD, {"view": shared.pk}).context["visible_properties"] == "category"
+
+    saved = change(owner, shared, "update", properties="channels")
+    assert saved.status_code == 200
+    url = saved.json()["url"]
+    assert owner.get(url).context["visible_properties"] == "channels"
+    assert board(user, workspace).get(url).context["visible_properties"] == "channels"
+    assert viewer.get(url).context["visible_properties"] == "comments"
+    assert owner.get(BOARD, {"view": other.pk}).context["visible_properties"] == "author"

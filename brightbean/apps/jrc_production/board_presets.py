@@ -360,4 +360,8 @@ def save_preset(request):
         preset.save()
     else:
         preset.save(update_fields=fields)
+    if action == "update" and preset.owner_id is None:
+        BoardPropertyPreference.objects.filter(
+            workspace_id=preset.workspace_id, owner=request.user, preset=preset
+        ).delete()
     return JsonResponse({"url": board_url(current.workspace_id, preset.pk)})
