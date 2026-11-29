@@ -39,13 +39,13 @@ for that output and "Approve all" for every output waiting for this member. Conc
             {% for row in panel.media.items %}
             <li class="jrc-media-item">
                 <button type="button" class="jrc-approval-item" data-approval-item data-kind="{{ row.item.kind }}"
-                        data-label="{{ row.position }} · {% if row.item.name %}{{ row.item.name }}{% else %}Item {{ row.position }}{% endif %} · {{ row.item.get_kind_display }}{% if row.number %} · v{{ row.number }}{% endif %}{% if row.latest_is_final %} · Final for publishing{% endif %}"
+                        data-label="{% if row.item.name %}{{ row.position }} · {{ row.item.name }}{% else %}Item {{ row.position }}{% endif %} · {{ row.item.get_kind_display }}{% if row.number %} · v{{ row.number }}{% endif %}{% if row.latest_is_final %} · Final for publishing{% endif %}"
                         {% if row.item.kind == 'video' %}{% if row.latest_player_path %}data-player="{{ row.latest_player_path }}"{% endif %}{% elif row.preview_url %}data-image="{{ row.preview_url }}"{% endif %}{% if forloop.first %} aria-current="true"{% endif %}>
                     <span class="jrc-media-thumb">
                         {% if row.preview_url %}<img src="{{ row.preview_url }}" alt="" loading="lazy">{% else %}{{ row.item.get_kind_display }}{% endif %}
                         {% if row.item.kind == 'video' and row.preview_url %}<span data-video-play-icon aria-hidden="true">▶</span>{% endif %}
                     </span>
-                    <strong class="jrc-media-item-name">{{ row.position }} · {% if row.item.name %}{{ row.item.name }}{% else %}Item {{ row.position }}{% endif %}</strong>
+                    <strong class="jrc-media-item-name">{% if row.item.name %}{{ row.position }} · {{ row.item.name }}{% else %}Item {{ row.position }}{% endif %}</strong>
                     <span>{{ row.item.get_kind_display }}{% if row.number %} · v{{ row.number }}{% endif %}</span>
                 </button>
             </li>
