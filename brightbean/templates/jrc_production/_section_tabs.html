@@ -1,4 +1,6 @@
-<div class="jrc-content-tabs mt-5" data-content-tabs>
+{% comment %}P2-B51 (JRC-66): on the New content page (``new_sections``) and for new content not created yet (``new_draft``)
+the sections are greyed until opened; on the page each one submits the form, which creates the content and opens it.{% endcomment %}
+<div class="jrc-content-tabs mt-5{% if new_sections or new_draft %} jrc-content-tabs--new{% endif %}" data-content-tabs>
     <nav aria-label="Content sections" data-tabs-scroll>
         <div class="jrc-tab-list" role="tablist">
             {% if tab_links %}
@@ -7,7 +9,7 @@
                 {% endfor %}
             {% else %}
                 {% for tab in tabs %}
-                <button type="button" role="tab" id="content-tab-{{ tab }}" data-tab-link="{{ tab }}" aria-controls="new-tab-{{ tab }}" aria-selected="{% if active_tab == tab %}true{% else %}false{% endif %}" class="jrc-tab" tabindex="{% if active_tab == tab %}0{% else %}-1{% endif %}">{{ tab }}</button>
+                <button type="submit" form="new-content-form" name="open_tab" value="{{ tab }}" role="tab" id="content-tab-{{ tab }}" data-tab-link="{{ tab }}" aria-selected="false" class="jrc-tab" tabindex="{% if forloop.first %}0{% else %}-1{% endif %}" title="Open {{ tab|capfirst }}">{{ tab }}</button>
                 {% endfor %}
             {% endif %}
         </div>

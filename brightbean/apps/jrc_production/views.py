@@ -48,6 +48,7 @@ from apps.members.permissions import (
 from apps.social_accounts.models import SocialAccount
 from apps.workspaces.models import Workspace
 
+from . import new_content as new_content_drafts
 from . import shotlist as shotlist_services
 from .approval import approval_context, is_waiting_for
 from .board_presets import BOARD_QUERY_KEY, board_preferences, board_stage_choices
@@ -364,6 +365,7 @@ def _board_context(request):
 @login_required
 @require_GET
 def board(request):
+    new_content_drafts.discard_abandoned(request, min_age=new_content_drafts.ABANDONED_AFTER)
     try:
         context = _board_context(request)
     except ValidationError as exc:
@@ -460,9 +462,6 @@ def _new_content_page(request, *, values=None, error="", status=200):
     if not options["clients"]:
         raise PermissionDenied("You cannot create content.")
     values = values or {}
-    active_tab = values.get("creation_tab") or "concept"
-    if active_tab not in TABS:
-        active_tab = "concept"
     chosen = values.get("channels") or []
     accounts = {str(account.pk): account for account in options["fixed"]["channels"]}
     chosen_outputs = []
@@ -480,8 +479,8 @@ def _new_content_page(request, *, values=None, error="", status=200):
             "chosen_channels": chosen_outputs,
             "error": error,
             "board_url": _board_url(request),
+            # P2-B51 (JRC-66): greyed sections; opening one creates the content (``create``, ``open_tab``).
             "tabs": TABS,
-            "active_tab": active_tab,
         },
         status=status,
     )
@@ -503,6 +502,8 @@ def new_content(request):
     if request.GET.get("client"):
         # Links from a client's calendar name it; the page then opens in that client (P2-B13).
         open_workspace(request, request.GET["client"])
+    # P2-B51: starting new content again leaves earlier unfinished new content; remove it if still empty.
+    new_content_drafts.discard_abandoned(request)
     return _new_content_page(request, values=values)
 
 
@@ -548,7 +549,6 @@ def create(request):
         "description": request.POST.get("description", ""),
         "script": request.POST.get("script", ""),
         "shotlist": request.POST.get("shotlist", ""),
-        "creation_tab": request.POST.get("creation_tab", "concept"),
         "stage": request.POST.get("stage", "") or ProductionStage.IDEA,
         "publish_at": request.POST.get("publish_at", ""),
         # The window sends outputs (channel:format); the New content page channels (default format).
@@ -575,6 +575,12 @@ def create(request):
         messages.error(request, error)
         return redirect(_safe_next(request) or reverse("jrc_production:board") + f"?client={workspace.id}")
     detail_url = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.id, "post_id": post.id})
+    open_tab = request.POST.get("open_tab", "")
+    if from_page and open_tab in TABS:
+        # P2-B51 (JRC-66): opening a section creates the content now, so the section is the detail's own
+        # component. Until "Create content" or "Cancel" the detail shows it as new content.
+        new_content_drafts.remember(request, post)
+        return redirect(detail_url + tab_query(open_tab))
     if from_page:
         # The page opens the new content itself; the notice says where it went.
         messages.success(request, f"Content created in {PipelineStage(pipeline_stage(post)).label}.")
@@ -1377,6 +1383,8 @@ def content_detail(request, workspace_id, post_id):
             "can_delete": can_trash_content(membership, post, list(post.platform_posts.all())),
             "can_view_trash": can_view_trash(membership),
             "trash_count": content_trash_count(post, membership) if not fragment else 0,
+            # P2-B51: started on the New content page, not created yet (Create content / Cancel).
+            "new_draft": not fragment and new_content_drafts.is_draft(request, post),
             **_channel_tags_context(post, membership),
         },
     )
