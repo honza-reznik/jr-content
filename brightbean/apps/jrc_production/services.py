@@ -3,12 +3,10 @@ from uuid import UUID
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Prefetch, prefetch_related_objects
 from django.utils import timezone
 
 from apps.approvals import services as approvals
 from apps.approvals.models import PostComment
-from apps.calendar.drag import drop_refusal
 from apps.composer.models import PlatformPost, Post
 from apps.composer.services import can_change_proposal, children_are_locked, set_post_proposal, sync_post_scheduled_at
 from apps.jrc_channels.models import ChannelProfile
@@ -967,21 +965,21 @@ def mark_published_manually(post, platform_post_id, user, *, post_url=""):
 
 
 def may_edit_shared_proposal(post, membership):
-    """The detail header edits the content's shared proposal."""
-    if membership.workspace_role == "viewer":
+    """The detail header edits the content's Target date (P2-B48, JRC-91; formerly the shared proposal).
+
+    The team edits it with rename rights. A client with date rights may move an existing Target date
+    but not set or clear one (as before with the content's proposed date).
+    """
+    if membership is None or membership.workspace_role == "viewer":
         return False
     if not is_client(membership):
         return can_rename_content(post, membership)
-    prefetch_related_objects(
-        [post], Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel"))
-    )
-    timing = post.publication_timing
-    return (
-        can_change_dates(membership, post)
-        and timing.proposed
-        and timing.at is not None
-        and all(drop_refusal(output, membership, date_only=True) is None for output in post.platform_posts.all())
-    )
+    return can_change_dates(membership, post) and post.proposed_publish_at is not None
+
+
+def shows_target_date(post):
+    """The header shows the Target date when it is set, or when the content has no outputs (AK2)."""
+    return post.proposed_publish_at is not None or not post.platform_posts.all()
 
 
 @transaction.atomic
@@ -998,7 +996,7 @@ def change_proposed_date(post, proposed_at, user):
         raise ValidationError("Choose a new proposed date.")
     if proposed_at is not None and timezone.is_naive(proposed_at):
         raise ValidationError("Choose a date and time with a timezone.")
-    old_at = locked.publication_timing.at
+    old_at = locked.proposed_publish_at
     if set_post_proposal(locked, proposed_at):
         ContentProposalChange.objects.create(post=locked, old_at=old_at, new_at=proposed_at, user=user)
         locked.save(update_fields=["proposed_publish_at", "updated_at"])

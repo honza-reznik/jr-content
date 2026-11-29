@@ -273,6 +273,8 @@ class Post(models.Model):
     # committed ``scheduled_at``. Lets a planner/agent record "this should go
     # out Tue 9am" without queuing it for the publisher. Cleared once the post
     # is actually scheduled.
+    # JR Content (P2-B48, JRC-91): the content's optional *Target date*. Its outputs do not inherit it;
+    # each output carries its own date. A new output starts at it (``add_platform_post``).
     proposed_publish_at = models.DateTimeField(blank=True, null=True)
     trashed_at = models.DateTimeField(blank=True, null=True, db_index=True)
     trashed_by = models.ForeignKey(
@@ -314,16 +316,18 @@ class Post(models.Model):
 
     @property
     def publication_timing(self):
-        """The earliest dated active output, or the content date for a channel-less idea."""
-        outputs = list(self.platform_posts.all())
-        if not outputs:
-            return PublicationTiming(self.scheduled_at or self.proposed_publish_at, not self.scheduled_at)
-        timings = (output.publication_timing for output in outputs)
+        """The earliest dated active output; without one the content's own date (Target date, P2-B48)."""
+        timings = (output.publication_timing for output in self.platform_posts.all())
         return min(
             (timing for timing in timings if timing.at is not None),
             key=lambda timing: (timing.at, timing.proposed),
-            default=PublicationTiming(None, False),
+            default=self.target_timing,
         )
+
+    @property
+    def target_timing(self):
+        """The content's own date: its Target date, or the schedule cache of a channel-less post."""
+        return PublicationTiming(self.scheduled_at or self.proposed_publish_at, not self.scheduled_at)
 
     @property
     def status_color(self):
@@ -639,8 +643,9 @@ class PlatformPost(models.Model):
         if self.post.scheduled_at:
             has_schedule = self.status == self.Status.SCHEDULED or self.status in self.PROTECTED_STATUSES
             return PublicationTiming(self.post.scheduled_at, not has_schedule)
-        proposal = self.post.proposed_publish_at if self.status not in self.PROTECTED_STATUSES else None
-        return PublicationTiming(proposal, bool(proposal))
+        # P2-B48 (JRC-91): the content's Target date is not an output date; an output without its own
+        # date has none (migration composer 0030 gave the outputs that followed it their own copy).
+        return PublicationTiming(None, False)
 
     @property
     def is_bulk_selectable(self):

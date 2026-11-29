@@ -24,6 +24,7 @@ from apps.members.models import OrgMembership, WorkspaceMembership
 from apps.workspaces.models import Workspace
 
 from .models import PipelineStage
+from .output_dates import card_date
 from .services import pipeline_stage
 
 OVERVIEW_ROLES = (OrgMembership.OrgRole.OWNER, OrgMembership.OrgRole.ADMIN)
@@ -85,20 +86,26 @@ def overview_board(request):
             shotlist_done=Count("jrc_shotlist_items", filter=Q(jrc_shotlist_items__is_done=True), distinct=True),
         )
         .prefetch_related(
-            Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel"))
+            Prefetch(
+                "platform_posts",
+                queryset=PlatformPost.objects.select_related("social_account__jrc_channel", "jrc_publication"),
+            )
         )
         .order_by("-updated_at", "id")
     )
     columns = {value: {"value": value, "label": label, "cards": []} for value, label in PipelineStage.choices}
     for post in posts:
         stage = pipeline_stage(post)
-        timing = post.publication_timing
+        dates = card_date(post)
         columns[stage]["cards"].append(
             {
                 "post": post,
                 "stage": stage,
-                "date": timing.at,
-                "date_label": "Proposed" if timing.proposed else "Planned",
+                # P2-B48 (AK3): as on the board.
+                "date": dates.at,
+                "date_label": dates.label,
+                "date_more": dates.more,
+                "output_dates": dates.dated_outputs,
                 "client_review": any(pp.status == "pending_client" for pp in post.platform_posts.all()),
                 # P2-B14 outputs: each channel once with its outputs' formats, as on the board.
                 "channels": _card_channels(post.platform_posts.all()),

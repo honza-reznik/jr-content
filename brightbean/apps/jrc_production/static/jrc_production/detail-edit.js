@@ -134,7 +134,7 @@ if (proposal) {
         try {
             const data = await request;
             proposal.elements.proposed_publish_at.value = data.proposed_publish_at;
-            setStatus(data.proposed_publish_at ? "Proposed date saved." : "Proposed date cleared.");
+            setStatus(data.proposed_publish_at ? "Target date saved." : "Target date cleared.");
         } catch (error) { setStatus(error.message, true); }
         finally {
             delete proposal.dataset.saving;

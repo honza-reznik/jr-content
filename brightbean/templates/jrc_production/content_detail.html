@@ -53,22 +53,22 @@
             </div>
         </div>
         <div class="mt-5 grid grid-cols-1 gap-3 border-t border-stone-100 pt-4 sm:grid-cols-3">
-            <div class="min-w-0"><p class="text-xs text-stone-400" id="content-channels-label">Channels</p>
+            {# P2-B48 (JRC-91): the outputs with their own dates and states (AK1); the content's optional Target date (AK2) only when set or without outputs. #}
+            <div class="min-w-0{% if not show_target_date %} sm:col-span-2{% endif %}"><p class="text-xs text-stone-400" id="content-channels-label">Outputs</p>
                 <div id="content-channels" data-channel-tags data-url="{% url 'jrc_production:channels' workspace_id=workspace.id post_id=post.id %}">{% include "jrc_production/_channel_tags.html" %}</div>
             </div>
-            <div>{% with timing=post.publication_timing %}{% timezone workspace.effective_timezone %}
+            {% if show_target_date %}<div data-target-date>{% with timing=post.target_timing %}{% timezone workspace.effective_timezone %}
                 {% if can_edit_proposal %}
                 <form data-proposal-form action="{% url 'jrc_production:proposed_date' workspace_id=workspace.id post_id=post.id %}">{% csrf_token %}
-                    <label for="content-proposed-date" class="block text-xs text-stone-500">Proposed publish date</label>
+                    <label for="content-proposed-date" class="block text-xs text-stone-500">Target date</label>
                     <input id="content-proposed-date" name="proposed_publish_at" type="datetime-local" value="{{ timing.at|date:'Y-m-d\TH:i' }}" class="content-field">
-                    <p class="mt-1 text-xs text-stone-500">{{ workspace.effective_timezone }} · Proposal only</p>
+                    <p class="mt-1 text-xs text-stone-500">{{ workspace.effective_timezone }} · Optional{% if post.platform_posts.all %} · each output has its own date{% endif %}</p>
                     <div class="proposal-actions"><button class="detail-button" type="submit">Save date</button>{% if can_clear_proposal %}<button class="detail-button" type="button" data-clear-proposal>Clear</button>{% endif %}</div>
                 </form>
                 {% else %}
-                <p class="text-xs text-stone-400">Publish date</p><p class="mt-1 text-sm font-medium text-stone-700">{% if timing.at %}{% if timing.proposed %}Proposed · {% endif %}{{ timing.at|date:"M j, Y · g:i A" }}{% else %}Not set{% endif %}</p>
-                {% if change_date_url %}<a class="detail-button mt-1" href="{{ change_date_url }}">Change date</a>{% endif %}
+                <p class="text-xs text-stone-400">Target date</p><p class="mt-1 text-sm font-medium text-stone-700">{% if timing.at %}{{ timing.at|date:"M j, Y · g:i A" }}{% else %}Not set{% endif %}</p>
                 {% endif %}
-            {% endtimezone %}{% endwith %}</div>
+            {% endtimezone %}{% endwith %}</div>{% endif %}
             {# P2-B25 (JRC-48): Stage in place of Category; a change is a move like a drag on the board (stage-move.js). #}
             <div class="min-w-0" data-stage-field data-url="{% url 'jrc_production:board_actions' %}" data-post="{{ post.id }}" data-stage="{{ pipeline_stage }}" data-can-approve="{{ can_approve_stage|yesno:'1,0' }}" data-moves="{{ stage_moves|join:' ' }}" data-title="{{ post.title|default:'Untitled content' }}">
                 {% if stage_moves %}<label for="content-stage" class="block text-xs text-stone-400">Stage</label>

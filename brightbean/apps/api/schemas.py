@@ -240,8 +240,9 @@ class CreatePostRequest(Schema):
         None,
         description=(
             "Optional draft-stage suggested publish time (UTC), independent of "
-            "``scheduled_at``. Stored as-is — not validated against the future and "
-            "never queued for publishing; cleared automatically if the post is scheduled."
+            "``scheduled_at``: the content's Target date. Each output created with the post "
+            "starts at it as its own proposed date. Stored as-is — not validated against the "
+            "future and never queued for publishing; cleared automatically if the post is scheduled."
         ),
     )
     idempotency_key: str | None = Field(
@@ -268,7 +269,8 @@ class UpdatePostRequest(Schema):
     proposed_publish_at: dt.datetime | None = Field(
         None,
         description=(
-            "Set a draft's suggested publish time (UTC). Sending null is a no-op (cannot clear via PATCH). "
+            "Set a draft's suggested publish time (UTC), the content's Target date; the outputs keep "
+            "their own dates. Sending null is a no-op (cannot clear via PATCH). "
             "409 once the post has a publication schedule."
         ),
     )

@@ -39,7 +39,7 @@ from apps.api.schemas import (
     ScheduleRequest,
     UpdatePostRequest,
 )
-from apps.composer.models import PlatformPost, Post
+from apps.composer.models import Post
 from apps.composer.services import (
     can_change_proposal,
     copies_to_schedule,
@@ -428,14 +428,7 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
                 # Same rule and message as the content detail header: a
                 # proposal cannot replace a committed publication schedule.
                 raise HttpError(409, "This content already has a publication schedule. Change it in Publish.")
-            # A shared proposal also clears individual dates on outputs in
-            # Trash. The key must cover every output whose date it clears.
-            if (
-                PlatformPost.all_objects.filter(post=post, proposed_publish_at__isnull=False)
-                .exclude(social_account__in=request.api_key.social_accounts.all())
-                .exists()
-            ):
-                raise Http404()
+            # P2-B48 (JRC-91): this is the content's Target date; the outputs keep their own dates.
             set_post_proposal(post, payload.proposed_publish_at)
             update_fields.append("proposed_publish_at")
         if payload.scheduled_at is not None:

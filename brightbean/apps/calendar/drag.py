@@ -4,7 +4,7 @@ One rule for the chip offered as draggable and for the drop endpoint (``reschedu
 calendar never offers a drag the server refuses.
 """
 
-from django.db.models import Case, F, Q, When
+from django.db.models import Q
 from django.db.models.functions import Coalesce
 
 from apps.composer.models import PlatformPost
@@ -53,13 +53,11 @@ def drop_refusal(pp, membership, *, date_only=False):
 
 
 def output_date_expression():
-    """A chip shows its own date first, with the inherited dates as a fallback."""
-    return Coalesce(
-        "scheduled_at",
-        "proposed_publish_at",
-        "post__scheduled_at",
-        Case(When(~Q(status__in=PlatformPost.PROTECTED_STATUSES), then=F("post__proposed_publish_at"))),
-    )
+    """A chip shows its own date first, with the content's schedule cache as a fallback.
+
+    P2-B48 (JRC-91): the content's Target date (``Post.proposed_publish_at``) is not inherited.
+    """
+    return Coalesce("scheduled_at", "proposed_publish_at", "post__scheduled_at")
 
 
 def output_trash_refusal(output, membership):
@@ -101,8 +99,11 @@ def can_bulk_publish(output, membership):
     )
 
 
-def change_output_date(output, membership, new_dt, *, proposal_only=False):
-    """Update an existing date from Publish, with the same rights as a drop."""
+def change_output_date(output, membership, new_dt, *, proposal_only=False, undated=False):
+    """Update an existing date from Publish, with the same rights as a drop.
+
+    ``undated`` (P2-B48, header tag "No date"): give an output without a date its first proposed date.
+    """
     from django.core.exceptions import PermissionDenied, ValidationError
     from django.db import transaction
     from django.utils import timezone
@@ -118,7 +119,7 @@ def change_output_date(output, membership, new_dt, *, proposal_only=False):
             status, message = refusal
             raise (PermissionDenied if status == 403 else ValidationError)(message)
         timing = locked.publication_timing
-        if not timing.at or (proposal_only and not timing.proposed):
+        if bool(timing.at) == undated or (proposal_only and not timing.proposed):
             raise ValidationError("This output's publication date changed. Refresh and try again.")
         if new_dt <= timezone.now():
             raise ValidationError("Choose a future publication date and time.")
@@ -126,8 +127,12 @@ def change_output_date(output, membership, new_dt, *, proposal_only=False):
 
 
 def change_output_dates(outputs, new_dt):
-    """Change locked outputs only. A proposed date does not queue publication."""
-    from apps.composer.services import clear_output_proposals, set_post_proposal, sync_post_scheduled_at
+    """Change locked outputs only. A proposed date does not queue publication.
+
+    P2-B48 (JRC-91, JRC-85): every output keeps its own date, also when all outputs of a content move
+    together; the content's Target date is not touched (it is no output date).
+    """
+    from apps.composer.services import sync_post_scheduled_at
 
     from .services import queue_entries_of
 
@@ -138,7 +143,6 @@ def change_output_dates(outputs, new_dt):
         post = siblings[0].post
         committed = {pp.pk for pp in siblings if pp.scheduled_at or pp.status == PlatformPost.Status.SCHEDULED}
         others = post.platform_posts.exclude(pk__in=[pp.pk for pp in siblings])
-        all_selected = not others.exists()
         if committed:
             # The parent date is also a cache of its earliest scheduled output. Before it changes,
             # preserve an inherited date for outputs the user is leaving in place.
@@ -160,7 +164,7 @@ def change_output_dates(outputs, new_dt):
             if output.pk in committed:
                 output.scheduled_at = new_dt
                 queue_entries_of(output).update(assigned_slot_datetime=new_dt)
-            output.proposed_publish_at = None if all_selected or output.pk in committed else new_dt
+            output.proposed_publish_at = None if output.pk in committed else new_dt
             fields = ["scheduled_at", "proposed_publish_at", "updated_at"]
             if output.status == PlatformPost.Status.FAILED:
                 output.next_retry_at = None
@@ -168,12 +172,5 @@ def change_output_dates(outputs, new_dt):
                 fields += ["next_retry_at", "retry_count"]
             output.save(update_fields=fields)
         if committed:
-            # Syncing the parent to its earliest scheduled output also clears the content's proposal.
+            # Syncing the parent to its earliest scheduled output (also clears the content's Target date).
             sync_post_scheduled_at(post)
-            if all_selected:
-                # Outputs in Trash may still carry their own dates; once restored they follow the content.
-                clear_output_proposals(post)
-        elif all_selected:
-            post.scheduled_at = None
-            set_post_proposal(post, new_dt)
-            post.save(update_fields=["scheduled_at", "proposed_publish_at", "updated_at"])

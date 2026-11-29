@@ -297,7 +297,7 @@ def _enabled_platform_posts():
     """Visible variants from explicitly enabled workspace channels."""
     return with_content_item_counts(
         PlatformPost.objects.filter(social_account__jrc_channel__is_enabled=True)
-    ).select_related("post", "post__jrc_production", "social_account", "social_account__jrc_channel")
+    ).select_related("post", "post__jrc_production", "social_account", "social_account__jrc_channel", "jrc_publication")
 
 
 def _stage_for_calendar(post):
@@ -306,6 +306,15 @@ def _stage_for_calendar(post):
 
     stage = pipeline_stage(post)
     return stage, PipelineStage(stage).label
+
+
+def _chip_stage(pp):
+    """P2-B48 (AK6): an output chip shows the output's own state; a channel-less idea its content's phase."""
+    if pp.social_account_id is None:
+        return _stage_for_calendar(pp.post)
+    from apps.jrc_production.output_dates import output_stage
+
+    return output_stage(pp)
 
 
 def _waiting_for_me(workspace, user):
@@ -1022,7 +1031,7 @@ def _month_view_data(request, workspace, target_date, context):
     # Group PlatformPosts by date in the display timezone
     posts_by_date = defaultdict(list)
     for pp in platform_posts:
-        pp.pipeline_stage, pp.pipeline_stage_label = _stage_for_calendar(pp.post)
+        pp.pipeline_stage, pp.pipeline_stage_label = _chip_stage(pp)
         if pp.effective_at:
             posts_by_date[pp.effective_at.astimezone(display_tz).date()].append(pp)
 
@@ -1121,7 +1130,7 @@ def _week_view_data(request, workspace, target_date, context):
     week_days_set = set(week_days)
     posts_by_slot = defaultdict(list)
     for pp in platform_posts:
-        pp.pipeline_stage, pp.pipeline_stage_label = _stage_for_calendar(pp.post)
+        pp.pipeline_stage, pp.pipeline_stage_label = _chip_stage(pp)
         if pp.effective_at:
             local_dt = pp.effective_at.astimezone(display_tz)
             if local_dt.date() in week_days_set:
@@ -1215,7 +1224,7 @@ def _day_view_data(request, workspace, target_date, context):
     # Group by hour in the display timezone, filtering to the target date
     posts_by_hour = defaultdict(list)
     for pp in platform_posts:
-        pp.pipeline_stage, pp.pipeline_stage_label = _stage_for_calendar(pp.post)
+        pp.pipeline_stage, pp.pipeline_stage_label = _chip_stage(pp)
         if pp.effective_at:
             local_dt = pp.effective_at.astimezone(display_tz)
             if local_dt.date() == target_date:

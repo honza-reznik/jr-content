@@ -1190,8 +1190,8 @@ def _capture_proposed_publish_at(post, workspace, form, *, clear_when_blank=True
     approval with an untouched/absent panel can't silently wipe a proposal an
     agent set via the REST/MCP API.
 
-    A new shared proposal also clears the outputs' own proposed dates, so it is
-    written only when the panel differs from the stored one. ``post`` was read
+    It is the content's Target date (P2-B48); the outputs keep their own dates.
+    It is written only when the panel differs from the stored one. ``post`` was read
     under lock before the form bound, and the form does not carry the field, so
     ``post.proposed_publish_at`` is the stored value. The panel is pre-filled
     to the minute: a stored value with seconds counts as unchanged.

@@ -161,26 +161,14 @@ def can_change_proposal(post):
 
 
 def set_post_proposal(post, proposed_at):
-    """Set the shared proposal, dropping overrides even on outputs in Trash.
+    """Set the content's Target date; returns whether it changed.
 
+    P2-B48 (JRC-91): the outputs keep their own dates (they no longer follow the content's date).
     The caller persists the Post in the same transaction and locks it first if it already exists.
     """
-    had_overrides = 0 if post._state.adding else clear_output_proposals(post)
-    changed = post.proposed_publish_at != proposed_at or bool(had_overrides)
+    changed = post.proposed_publish_at != proposed_at
     post.proposed_publish_at = proposed_at
     return changed
-
-
-def clear_output_proposals(post):
-    """Drop the outputs' own proposed dates, those in Trash included; returns how many were cleared.
-
-    A restored output then follows the content's date again.
-    """
-    from .models import PlatformPost
-
-    return PlatformPost.all_objects.filter(post=post, proposed_publish_at__isnull=False).update(
-        proposed_publish_at=None
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -391,8 +379,15 @@ def add_platform_post(post, account, *, status="draft", scheduled_at=None, overr
     output_format = output_format or channel_default(account)
     if output_format not in channel_formats(account):
         raise ValueError("Choose a format this channel offers.")
-    Post.all_objects.select_for_update().only("pk").get(pk=post.pk)
+    parent = Post.all_objects.select_for_update().only("pk", "scheduled_at", "proposed_publish_at").get(pk=post.pk)
     override = override or {}
+    # P2-B48 (JRC-91): a new output starts at the content's Target date as its own proposed date
+    # (outputs do not inherit it), unless the output or the content is already planned.
+    proposal = (
+        parent.proposed_publish_at
+        if scheduled_at is None and status != PlatformPost.Status.SCHEDULED and parent.scheduled_at is None
+        else None
+    )
     return PlatformPost.objects.create(
         post=post,
         social_account=account,
@@ -400,6 +395,7 @@ def add_platform_post(post, account, *, status="draft", scheduled_at=None, overr
         output_number=_next_output_number(post, account, output_format),
         status=status,
         scheduled_at=scheduled_at,
+        proposed_publish_at=proposal,
         platform_specific_title=override.get("title"),
         platform_specific_caption=override.get("caption"),
         platform_specific_first_comment=override.get("first_comment"),
