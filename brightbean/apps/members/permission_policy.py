@@ -69,7 +69,7 @@ _GROUP_KEYS = {group: frozenset(key for key, _ in actions) for group, actions in
 # Powers over the workspace itself and its people. Nobody below organization level may hand
 # out one of these they do not hold themselves (``permission_management.may_assign``).
 ADMIN_KEYS = _GROUP_KEYS["Settings"] | MEMBER_ACTIONS
-# The read-only audience (built-in viewer and custom roles based on it) is refused these actions
+# The built-in viewer is refused these actions
 # by the workflow itself, whatever the grant says, so the matrix shows them as fixed.
 READ_ONLY_REFUSED = _GROUP_KEYS["Content"] | _GROUP_KEYS["Approval and publication"] | _GROUP_KEYS["Calendar"]
 
@@ -109,14 +109,18 @@ def complete_permissions(role, grants, *, custom=False):
 def fixed_permission(role, key, *, custom=False):
     """The value an action always has for a role, or None when the matrix may change it.
 
-    The owner always may do everything. Workspace users are managed only by organization
-    owners/admins and the built-in client role, so the user actions of every other role are off.
-    The viewer audience cannot change content whatever it is granted.
+    The built-in owner always may do everything and the built-in viewer never changes content
+    (the workflow refuses it whatever the grant says). Workspace users are managed only by
+    organization owners/admins and the built-in client role, so the user actions of every other
+    role are off. Custom roles keep the audience of their assignment (before P2-B52 also owner or
+    viewer) and only the user actions are fixed for them.
     """
+    if key in MEMBER_ACTIONS and (custom or role not in {"client", "owner"}):
+        return False
+    if custom:
+        return None
     if role == "owner":
         return True
-    if key in MEMBER_ACTIONS and (custom or role != "client"):
-        return False
     if role == "viewer" and key in READ_ONLY_REFUSED:
         return False
     return None
