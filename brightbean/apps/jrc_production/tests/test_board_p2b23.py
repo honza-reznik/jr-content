@@ -187,6 +187,37 @@ def test_undo_restores_exactly_the_trashed_items(workspace, user, channel, clien
     assert pipeline_stage(Post.objects.get(pk=posts[0].pk)) == "idea"
 
 
+@pytest.mark.parametrize("dated", ["ready", "content_only", "output_only", "undated"])
+def test_undo_trash_explains_lost_date_only_when_a_date_was_cleared(workspace, user, channel, client, dated):
+    date = timezone.now() + timedelta(days=2)
+    post = create_content(
+        workspace,
+        "Ready for publication",
+        user,
+        stage="ready" if dated == "ready" else "idea",
+        publish_at=date if dated == "ready" else None,
+        social_account_ids=[channel.pk],
+    )
+    if dated == "content_only":
+        post.scheduled_at = date
+        post.save(update_fields=["scheduled_at"])
+    if dated == "output_only":
+        post.platform_posts.update(scheduled_at=date)
+    clears_date = dated != "undated"
+    trashed = batch(client, user, [post], "trash")[0]
+    assert trashed["ok"]
+    assert trashed.get("clears_publication_date", False) is clears_date
+
+    restored = batch(client, user, [post], "restore", items=[{"id": str(post.pk), "token": trashed["trash_undo"]}])[0]
+    assert restored["ok"]
+    assert restored["message"] == (
+        "Content restored from Trash without a publication schedule." if clears_date else "Content restored from Trash."
+    )
+    post.refresh_from_db()
+    assert post.scheduled_at is None
+    assert post.platform_posts.get().scheduled_at is None
+
+
 def test_board_has_selection_bar_and_no_checkboxes(workspace, user, channel, client):
     create_content(workspace, "Pick me", user, social_account_ids=[channel.pk])
     client.force_login(user)

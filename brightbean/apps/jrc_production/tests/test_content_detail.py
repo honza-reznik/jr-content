@@ -50,6 +50,40 @@ def _detail_url(workspace, post, tab="script"):
     )
 
 
+@pytest.mark.parametrize(
+    ("name", "email", "author_label"),
+    [
+        ("Alex Morgan", "a" * 64 + "@example.invalid", "Alex Morgan"),
+        ("", "a" * 64 + "@example.invalid", "Unknown author"),
+        ("  ", "A" * 64 + "@example.invalid", "Unknown author"),
+        ("", "alex@example.invalid", "alex"),
+    ],
+)
+def test_content_detail_author_uses_name_or_readable_fallback(client, workspace, org_owner, name, email, author_label):
+    author = User.objects.create_user(email=email, name=name)
+    post = create_content(workspace, "Older content", org_owner)
+    post.author = author
+    post.save(update_fields=["author"])
+    comment = PostComment.objects.create(post=post, author=author, body="Original comment")
+    PostComment.objects.create(post=post, author=author, parent_comment=comment, body="Reply")
+    StageChange.objects.create(post=post, from_stage="idea", to_stage="script", user=author)
+    client.force_login(org_owner)
+
+    assert author.display_name == author_label
+    for url, closing_tag in (
+        (_detail_url(workspace, post), "p"),
+        (reverse("jrc_production:overview_content", args=[post.pk]), "dd"),
+    ):
+        response = client.get(url)
+        assert response.status_code == 200
+        html = response.content.decode()
+        assert f" by {author_label}</{closing_tag}>" in html
+        assert "a" * 64 not in html.lower()
+        if closing_tag == "dd":
+            assert html.count(f'<span class="ovc-sub">{author_label} ·') == 2
+            assert f'<span class="ovc-sub">{author_label}</span>' in html
+
+
 def test_workspace_admin_can_view_content_tabs_and_combined_history(client, workspace, user, content_with_history):
     post = content_with_history
     WorkspaceMembership.objects.filter(user=user, workspace=workspace).update(workspace_role="manager")

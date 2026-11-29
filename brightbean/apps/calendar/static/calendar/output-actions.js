@@ -11,6 +11,11 @@ window.jrcCalendarActions = (root, { refresh }) => {
     ...options, signal: listeners.signal,
   });
   const outputSelector = '[data-calendar-output]';
+  const toolbar = root.querySelector('.calendar-toolbar');
+  const toolbarSize = new ResizeObserver(() => {
+    root.style.setProperty('--calendar-toolbar-height', `${toolbar.offsetHeight}px`);
+  });
+  toolbarSize.observe(toolbar);
   const outputs = () => [...grid.querySelectorAll(outputSelector)];
   const outputOf = event => event.target.closest(outputSelector);
   const linkOf = output => output.querySelector('.calendar-output-link');
@@ -23,6 +28,8 @@ window.jrcCalendarActions = (root, { refresh }) => {
   let busy = false, touchSelecting = false, press, heldOutput, lastPointerType;
   let menuSource, menuButton, menuAnchor, dateTargets = [], dateTrigger;
   let dragged = false, dragMarker, dropTarget, sortables = [];
+  let previewActive = false, refreshDeferred = false, readVersion = 0;
+  const readVersions = new WeakMap();
 
   const selection = window.jrcCardSelection({
     cards: outputs, selectable,
@@ -167,7 +174,8 @@ window.jrcCalendarActions = (root, { refresh }) => {
     const csrf = document.querySelector('[name=csrfmiddlewaretoken]')?.value
       || document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/)?.[1] || '';
     const response = await fetch(url, {
-      method: 'POST', body, headers: { 'X-CSRFToken': csrf, 'X-Requested-With': 'XMLHttpRequest' },
+      method: 'POST', body, signal: AbortSignal.timeout(30000),
+      headers: { 'X-CSRFToken': csrf, 'X-Requested-With': 'XMLHttpRequest' },
     });
     if (response.status === 204) return {};
     const result = await response.json().catch(() => null);
@@ -189,13 +197,28 @@ window.jrcCalendarActions = (root, { refresh }) => {
     }
   }
 
-  async function changeDate(targets, fields) {
-    if (busy) return;
+  function startPreview() {
+    previewActive = true;
+    readVersion++;
+  }
+
+  function endPreview() {
+    previewActive = false;
+    readVersion++;
+  }
+
+  async function changeDate(targets, fields, finishMove) {
+    if (busy) {
+      finishMove?.(false);
+      return;
+    }
     busy = true;
+    if (finishMove) startPreview();
     try {
       const ids = targets.map(target => target.dataset.calendarOutput);
       const result = await send(root.dataset.calendarDateUrl, ids,
         { date_only: '1', with_undo: '1', timezone: targets[0].dataset.outputTimezone, ...fields });
+      finishMove?.(true);
       selection.clear();
       ui.toast({
         title: 'Publication date updated',
@@ -203,12 +226,18 @@ window.jrcCalendarActions = (root, { refresh }) => {
         actions: result.undo ? [{ label: 'Undo', run: () => undoCalendar(root.dataset.calendarDateUrl, ids,
           { date_only: '1', action: 'undo_date', token: result.undo }) }] : [],
       });
-      await refresh();
     } catch (error) {
+      finishMove?.(false);
       ui.toast({ tone: 'error', title: 'Could not change the date', body: error.message });
+      if (!finishMove) return;
     } finally {
+      if (finishMove) endPreview();
+      // Refresh after a rejected optimistic move too: filters may have changed
+      // and a lost response does not tell us whether the server saved the date.
+      if (finishMove) refreshDeferred = false;
       busy = false;
     }
+    await refresh();
   }
 
   function showDate(targets, trigger) {
@@ -225,12 +254,16 @@ window.jrcCalendarActions = (root, { refresh }) => {
     const chosen = targets.filter(canTrash);
     if (!chosen.length || busy) return;
     const label = chosen.length === 1 ? 'output' : `${chosen.length} outputs`;
+    const ids = chosen.map(target => target.dataset.calendarOutput);
     if (!await ui.confirm(`Move ${label} to Trash?`, { title: 'Move to Trash', confirmLabel: 'Move to Trash' }) || busy) return;
     busy = true;
+    startPreview();
+    // Month and week include both a grid and an agenda copy of each output.
+    const copies = outputs().filter(output => ids.includes(output.dataset.calendarOutput));
+    for (const copy of copies) copy.hidden = true;
     try {
-      const result = await send(root.dataset.calendarBulkUrl, chosen.map(target => target.dataset.calendarOutput), { action: 'trash' });
+      const result = await send(root.dataset.calendarBulkUrl, ids, { action: 'trash' });
       selection.clear();
-      await refresh();
       ui.toast({
         title: chosen.length === 1 ? 'Output moved to Trash' : `${label} moved to Trash`,
         tone: 'success',
@@ -238,10 +271,14 @@ window.jrcCalendarActions = (root, { refresh }) => {
           result.undo_ids, { action: 'restore' }, 'Restored from Trash') }] : [],
       });
     } catch (error) {
+      for (const copy of copies) copy.hidden = false;
       ui.toast({ tone: 'error', title: 'Could not move to Trash', body: error.message });
     } finally {
+      endPreview();
+      refreshDeferred = false;
       busy = false;
     }
+    await refresh();
   }
 
   async function changeStatus(action, allowed) {
@@ -350,13 +387,23 @@ window.jrcCalendarActions = (root, { refresh }) => {
         clearDropTarget();
         document.body.classList.remove('cal-dragging');
         setTimeout(() => { dragged = false; }, 60);
-        // The server owns chip order and the month limit. Restore the origin while saving.
-        if (dragMarker?.isConnected) dragMarker.replaceWith(event.item);
+        const marker = dragMarker;
         dragMarker = null;
-        if (event.to === event.from) return;
         const { dropDate, dropDatetime } = event.to.dataset;
-        if (dropDate) changeDate([event.item], { new_date: dropDate });
-        else if (dropDatetime) changeDate([event.item], { new_datetime: dropDatetime });
+        function finishMove(saved) {
+          if (saved) marker?.remove();
+          else marker?.replaceWith(event.item);
+        }
+        if (busy || event.to === event.from || (!dropDate && !dropDatetime)) {
+          finishMove(false);
+          if (refreshDeferred && !previewActive) {
+            refreshDeferred = false;
+            refresh();
+          }
+          return;
+        }
+        const fields = dropDate ? { new_date: dropDate } : { new_datetime: dropDatetime };
+        changeDate([event.item], fields, finishMove);
       },
     }));
   }
@@ -368,7 +415,19 @@ window.jrcCalendarActions = (root, { refresh }) => {
     sortables.forEach(sortable => sortable.destroy());
     sortables = [];
   }
-  on(grid, 'htmx:beforeSwap', event => { if (event.detail.target === grid && event.detail.shouldSwap) beforeSwap(); });
+  on(root, 'htmx:beforeRequest', event => {
+    if (event.detail.target === grid) readVersions.set(event.detail.xhr, readVersion);
+  });
+  on(grid, 'htmx:beforeSwap', event => {
+    const { target, shouldSwap, xhr } = event.detail;
+    if (target !== grid || !shouldSwap) return;
+    if (dragMarker || previewActive || (readVersions.has(xhr) && readVersions.get(xhr) !== readVersion)) {
+      event.detail.shouldSwap = false;
+      if (dragMarker) refreshDeferred = true;
+      return;
+    }
+    beforeSwap();
+  });
   on(grid, 'htmx:afterSettle', event => { if (event.detail.target === grid && !sortables.length) initDrag(); });
   on(document.body, 'calendarRefresh', () => refresh());
   on(window, 'resize', () => closeMenu());
@@ -380,6 +439,7 @@ window.jrcCalendarActions = (root, { refresh }) => {
   }, { capture: true });
   initDrag();
   return () => {
+    toolbarSize.disconnect();
     beforeSwap();
     listeners.abort();
     clearDropTarget();

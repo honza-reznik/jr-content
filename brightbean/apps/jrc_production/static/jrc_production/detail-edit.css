@@ -90,3 +90,5 @@
     gap: 12px;
     margin-bottom: 12px;
 }
+.content-created { overflow-wrap: anywhere; }
+.content-delete-button { min-height: 44px; }

@@ -369,18 +369,19 @@
                     {% for ws in sidebar_workspaces %}
                     {# P2-B13: on the content board, switching the client keeps the board open. #}
                     <a href="{% if request.resolver_match.view_name == 'jrc_production:board' %}{% url 'jrc_production:board' %}?client={{ ws.id }}{% else %}{% url 'calendar:calendar' workspace_id=ws.id %}{% endif %}"
-                       class="flex items-center gap-2.5 px-3 py-2 text-sm rounded-md hover:bg-black/[0.04] transition-colors {% if request.workspace and ws.id == request.workspace.id %}bg-stone-50 font-semibold text-stone-900{% else %}text-stone-700{% endif %}">
+                       class="sidebar-workspace-option flex items-center gap-2.5 px-3 py-2 text-sm rounded-md transition-colors text-stone-700"
+                       {% if request.workspace and ws.id == request.workspace.id %}aria-current="true"{% endif %}>
                         {% if ws.icon %}
-                        <img src="{{ ws.icon.url }}" alt="" class="w-7 h-7 rounded-md object-cover flex-shrink-0">
+                        <img src="{{ ws.icon.url }}" alt="" class="sidebar-workspace-icon w-7 h-7 rounded-md object-cover flex-shrink-0">
                         {% else %}
-                        <div class="w-7 h-7 rounded-md flex items-center justify-center text-white text-[11px] font-bold flex-shrink-0"
+                        <div class="sidebar-workspace-icon w-7 h-7 rounded-md flex items-center justify-center text-white text-[11px] font-bold flex-shrink-0"
                              style="background: {{ ws.accent_color }};color:{{ ws.accent_text_color }}">
                             {{ ws.name|make_list|first|upper }}
                         </div>
                         {% endif %}
-                        <span aria-hidden="true" style="width:8px;height:8px;border-radius:50%;flex-shrink:0;background:{{ ws.accent_color }}"></span><span class="truncate">{{ ws.name }}</span>
+                        <span class="sidebar-workspace-swatch" aria-hidden="true" style="width:8px;height:8px;border-radius:50%;flex-shrink:0;background:{{ ws.accent_color }}"></span><span class="truncate">{{ ws.name }}</span>
                         {% if request.workspace and ws.id == request.workspace.id %}
-                        <svg class="w-4 h-4 text-stone-400 ml-auto flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
+                        <svg aria-hidden="true" class="w-4 h-4 ml-auto flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
                         {% endif %}
                     </a>
                     {% empty %}
@@ -915,7 +916,7 @@
                     <form method="post" action="{% url 'organizations:switch' %}" class="px-4 pb-3">
                         {% csrf_token %}
                         <label for="organization-switch" class="block text-sm font-semibold mb-1">Organization</label>
-                        <select id="organization-switch" name="organization_id" class="w-full min-h-11 border border-stone-300 rounded-lg px-3 py-2 text-sm text-stone-800 bg-white focus:outline-none focus:ring-2 focus:ring-[var(--primary-ring)] focus:border-[var(--primary)]">
+                        <select id="organization-switch" name="organization_id" data-jrc-select-fit class="w-full min-h-11 border border-stone-300 rounded-lg px-3 py-2 text-sm text-stone-800 bg-white focus:outline-none focus:ring-2 focus:ring-[var(--primary-ring)] focus:border-[var(--primary)]">
                             {% for membership in organization_memberships %}
                             <option value="{{ membership.organization_id }}" {% if membership.organization_id == request.org.id %}selected{% endif %}>{{ membership.organization.name }}</option>
                             {% endfor %}
@@ -994,7 +995,7 @@
                 <div class="w-9"></div>
             </div>
             <!-- Main content -->
-            <main class="lg:border lg:border-stone-200 lg:m-2.5 bg-white lg:rounded-xl flex-1 p-3 sm:p-4 lg:p-6 overflow-y-auto flex flex-col">
+            <main data-jrc-app-main class="lg:border lg:border-stone-200 lg:m-2.5 bg-white lg:rounded-xl flex-1 p-3 sm:p-4 lg:p-6 overflow-y-auto flex flex-col">
                 {% include "jrc_ui/partials/notices.html" %}
                 {% block page_header %}{% endblock %}
                 {# Contain absolute accessibility elements inside the scrolling area. #}

@@ -93,11 +93,22 @@
     .pipeline-stage-ready { background:#EFF6FF; color:#1D4ED8; border:1px solid #BFDBFE; }
     .pipeline-stage-published { background:#F0FDF4; color:#15803D; border:1px solid #BBF7D0; }
     .waiting-panel { margin:0 12px 12px; padding:12px 14px; border:1px solid #E7E5E4; border-radius:10px; background:#FFFBF7; }
+    .waiting-toggle { display: none; }
     .waiting-panel h2 { margin:0 0 8px; font-size:13px; font-weight:700; color:#292524; }
     .waiting-items { display:flex; flex-wrap:wrap; gap:6px; }
     .waiting-item { display:inline-flex; align-items:center; gap:6px; max-width:100%; padding:5px 8px; border-radius:7px; font-size:11px; text-decoration:none; }
     .waiting-item:hover { filter:brightness(.97); }
-    @media(max-width:640px) { .waiting-panel { margin:0 8px 10px; } .waiting-item { width:100%; } }
+    @media (max-width: 767px) {
+        .waiting-panel { margin: 0 0 10px; padding: 0 12px; }
+        .waiting-panel h2 { margin: 0; }
+        .waiting-panel .waiting-static { display: none; }
+        .waiting-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 44px; text-align: left; cursor: pointer; }
+        .waiting-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+        .waiting-toggle[aria-expanded=true] svg { transform: rotate(180deg); }
+        .waiting-panel:not(.is-expanded) .waiting-items { display: none; }
+        .waiting-items { padding-bottom: 10px; }
+        .waiting-item { width: 100%; }
+    }
 
     /* Status colors */
     .status-draft      { background: #F5F5F4; color: #57534E; border: 1px solid #E7E5E4; }
@@ -358,9 +369,15 @@
 {% block content %}
 <div style="border-top:5px solid {{ workspace.accent_color }};margin-bottom:12px;padding-top:8px"><span aria-hidden="true" style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{{ workspace.accent_color }}"></span> {{ workspace.name }}</div>
 {% if waiting_items %}
-<section class="waiting-panel" aria-labelledby="waiting-heading">
-    <h2 id="waiting-heading">Waiting for me <span class="text-stone-400">({{ waiting_items|length }})</span></h2>
-    <div class="waiting-items">
+<section class="waiting-panel" aria-labelledby="waiting-heading" x-data="{ expanded: false }" :class="{ 'is-expanded': expanded }">
+    <h2 id="waiting-heading">
+        <span class="waiting-static">Waiting for me <span class="text-stone-500">({{ waiting_items|length }})</span></span>
+        <button type="button" class="waiting-toggle" aria-controls="waiting-items" aria-expanded="false" :aria-expanded="expanded" @click="expanded = !expanded">
+            <span>Waiting for me <span class="text-stone-500">({{ waiting_items|length }})</span></span>
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+    </h2>
+    <div class="waiting-items" id="waiting-items">
         {% for item in waiting_items %}
         <a class="waiting-item pipeline-stage-{{ item.stage }}" href="{% url 'jrc_production:content_detail' workspace_id=workspace.id post_id=item.post.id %}">
             <span>{{ item.post.title|default:"Untitled content"|truncatechars:48 }}</span>
@@ -517,6 +534,10 @@ function calendarApp() {
 
         destroy() {
             this.disposeActions?.();
+        },
+
+        navigateView(url) {
+            window.location.assign(url);
         },
 
         reloadCalendar() {

@@ -1,3 +1,4 @@
+import re
 import uuid
 
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
@@ -5,6 +6,8 @@ from django.db import models
 from django.utils.crypto import salted_hmac
 
 from apps.common.encryption import EncryptedJSONField, EncryptedTextField
+
+_ANONYMIZED_EMAIL = re.compile(r"[0-9a-f]{64}@example\.invalid", re.IGNORECASE)
 
 
 class UserManager(BaseUserManager):
@@ -83,9 +86,12 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     @property
     def display_name(self):
-        if self.name:
-            return self.name
+        if name := self.name.strip():
+            return name
         if self.email:
+            # Sanitized test copies use the email's SHA-256 hash as its local part.
+            if _ANONYMIZED_EMAIL.fullmatch(self.email):
+                return "Unknown author"
             return self.email.split("@")[0]
         return "User"
 
