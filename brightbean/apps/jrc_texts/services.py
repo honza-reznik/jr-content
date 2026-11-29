@@ -61,7 +61,8 @@ def script_output_sections(post, *, include_trashed=False):
             if output.output_format in OutputFormat.values
             else "",
         }
-        for output in outputs.order_by("created_at", "pk")
+        # Same order as the output tags and tabs of the detail (channel, format, then order of adding).
+        for output in sorted(outputs, key=lambda output: output.output_sort_key)
     ]
 
 

@@ -8,7 +8,7 @@ from apps.jrc_channels.services import FormatChangeConfirmationError, change_cha
 from apps.jrc_production import shotlist
 from apps.jrc_production.services import add_content_channel, create_content, rename_output
 from apps.jrc_production.trash import manage_output_trash, trash_output
-from apps.jrc_texts.services import save_caption
+from apps.jrc_texts.services import save_caption, script_output_sections
 from apps.publisher.engine import PublishEngine
 
 pytestmark = pytest.mark.django_db
@@ -80,6 +80,16 @@ def test_channel_custom_format_is_named_by_stable_id_and_kept_after_removal(work
     client.force_login(user)
     response = client.get(reverse("jrc_production:content_detail", args=[workspace.pk, post.pk]), {"tab": "publish"})
     assert "Live Q&amp;A" in response.content.decode()
+
+
+def test_script_sections_follow_the_order_of_the_output_tags(workspace, user):
+    account = create_manual_channel(workspace, "instagram", "Studio")
+    post = create_content(workspace, "Order", user, social_account_ids=[f"{account.pk}:post"])
+    add_content_channel(post, account.pk, user, "story")
+    add_content_channel(post, account.pk, user, "post")
+    tags = [output.display_name for output in sorted(post.platform_posts.all(), key=lambda o: o.output_sort_key)]
+    assert tags == ["Story", "Post 1", "Post 2"]
+    assert [row["label"] for row in script_output_sections(post)] == [f"Instagram · {name} · Studio" for name in tags]
 
 
 @pytest.mark.django_db(transaction=True)

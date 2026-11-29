@@ -730,7 +730,7 @@ def _caption_channels(post, submitted=None):
         )
     }
     channels = []
-    for variant in sorted(enabled_outputs(post), key=lambda output: (output.created_at, output.pk)):
+    for variant in enabled_outputs(post):
         account = variant.social_account
         key = str(variant.pk)
         document = documents.get(variant.pk)
