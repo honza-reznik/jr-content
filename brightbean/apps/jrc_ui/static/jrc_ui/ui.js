@@ -62,27 +62,31 @@
     return host;
   }
 
+  // One layout for script and server notices: text on the left, actions after it, then the close button.
+  function toastParts(box) {
+    let content = box.querySelector(':scope > .jrc-toast-content');
+    let actions = box.querySelector(':scope > .jrc-toast-actions');
+    if (!content) {
+      content = create('div', 'jrc-toast-content');
+      actions = create('span', 'jrc-toast-actions');
+      const controls = [...box.querySelectorAll(':scope > .jrc-toast-action')];
+      content.append(...[...box.childNodes].filter(node => !controls.includes(node)));
+      actions.append(...controls);
+      box.append(content, actions);
+    }
+    return { content, actions };
+  }
+
   function addAction(box, action, control = create('button', 'jrc-toast-action')) {
     control.type = 'button';
-    const content = box.querySelector('.jrc-toast-content');
-    const actions = box.querySelector('.jrc-toast-actions');
-    if (!control.isConnected) actions.append(control);
+    const { actions } = toastParts(box);
+    if (control.parentElement !== actions) actions.append(control);
     if (action.label === 'Undo') {
-      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      icon.setAttribute('class', 'jrc-undo-icon');
-      icon.setAttribute('viewBox', '0 0 24 24');
-      icon.setAttribute('fill', 'none');
-      icon.setAttribute('stroke', 'currentColor');
-      icon.setAttribute('stroke-width', '1.7');
-      icon.setAttribute('stroke-linecap', 'round');
-      icon.setAttribute('stroke-linejoin', 'round');
-      icon.setAttribute('aria-hidden', 'true');
-      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      path.setAttribute('d', 'M9 14 4 9l5-5M4 9h9a7 7 0 0 1 0 14h-2');
-      icon.append(path);
-      control.replaceChildren(icon, document.createTextNode('Undo'));
+      // The icon comes from the shared partial (jrc_ui/partials/undo_icon.html) next to the notices.
+      const icon = control.querySelector('.jrc-undo-icon')
+        || document.getElementById('jrc-undo-icon')?.content.firstElementChild?.cloneNode(true);
+      control.replaceChildren(...(icon ? [icon] : []), document.createTextNode('Undo'));
     } else control.textContent = action.label;
-    content?.classList.add('has-actions');
     control.addEventListener('click', async () => {
       control.disabled = true;
       try { if (await action.run() !== false) dismiss(box); }
@@ -442,8 +446,13 @@
     if (scrollArea) {
       const desktop = matchMedia('(min-width: 1024px)');
       const offset = () => {
+        // Sticky offsets count from the scrolling area's padding edge. The stack sticks at its outer
+        // edge, and a sticky header below it starts where the stack ends, so the header moves by
+        // the same height the stack adds to the page flow.
+        const edge = desktop.matches ? parseFloat(getComputedStyle(scrollArea).paddingTop) || 0 : 0;
+        host.style.top = desktop.matches ? `${-edge}px` : '';
         if (desktop.matches && host.offsetHeight) {
-          scrollArea.style.setProperty('--jrc-notices-offset', `${host.offsetHeight + 6}px`);
+          scrollArea.style.setProperty('--jrc-notices-offset', `${host.offsetHeight - edge}px`);
         } else scrollArea.style.removeProperty('--jrc-notices-offset');
       };
       const place = () => {

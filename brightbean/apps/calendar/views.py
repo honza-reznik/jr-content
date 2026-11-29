@@ -6,6 +6,7 @@ import uuid
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -31,7 +32,9 @@ from .date_undo import date_snapshot, restore_dates
 from .drag import (
     IMPLICIT_SCHEDULE_STATUSES,
     change_output_dates,
+    date_target_refusal,
     drop_refusal,
+    is_published_date_correction,
     may_edit_bulk_output,
     output_date_expression,
     promotes_to_scheduled,
@@ -1478,12 +1481,9 @@ def _calendar_output_action(request, workspace, action):
                     return JsonResponse(
                         {"error": "Choose a time that occurs once in the selected time zone."}, status=400
                     )
-                if new_dt <= now and any(output.status != PlatformPost.Status.PUBLISHED for output in outputs):
-                    from zoneinfo import ZoneInfo
-
-                    zone_name = _coerce_timezone(request.POST.get("timezone"), workspace.effective_timezone)
-                    target = new_dt.astimezone(ZoneInfo(zone_name)).strftime("%Y-%m-%d")
-                    return JsonResponse({"error": f"Can't move to {target} – the date is in the past."}, status=400)
+                zone = ZoneInfo(_coerce_timezone(request.POST.get("timezone"), workspace.effective_timezone))
+                if refusal := date_target_refusal(outputs, new_dt, now, zone):
+                    return JsonResponse({"error": refusal}, status=400)
                 reversible = request.POST.get("with_undo") == "1"
                 before = date_snapshot(outputs) if reversible else None
                 change_output_dates(outputs, new_dt)
@@ -1540,6 +1540,10 @@ def _calendar_target_datetime(request, workspace, outputs, now):
         wall_time = datetime.combine(target_day, source.astimezone(tz).time())
         with timezone.override(tz):
             target_dt = from_current_timezone(wall_time)
+        if is_published_date_correction(outputs[0]):
+            # P2-B45: a published output moved to today keeps its time unless that is still ahead;
+            # the correction never moves the publication into the future.
+            return min(target_dt, now.replace(second=0, microsecond=0))
         if target_day == local_now.date() and target_dt <= now:
             # Advance on the real time line so the next hour also works on a DST change.
             return now + timedelta(

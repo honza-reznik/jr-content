@@ -90,8 +90,10 @@ body.board-is-dragging, body.board-is-dragging * { cursor:grabbing !important; -
 .board-panel header .board-link { font-size:20px; padding:0 12px; }
 .board-panel footer { justify-content:flex-end; margin-top:12px; }
 .board-panel .board-property-actions { flex-wrap:wrap; justify-content:flex-end; gap:6px; }
-.board-property-save { min-height:38px; padding:7px 10px; border:1px solid var(--primary); border-radius:8px; color:var(--primary-text); background:white; font:inherit; font-size:12px; font-weight:600; cursor:pointer; }
-.board-property-save-primary { border-color:var(--primary); background:var(--primary); color:var(--accent-text); }
+.board-property-save { min-height:38px; padding:7px 10px; border-radius:8px; font:inherit; font-size:12px; font-weight:600; cursor:pointer; }
+/* Save for me / for all: accent outline without a fill; Save as new view uses the shared .board-primary. */
+.board-property-save:not(.board-primary) { border:1px solid var(--primary); color:var(--primary-text); background:transparent; }
+.board-property-save:not(.board-primary):hover { background:var(--primary-soft, #f5f5f4); }
 .board-property-save:focus-visible { outline:2px solid var(--primary); outline-offset:3px; }
 .board-panel :is(label, legend) { font-weight:600; font-size:13px; }
 .board-panel .board-check { display:flex; align-items:center; gap:8px; min-height:34px; cursor:pointer; }

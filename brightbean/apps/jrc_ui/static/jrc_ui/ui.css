@@ -41,12 +41,20 @@
 .jrc-dialog button:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
 .jrc-notices { position: sticky; top: 0; z-index: 20; display: grid; flex: 0 0 auto; gap: .5rem; width: 100%; max-height: 32dvh; overflow: auto; }
 .jrc-notices:has(> :not([hidden])) { margin-bottom: .75rem; }
-.jrc-toast { position: relative; display: flex; align-items: center; gap: .65rem; padding: .625rem 2.8rem .625rem .85rem; border: 1px solid #d6d3d1; border-inline-start-width: 4px; border-radius: .5rem; background: #fff; color: #292524; font-size: .875rem; overflow-wrap: anywhere; }
+/* P2-B45: inside the desktop scrolling area the stack sticks flush to its top edge (ui.js sets top
+   to minus the padding) and carries its spacing as white padding, so no scrolled content shows
+   above, below or between the notices. Its height is then exactly what it adds to the page flow,
+   which is also the offset ui.js gives sticky page headers below it (--jrc-notices-offset). */
+main[data-jrc-app-main] > .jrc-notices:has(> :not([hidden])) { margin-bottom: 0; padding-block: .5rem .75rem; background: white; box-shadow: -1.5rem 0 white, 1.5rem 0 white; }
+.jrc-toast { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; padding: .625rem 2.8rem .625rem .85rem; border: 1px solid #d6d3d1; border-inline-start-width: 4px; border-radius: .5rem; background: #fff; color: #292524; font-size: .875rem; overflow-wrap: anywhere; }
 .jrc-toast[data-jrc-notice=success] { border-inline-start-color: #15803d; background: #f0fdf4; }
 .jrc-toast[data-jrc-notice=error] { border-inline-start-color: #b91c1c; background: #fef2f2; }
-.jrc-toast-content { display: flex; align-items: center; flex: 1 1 auto; flex-wrap: wrap; gap: .2rem .45rem; min-width: 0; }
+/* P2-B45: Undo stays on the line after the text and wraps below it, right aligned, only when the
+   text column would get narrower than 10rem. */
+.jrc-toast-content { display: flex; align-items: center; flex: 1 1 10rem; flex-wrap: wrap; gap: .2rem .45rem; min-width: 0; }
 .jrc-toast-content p { flex: 1 1 100%; min-width: 0; margin: 0; white-space: pre-line; }
-.jrc-toast-actions { display: inline-flex; align-items: center; flex: none; }
+.jrc-toast-actions { display: inline-flex; align-items: center; flex: none; margin-inline-start: auto; }
+.jrc-toast-actions:empty { display: none; }
 .jrc-notice-close { position: absolute; right: .2rem; top: .1rem; display: grid; place-items: center; min-width: 36px; min-height: 36px; border: 0; border-radius: .35rem; background: transparent; color: inherit; font: 22px/1 system-ui; cursor: pointer; }
 .jrc-notice-close:hover, .jrc-toast-action:hover { background: #0000000a; }
 .jrc-toast strong + a { margin-inline-start: .3rem; }
@@ -70,11 +78,6 @@
   .jrc-select > .jrc-select-trigger { min-height: 44px; }
   .jrc-select-option { min-height: 44px; }
   .jrc-profile-menu { width: 216px; max-width: calc(100vw - 32px); }
-}
-@media (max-width: 400px) {
-  .jrc-toast:has(.jrc-toast-actions:not(:empty)) { flex-wrap: wrap; }
-  .jrc-toast:has(.jrc-toast-actions:not(:empty)) .jrc-toast-content { flex-basis: 100%; }
-  .jrc-toast-actions { margin-inline-start: auto; }
 }
 
 /* Semantic accent utilities used by the templates and dynamic panels. */

@@ -86,7 +86,7 @@
   });
   root.querySelector('[data-property-save="all"]')?.addEventListener('click', () => {
     document.getElementById('board-properties').close();
-    if (activeLink && activeLink.getAttribute('aria-description')?.startsWith('Shared') && view !== 'board') {
+    if (activeLink && activeLink.dataset.presetScope === 'shared' && view !== 'board') {
       save('update');
     } else {
       openViewEditor('create', 'shared');

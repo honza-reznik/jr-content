@@ -30,8 +30,7 @@ def drop_refusal(pp, membership, *, date_only=False):
     """
     if date_only and not can_change_dates(membership, pp.post):
         return 403, "You do not have permission to change this output's publication date."
-    published_date_correction = date_only and pp.status == PlatformPost.Status.PUBLISHED and pp.published_at is not None
-    if not pp.is_reschedulable and not published_date_correction:
+    if not pp.is_reschedulable and not (date_only and is_published_date_correction(pp)):
         return 400, "Post cannot be rescheduled in its current status."
     if date_only:
         if not getattr(getattr(pp.social_account, "jrc_channel", None), "is_enabled", False):
@@ -50,6 +49,33 @@ def drop_refusal(pp, membership, *, date_only=False):
         except ValueError as exc:
             return 400, str(exc)
     return None
+
+
+PUBLISHED_FUTURE_REFUSAL = "A published output's date can only be corrected to a past date or time."
+
+
+def is_published_date_correction(output):
+    """A published output keeps its calendar date as the record of when it went out (P2-B45)."""
+    return output.status == PlatformPost.Status.PUBLISHED and output.published_at is not None
+
+
+def date_target_refusal(outputs, new_dt, now, tz):
+    """One time rule for every calendar or detail date change (P2-B45).
+
+    A planned output moves only into the future. A published output's date records when it went out,
+    so it can only be corrected to a moment that has already happened. A selection mixing both kinds
+    therefore has no valid target and is refused as a whole.
+    """
+    if new_dt > now:
+        if any(is_published_date_correction(output) for output in outputs):
+            return PUBLISHED_FUTURE_REFUSAL
+        return None
+    if all(is_published_date_correction(output) for output in outputs):
+        return None
+    local = new_dt.astimezone(tz)
+    if local.date() < now.astimezone(tz).date():
+        return f"Can't move to {local:%Y-%m-%d} – the date is in the past."
+    return f"Can't move to {local:%Y-%m-%d %H:%M} – the time is in the past."
 
 
 def output_date_expression():
@@ -102,6 +128,8 @@ def can_bulk_publish(output, membership):
 
 def change_output_date(output, membership, new_dt, *, proposal_only=False):
     """Update an existing date from Publish, with the same rights as a drop."""
+    from zoneinfo import ZoneInfo
+
     from django.core.exceptions import PermissionDenied, ValidationError
     from django.db import transaction
     from django.utils import timezone
@@ -119,8 +147,10 @@ def change_output_date(output, membership, new_dt, *, proposal_only=False):
         timing = locked.publication_timing
         if not timing.at or (proposal_only and not timing.proposed):
             raise ValidationError("This output's publication date changed. Refresh and try again.")
-        if new_dt <= timezone.now():
-            raise ValidationError("Choose a future publication date and time.")
+        if refusal := date_target_refusal(
+            [locked], new_dt, timezone.now(), ZoneInfo(locked.post.workspace.effective_timezone)
+        ):
+            raise ValidationError(refusal)
         change_output_dates([locked], new_dt)
 
 
