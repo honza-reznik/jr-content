@@ -81,6 +81,9 @@ ACTION_SCOPES = {
     "mark_published": "publish_directly",
     "change_dates": "publish_directly",
 }
+# Actions the built-in client had by role before P2-B52, not through a key scope; a client's
+# API key keeps them as long as the matrix grants them (``complete_permissions``: client and not custom).
+CLIENT_ROLE_ACTIONS = frozenset({"create_content", "move_stage", "mark_published", "change_dates"})
 
 
 def complete_permissions(role, grants, *, custom=False):

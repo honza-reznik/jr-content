@@ -552,3 +552,16 @@ def test_api_key_cannot_bypass_the_matrix(organization, workspace):
     )
     assert not key.effective_permissions["move_to_trash"]
     assert not key.effective_permissions["change_dates"]
+
+
+def test_client_api_key_keeps_role_actions_but_follows_the_matrix(organization, workspace):
+    from apps.api.routers.content import _KeyMembership
+
+    client_user = user("client", organization, workspace, "client")
+    key = _KeyMembership(effective_workspace_membership(client_user, workspace), {})
+    assert key.effective_permissions["move_stage"] and key.effective_permissions["create_content"]
+    admin = browser(user("admin", organization, org_role="admin"))
+    payload = matrix_data(organization, [("client", "move_stage", False)])
+    assert admin.post(matrix_url(organization), payload).status_code == 302
+    key = _KeyMembership(effective_workspace_membership(client_user, workspace), {})
+    assert not key.effective_permissions["move_stage"] and key.effective_permissions["create_content"]
