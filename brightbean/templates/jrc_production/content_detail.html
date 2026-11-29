@@ -54,7 +54,7 @@
         </div>
         <div class="mt-5 grid grid-cols-1 gap-3 border-t border-stone-100 pt-4 sm:grid-cols-3">
             {# P2-B48 (JRC-91): the outputs with their own dates and states (AK1); the content's optional Target date (AK2) only when set or without outputs. #}
-            <div class="min-w-0{% if not show_target_date %} sm:col-span-2{% endif %}"><p class="text-xs text-stone-400" id="content-channels-label">Outputs</p>
+            <div class="min-w-0{% if not show_target_date %} content-outputs-wide{% endif %}"><p class="text-xs text-stone-400" id="content-channels-label">Outputs</p>
                 <div id="content-channels" data-channel-tags data-url="{% url 'jrc_production:channels' workspace_id=workspace.id post_id=post.id %}">{% include "jrc_production/_channel_tags.html" %}</div>
             </div>
             {% if show_target_date %}<div data-target-date>{% with timing=post.target_timing %}{% timezone workspace.effective_timezone %}

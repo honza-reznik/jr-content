@@ -113,3 +113,4 @@
 .channel-tag-date-hint { margin:0; color:#78716c; }
 .channel-tag-date button { justify-self:start; }
 @media (max-width:600px) { .channel-tag { flex-wrap:wrap; } .channel-tag-date form { position:fixed; inset:auto 1rem; width:auto; } }
+@media (min-width:640px) { .content-outputs-wide { grid-column:span 2 / span 2; } }
