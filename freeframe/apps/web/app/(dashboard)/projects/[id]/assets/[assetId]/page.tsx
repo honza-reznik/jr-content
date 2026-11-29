@@ -511,6 +511,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
   const commentPanelNode = (
     <CommentPanel
       canComment={canComment}
+      compactEmptyState={commentsBelow}
       comments={comments as any}
       currentUserId={user?.id}
       showInternalFilter={canPostInternal}

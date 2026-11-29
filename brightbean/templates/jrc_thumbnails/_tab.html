@@ -26,7 +26,7 @@
                             <span class="thumbnail-version-author">{{ version.uploaded_by.display_name|default:'Former member' }} · {{ version.created_at|date:'M j, Y · g:i A' }}</span>
                         </a>
                         <details class="jrc-media-menu"><summary aria-label="Actions for thumbnail version {{ version.number }}">⋯</summary><div>
-                            <button type="button" data-thumbnail-preview data-src="{{ item.url }}" data-alt="Thumbnail for {{ selected.output_title }}, version {{ version.number }}">Preview</button>
+                            <button type="button" data-thumbnail-preview data-src="{{ item.preview_url }}" data-alt="Thumbnail for {{ selected.output_title }}, version {{ version.number }}">Preview</button>
                             {% if item.download_url %}<a href="{{ item.download_url }}" data-thumbnail-download>Download</a>{% endif %}
                             {% if can_upload and not forloop.first %}<form method="post" action="{{ item.latest_url }}">{% csrf_token %}<button type="submit">Make latest</button></form>{% endif %}
                             {% if can_upload and targets %}
@@ -43,7 +43,7 @@
             </aside>
             {% with version=active.thumbnail %}
             <div class="thumbnail-version-content">
-                <button type="button" class="thumbnail-preview-trigger" data-thumbnail-preview data-src="{{ active.url }}" aria-label="Open thumbnail preview">
+                <button type="button" class="thumbnail-preview-trigger" data-thumbnail-preview data-src="{{ active.preview_url }}" aria-label="Open thumbnail preview">
                     <img src="{{ active.url }}" alt="Thumbnail for {{ selected.output_title }}, version {{ version.number }}" loading="lazy" data-thumbnail-image>
                 </button>
                 <p class="thumbnail-version-author">{{ version.width }} × {{ version.height }} px · {{ version.size|filesizeformat }}</p>

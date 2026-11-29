@@ -28,7 +28,7 @@ def delete_file(storage, name):
 
 @receiver(post_delete, sender=ChannelThumbnail)
 def thumbnail_deleted(sender, instance, using, **kwargs):
-    for field in (instance.image, instance.small_image):
+    for field in (instance.image, instance.small_image, instance.preview_image):
         if field:
             storage, name = field.storage, field.name
             transaction.on_commit(lambda storage=storage, name=name: delete_file(storage, name), using=using)

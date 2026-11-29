@@ -33,6 +33,7 @@ EXTENSIONS = {"jpg", "jpeg", "png", "webp"}
 DECLARED_TYPES = {"image/jpeg", "image/jpg", "image/pjpeg", "image/png", "image/webp"}
 TYPE_ERROR = "Upload a JPG, PNG or WebP image."
 SMALL_IMAGE_MAX_SIDE = 480
+PREVIEW_IMAGE_MAX_SIDE = 1600
 SMALL_IMAGE_QUALITY = 82
 
 
@@ -114,7 +115,7 @@ def validate_image(upload):
     return {"content_type": content_type, "extension": canonical, "width": width, "height": height}
 
 
-def generate_small_image(image_file):
+def generate_small_image(image_file, *, max_side=SMALL_IMAGE_MAX_SIDE):
     """Return a bounded JPEG preview while leaving the source file unchanged."""
     from io import BytesIO
 
@@ -122,7 +123,7 @@ def generate_small_image(image_file):
     with Image.open(image_file) as opened:
         # Phones store rotation in EXIF; browsers apply it to the original, so the preview must too.
         source = ImageOps.exif_transpose(opened)
-        source.thumbnail((SMALL_IMAGE_MAX_SIDE, SMALL_IMAGE_MAX_SIDE), Image.Resampling.LANCZOS)
+        source.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
         if source.mode in ("RGBA", "LA") or (source.mode == "P" and "transparency" in source.info):
             rgba = source.convert("RGBA")
             preview = Image.new("RGB", rgba.size, "white")
@@ -174,9 +175,12 @@ def upload_thumbnail(post, platform_post, user, upload, membership):
         thumbnail.image.save(f"{thumbnail.id}.{found['extension']}", File(upload), save=False)
         try:
             thumbnail.small_image.save(f"{thumbnail.id}-small.jpg", generate_small_image(upload), save=False)
+            thumbnail.preview_image.save(
+                f"{thumbnail.id}-preview.jpg", generate_small_image(upload, max_side=PREVIEW_IMAGE_MAX_SIDE), save=False
+            )
         except (OSError, ValueError, Image.DecompressionBombError):
-            # The original passed validation; allow preview generation to be retried later.
-            logger.warning("Could not create a small preview for thumbnail %s", thumbnail.id, exc_info=True)
+            # The original passed validation. Missing previews can be rendered on demand.
+            logger.warning("Could not create a preview for thumbnail %s", thumbnail.id, exc_info=True)
         thumbnail.save()
         thumbnail.returned = return_edited_to_review(post, before)
     return thumbnail

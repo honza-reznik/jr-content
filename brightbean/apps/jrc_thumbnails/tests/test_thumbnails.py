@@ -216,7 +216,7 @@ def test_download_reuses_publication_permissions(
         gateway.head_object.assert_not_called()
 
 
-@pytest.mark.parametrize("field_name", ["image", "small_image"])
+@pytest.mark.parametrize("field_name", ["small_image", "preview_image"])
 def test_thumbnail_files_use_private_file_access(client, post, variant, user, gateway, field_name):
     thumbnail = upload(post, variant, user)
     client.force_login(user)
@@ -225,6 +225,14 @@ def test_thumbnail_files_use_private_file_access(client, post, variant, user, ga
     assert response.status_code == 200
     assert b"".join(response.streaming_content) == b"0123456789"
     response.close()
+
+
+def test_thumbnail_original_is_served_only_by_the_download_view(client, post, variant, user, gateway):
+    thumbnail = upload(post, variant, user)
+    client.force_login(user)
+    response = client.get(reverse("jrc_private_file", kwargs={"path": thumbnail.image.name}))
+    assert response.status_code == 404
+    gateway.head_object.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -520,7 +528,11 @@ def test_deleting_content_removes_thumbnail_files_from_storage(post, variant, us
     from django.core.files.storage import default_storage
 
     first, second = upload(post, variant, user), upload(post, variant, user)
-    names = [first.image.name, first.small_image.name, second.image.name, second.small_image.name]
+    names = [
+        field.name
+        for thumbnail in (first, second)
+        for field in (thumbnail.image, thumbnail.small_image, thumbnail.preview_image)
+    ]
     assert all(names) and all(default_storage.exists(name) for name in names)
     with django_capture_on_commit_callbacks(execute=True):
         post.delete()
@@ -962,6 +974,30 @@ def test_legacy_thumbnail_preview_stays_small_and_keeps_original(client, post, v
         assert preview.format == "JPEG"
         assert max(preview.size) == services.SMALL_IMAGE_MAX_SIDE
     assert thumbnail.image.storage.exists(thumbnail.image.name)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_thumbnail_lightbox_uses_larger_derivative(client, post, variant, user, legacy):
+    thumbnail = upload(post, variant, user, image_upload(size=(1920, 1080)))
+    with thumbnail.preview_image.open("rb") as stored, Image.open(stored) as preview:
+        assert preview.format == "JPEG"
+        assert preview.size == (1600, 900)
+    client.force_login(user)
+    with patch("apps.jrc_thumbnails.templatetags.jrc_thumbnails.services.can_download", return_value=False):
+        if legacy:
+            thumbnail.preview_image.delete()
+            preview_url = url("preview", post, variant, thumbnail) + "?size=large"
+        else:
+            preview_url = thumbnail.preview_image.url
+        content = client.get(detail(post), {"tab": "thumbnails", "output": variant.pk}).content
+    assert f'data-src="{preview_url}"'.encode() in content
+    assert f'src="{thumbnail.small_image.url}"'.encode() in content
+    assert thumbnail.image.url.encode() not in content
+    if legacy:
+        response = client.get(preview_url)
+        assert response.status_code == 200
+        with Image.open(BytesIO(b"".join(response.streaming_content))) as preview:
+            assert preview.size == (1600, 900)
 
 
 def test_make_latest_thumbnail_is_authorized_and_respects_new_uploads(client, post, variant, user):

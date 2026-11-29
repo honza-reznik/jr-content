@@ -81,6 +81,19 @@
   }
 
   function bindMenus(root) {
+    function position(menu) {
+      const rect = menu.previousElementSibling.getBoundingClientRect();
+      if (rect.bottom <= 0 || rect.top >= innerHeight || rect.right <= 0 || rect.left >= innerWidth) {
+        menu.hidePopover();
+        return;
+      }
+      const left = Math.max(8, Math.min(rect.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8));
+      const top = rect.bottom + menu.offsetHeight <= innerHeight - 8
+        ? rect.bottom + 4 : Math.max(8, rect.top - menu.offsetHeight - 4);
+      menu.style.left = left + "px";
+      menu.style.top = top + "px";
+    }
+
     root.addEventListener("click", event => {
       const trigger = event.target.closest(".jrc-media-menu > summary");
       if (!trigger) return;
@@ -100,25 +113,21 @@
         });
       }
       menu.showPopover({source: trigger});
-      const rect = trigger.getBoundingClientRect();
-      const left = Math.max(8, Math.min(rect.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8));
-      const top = rect.bottom + menu.offsetHeight <= innerHeight - 8
-        ? rect.bottom + 4 : Math.max(8, rect.top - menu.offsetHeight - 4);
-      menu.style.left = left + "px";
-      menu.style.top = top + "px";
       trigger.setAttribute("aria-expanded", "true");
+      position(menu);
     });
 
-    const close = () => root.querySelector(".jrc-media-menu > :popover-open")?.hidePopover();
+    const openMenu = () => root.querySelector(".jrc-media-menu > :popover-open");
+    const reposition = () => {
+      const menu = openMenu();
+      if (menu) position(menu);
+    };
     const lifetime = new AbortController();
-    window.addEventListener("resize", close, {signal: lifetime.signal});
-    document.addEventListener("scroll", event => {
-      const menu = root.querySelector(".jrc-media-menu > :popover-open");
-      if (menu && !menu.contains(event.target)) close();
-    }, {capture: true, signal: lifetime.signal});
+    window.addEventListener("resize", reposition, {signal: lifetime.signal});
+    document.addEventListener("scroll", reposition, {capture: true, signal: lifetime.signal});
     document.addEventListener("jrc:panel-unload", event => {
       if (!event.detail?.panel || event.detail.panel.contains(root)) {
-        close();
+        openMenu()?.hidePopover();
         lifetime.abort();
       }
     }, {signal: lifetime.signal});

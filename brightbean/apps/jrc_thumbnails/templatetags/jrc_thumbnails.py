@@ -26,10 +26,11 @@ def _membership(context):
     return cache["jrc_thumbnail_membership"]
 
 
-def _preview_url(thumbnail, workspace_id):
-    if thumbnail.small_image:
-        return thumbnail.small_image.url
-    return reverse(
+def _preview_url(thumbnail, workspace_id, *, large=False):
+    derivative = thumbnail.preview_image if large else thumbnail.small_image
+    if derivative:
+        return derivative.url
+    path = reverse(
         "jrc_thumbnails:preview",
         kwargs={
             "workspace_id": workspace_id,
@@ -38,6 +39,7 @@ def _preview_url(thumbnail, workspace_id):
             "thumbnail_id": thumbnail.pk,
         },
     )
+    return f"{path}?size=large" if large else path
 
 
 @register.inclusion_tag("jrc_thumbnails/_channel.html", takes_context=True)
@@ -105,6 +107,7 @@ def thumbnail_tab(context):
                 "thumbnail": version,
                 "version_url": f"{context['detail_tab_query']}&thumbnail_version={version.pk}",
                 "url": _preview_url(version, post.workspace_id),
+                "preview_url": _preview_url(version, post.workspace_id, large=True),
                 "download_url": reverse("jrc_thumbnails:download", kwargs=kwargs) if may_download else "",
                 "latest_url": reverse("jrc_thumbnails:latest", kwargs=kwargs),
                 "copy_url": reverse("jrc_thumbnails:copy", kwargs=kwargs),

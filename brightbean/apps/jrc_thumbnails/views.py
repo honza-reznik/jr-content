@@ -10,6 +10,7 @@ from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.views.decorators.http import require_GET, require_POST
+from PIL import Image
 
 from apps.approvals.edits import review_return_notice
 from apps.composer.models import PlatformPost, Post
@@ -119,14 +120,17 @@ def latest(request, workspace_id, post_id, platform_post_id, thumbnail_id):
 def preview(request, workspace_id, post_id, platform_post_id, thumbnail_id):
     workspace, _, post, variant = _context(request, workspace_id, post_id, platform_post_id)
     thumbnail = get_object_or_404(ChannelThumbnail, pk=thumbnail_id, post=post, platform_post=variant)
-    if thumbnail.small_image:
+    large = request.GET.get("size") == "large"
+    derivative = thumbnail.preview_image if large else thumbnail.small_image
+    if derivative:
         from apps.jrc_storage.views import stored_file
 
-        return stored_file(request, thumbnail.small_image.name, workspace=workspace)
+        return stored_file(request, derivative.name, workspace=workspace)
     try:
         with thumbnail.image.open("rb") as original:
-            preview = services.generate_small_image(original)
-    except (OSError, ValueError) as exc:
+            max_side = services.PREVIEW_IMAGE_MAX_SIDE if large else services.SMALL_IMAGE_MAX_SIDE
+            preview = services.generate_small_image(original, max_side=max_side)
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
         raise Http404 from exc
     return FileResponse(preview, content_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
 
@@ -147,7 +151,7 @@ def download(request, workspace_id, post_id, platform_post_id, thumbnail_id):
     )
     from apps.jrc_storage.views import stored_file
 
-    response = stored_file(request, thumbnail.image.name, workspace=post.workspace)
+    response = stored_file(request, thumbnail.image.name, workspace=post.workspace, allow_thumbnail_original=True)
     if response.status_code in (200, 206):
         response["Content-Disposition"] = f'attachment; filename="{services.download_filename(thumbnail)}"'
     return response

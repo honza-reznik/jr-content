@@ -21,7 +21,7 @@
 
 .thumbnail-preview-trigger { display: block; max-width: 100%; cursor: zoom-in; }
 .thumbnail-preview-trigger img { display: block; max-width: 100%; max-height: 260px; border-radius: 8px; object-fit: contain; }
-.thumbnail-lightbox { width: fit-content; max-width: calc(100vw - 2rem); max-height: calc(100dvh - 2rem); }
+.jrc-media-dialog.thumbnail-lightbox { width: fit-content; max-width: calc(100vw - 2rem); max-height: calc(100dvh - 2rem); }
 .thumbnail-lightbox form { display: flex; justify-content: flex-end; margin-bottom: .5rem; }
 .thumbnail-lightbox img { display: block; max-width: 100%; max-height: calc(100dvh - 8rem); object-fit: contain; }
 [data-thumbnail-add-status]:empty { display: none; }
