@@ -177,6 +177,9 @@
         method: 'POST',
         body: fields,
         headers: { 'X-CSRFToken': csrfToken },
+      }).catch(() => {
+        // The browser's own text ("Failed to fetch") does not say what was not saved.
+        throw new Error('The view could not be saved. Check your connection and try again.');
       });
       const data = await response.json().catch(() => ({}));
       const saved = action === 'save_personal_properties' ? data.saved === true : Boolean(data.url);
