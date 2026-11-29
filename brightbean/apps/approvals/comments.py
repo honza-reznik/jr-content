@@ -437,6 +437,7 @@ def comment_url(comment):
     if comment.shotlist_version_id:
         query["format"] = comment.shotlist_version.output_format
     if comment.image_version_id:
+        query["version"] = str(comment.image_version_id)
         query["item"] = str(comment.image_version.item_id)
     if comment.thumbnail_version_id:
         query["output"] = str(comment.thumbnail_version.platform_post_id)
@@ -477,6 +478,7 @@ def version_belongs_to_post(comment):
             not comment.image_version_id
             or (
                 comment.image_version.item.platform_post.post_id == comment.post_id
+                and comment.image_version.trashed_at is None
                 and comment.image_version.item.trashed_at is None
                 and comment.image_version.item.platform_post.trashed_at is None
             )

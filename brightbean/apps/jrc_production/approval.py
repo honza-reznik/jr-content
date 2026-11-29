@@ -96,8 +96,9 @@ def _caption_summaries(post, outputs, return_to):
 
 
 def _video_summaries(post, outputs):
-
     from apps.jrc_video.carousel import items
+    from apps.jrc_video.models import VideoVersion
+    from apps.jrc_video.version_actions import latest_first
 
     rows = []
     for output in outputs:
@@ -114,7 +115,9 @@ def _video_summaries(post, outputs):
                 continue
             video = item.video
             final = video.final_version
-            latest = final or video.versions.filter(status="ready").first()
+            latest = (
+                final or latest_first(video.versions.filter(status=VideoVersion.Status.READY), "uploaded_at").first()
+            )
             rows.append(
                 {
                     "label": label,

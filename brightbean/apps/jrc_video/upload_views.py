@@ -150,6 +150,34 @@ def final(request, workspace_id, post_id, version_id):
 @_secure
 @require_POST
 @_json
+def version_action(request, workspace_id, post_id, version_id):
+    from django.core.exceptions import ObjectDoesNotExist, ValidationError
+
+    from apps.jrc_production.trash_views import trash_ticket
+
+    from .version_actions import change_version
+
+    _, membership, post = _context(request, workspace_id, post_id)
+    action = _body(request).get("action")
+    try:
+        version = change_version(post, request.user, "video_version", version_id, action)
+    except ObjectDoesNotExist:
+        raise UploadError("Version not found.", 404) from None
+    except PermissionDenied as exc:
+        raise UploadError(str(exc), 403) from None
+    except ValidationError as exc:
+        raise UploadError(" ".join(exc.messages), 409) from None
+    if action == "trash":
+        return {
+            "message": "Video version moved to Trash.",
+            "undo": trash_ticket("video_version", post, version, membership),
+        }
+    return {"message": "Video version made latest."}
+
+
+@_secure
+@require_POST
+@_json
 def duplicate(request, workspace_id, post_id, version_id):
     """P2-B15: "Use for another output…" – the same file as a new version of another output."""
     workspace, membership, post = _context(request, workspace_id, post_id)

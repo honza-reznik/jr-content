@@ -480,7 +480,10 @@ def test_video_ready_goes_to_the_team_once_and_not_to_the_uploader(workspace, ow
     assert receivers(EventType.CONTENT_VIDEO_VERSION) == {"mia", "eddie", "cora"}
     assert Notification.objects.count() == 3
     notification = Notification.objects.first()
-    assert notification.data["action_url"] == content_path(content, "video")
+    assert notification.data["action_url"] == (
+        f"{content_path(content, 'content')}&output={version.video.platform_post_id}"
+        f"&item={version.video.content_item.pk}&version={version.pk}"
+    )
     assert "Ella garden reel" in notification.body and "Owner" not in notification.title
     version.refresh_from_db()
     assert version.status == "ready" and version.duration_s == 12.5

@@ -3,6 +3,7 @@
 import os
 import uuid
 import unicodedata
+from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -63,6 +64,28 @@ def download_video(
     key, filename, _ = _download_file(db, service_user, asset_id, version_id)
     # The trusted caller supplies the real actor so all transports share the same budget.
     return stream_file(key, request, filename, f"user:{actor_id}")
+
+
+@router.delete("/assets/{asset_id}/versions/{version_id}", status_code=204)
+def retire_version(
+    asset_id: uuid.UUID, version_id: uuid.UUID,
+    db: Session = Depends(get_db), service_user: User = Depends(require_sync_user),
+):
+    """Retire a version only after permanent removal from the JR Content Trash."""
+    from ..models.asset import Asset, AssetType, AssetVersion
+
+    asset = db.query(Asset).join(Project, Project.id == Asset.project_id).filter(
+        Asset.id == asset_id, Asset.asset_type == AssetType.video, Project.created_by == service_user.id,
+    ).first()
+    if asset is None:
+        raise HTTPException(404, "Video not found")
+    version = db.query(AssetVersion).filter(
+        AssetVersion.id == version_id, AssetVersion.asset_id == asset_id,
+    ).with_for_update().first()
+    if version and version.deleted_at is None:
+        # The normal cleanup handles shared storage references and comment attachments.
+        version.deleted_at = datetime.now(timezone.utc)
+        db.commit()
 
 
 def remote_id(kind, source_id):

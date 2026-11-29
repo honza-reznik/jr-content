@@ -763,7 +763,7 @@ def test_conversion_progress_is_shown_while_it_runs_and_dropped_when_ready(clien
         reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.id, "post_id": setup.id})
         + "?tab=video"
     )
-    assert "Converting · 42 %" in page.content.decode() and b"data-video-hint" in page.content
+    assert b"Converting \xc2\xb7 42 %" in page.content.split(b"<noscript><ul>", 1)[1].split(b"</noscript>", 1)[0]
 
     item.update(processing_status="ready", processing_percent=None)
     row = client.get(url("upload_status", workspace, setup)).json()["channels"][0]["versions"][0]

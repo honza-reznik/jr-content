@@ -55,8 +55,11 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
             <p class="sr-only" role="status" data-shotlist-status></p>
             {% version_comments "shotlist" output_format=shotlist_format %}
         {% elif active_tab == "content" %}
-            {% include "jrc_video/_carousel.html" %}
-            {% include "jrc_video/_upload_tab.html" %}
+            {% if media_group %}
+                {% include "jrc_video/_upload_tab.html" %}
+            {% else %}
+                <p class="text-sm text-stone-500">No enabled outputs. Choose an available channel format to add content.</p>
+            {% endif %}
         {% elif active_tab == "publish" %}
             <style>
               .jrc-publish-preview { position:relative; display:block; width:240px; max-width:100%; flex:none; aspect-ratio:16/9; overflow:hidden; border-radius:10px; background:#1c1917; color:white; border:1px solid #d6d3d1; }
@@ -114,9 +117,9 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                         <ol class="space-y-3">{% for media in item.content.items %}<li class="flex flex-wrap items-center gap-3 rounded-lg border border-stone-200 p-3">
                         <strong>{{ media.position }} · {{ media.item.get_kind_display }}{% if media.number %} · V{{ media.number }}{% endif %}</strong>
                         {% if media.player_path %}<button type="button" class="jrc-publish-preview" data-publish-preview="{{ media.player_path }}" data-preview-label="{{ item.label }} · {{ media.position }}"><img src="{{ media.preview_url }}" alt="Video {{ media.position }}" loading="lazy"><span aria-hidden="true">▶</span></button>{% elif media.preview_url %}<img src="{{ media.preview_url }}" alt="Image {{ media.position }}" loading="lazy" style="max-width:240px;max-height:160px;object-fit:contain">{% endif %}
-                        {% if media.download_url %}<a href="{{ media.download_url }}" class="rounded-lg bg-accent-600 px-3 py-2 text-sm font-semibold text-on-accent">Download item {{ media.position }}</a>{% elif not media.ready %}<a href="?tab=content" class="text-sm text-accent-700 underline">Choose a final version in Content</a>{% endif %}
+                        {% if media.download_url %}<a href="{{ media.download_url }}" class="rounded-lg bg-accent-600 px-3 py-2 text-sm font-semibold text-on-accent">Download item {{ media.position }}</a>{% elif not media.ready %}<a href="?tab=content&amp;output={{ item.variant.pk }}" class="text-sm text-accent-700 underline">Choose a final version in Content</a>{% endif %}
                         </li>{% endfor %}</ol>
-                        {% if item.content.zip_url %}<a href="{{ item.content.zip_url }}" class="mt-3 inline-block rounded-lg bg-accent-600 px-3 py-2 text-sm font-semibold text-on-accent">Download all (ZIP)</a>{% elif item.download_missing %}<p class="text-sm text-amber-700">{{ item.download_missing|join:" " }}</p>{% endif %}
+                        {% if item.content.zip_url %}<a href="{{ item.content.zip_url }}" class="mt-3 inline-block rounded-lg bg-accent-600 px-3 py-2 text-sm font-semibold text-on-accent">Download carousel</a>{% elif item.download_missing %}<p class="text-sm text-amber-700">{{ item.download_missing|join:" " }}</p>{% endif %}
                         {% else %}
                         <div class="flex flex-col gap-3 sm:flex-row sm:items-start">
                             {% if item.preview_path %}
@@ -127,10 +130,10 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                             {% endif %}
                             <div class="min-w-0 space-y-2">
                                 {% if item.video_final %}<p class="text-sm text-stone-700">Final video · v{{ item.video_number }}</p>{% endif %}
-                                {% if item.download_url %}<a href="{{ item.download_url }}" class="inline-block rounded-lg bg-accent-600 px-3 py-2 text-sm font-semibold text-on-accent hover:bg-accent-700 focus:ring-2 focus:ring-accent-300">Download final video</a>{% elif item.has_video and not item.video_final %}<p class="text-sm text-amber-700">No final video selected. Open <a href="?tab=content" class="text-accent-700 underline">Content</a> and mark a ready version as “Final for publishing”.</p>{% elif item.has_video and item.download_missing %}<p class="text-sm text-amber-700" data-download-blocker>To download the final video: {{ item.download_missing|join:" " }}</p>{% elif item.has_video %}<p class="text-sm text-stone-500">Members with publishing rights can download the final video.</p>{% else %}<p class="text-sm text-stone-500">No video yet.</p>{% endif %}
+                                {% if item.download_url %}<a href="{{ item.download_url }}" class="inline-block rounded-lg bg-accent-600 px-3 py-2 text-sm font-semibold text-on-accent hover:bg-accent-700 focus:ring-2 focus:ring-accent-300">Download final video</a>{% elif item.has_video and not item.video_final %}<p class="text-sm text-amber-700">No final video selected. Open <a href="?tab=content&amp;output={{ item.variant.pk }}" class="text-accent-700 underline">Content</a> and mark a ready version as “Final for publishing”.</p>{% elif item.has_video and item.download_missing %}<p class="text-sm text-amber-700" data-download-blocker>To download the final video: {{ item.download_missing|join:" " }}</p>{% elif item.has_video %}<p class="text-sm text-stone-500">Members with publishing rights can download the final video.</p>{% else %}<p class="text-sm text-stone-500">No video yet.</p>{% endif %}
                             </div>
                         </div>
-                        {% if item.content.zip_url %}<a href="{{ item.content.zip_url }}" class="mt-2 inline-block rounded-lg bg-accent-600 px-3 py-2 text-sm font-semibold text-on-accent">Download all (ZIP)</a>{% endif %}
+                        {% if item.content.zip_url and item.content.allows_images %}<a href="{{ item.content.zip_url }}" class="mt-2 inline-block rounded-lg bg-accent-600 px-3 py-2 text-sm font-semibold text-on-accent">Download carousel</a>{% endif %}
                         {% endif %}
                     </section>
                     {% channel_thumbnail item.variant "publish" item.label %}

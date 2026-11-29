@@ -17,7 +17,8 @@ from requests.exceptions import RequestException
 
 from apps.approvals import comments
 from apps.approvals.edits import review_return_notice
-from apps.members.permissions import can_publish_directly
+from apps.jrc_production.detail_navigation import detail_return_to, tab_query
+from apps.members.permissions import can_publish_directly, is_client
 
 from . import carousel
 from .client import FreeFrameClient, FreeFrameError
@@ -26,10 +27,10 @@ from .models import ContentItem, ImageVersion
 from .upload_views import _context, _secure, _video_download, _video_download_info
 
 
-def detail(post):
-    return (
-        reverse("jrc_production:content_detail", kwargs={"workspace_id": post.workspace_id, "post_id": post.pk})
-        + "?tab=content"
+def detail(request, post, *, output_id=None, item_id=None, version_id=None):
+    path = reverse("jrc_production:content_detail", kwargs={"workspace_id": post.workspace_id, "post_id": post.pk})
+    return path + tab_query(
+        "content", output=output_id, return_to=detail_return_to(request, path), item=item_id, version=version_id
     )
 
 
@@ -39,21 +40,20 @@ def action(request, workspace_id, post_id, platform_post_id):
     _, membership, post = _context(request, workspace_id, post_id)
     output = get_object_or_404(post.platform_posts, pk=platform_post_id)
     notice = ""
+    item_id = request.POST.get("item") or None
     operation = request.POST.get("action")
     async_reorder = operation == "reorder" and request.headers.get("Accept") == "application/json"
     async_trash = operation == "trash" and request.headers.get("Accept") == "application/json"
     try:
         if operation == "image":
-            carousel.upload_image(
-                post, output, request.user, request.FILES.get("image"), item_id=request.POST.get("item") or None
-            )
+            version = carousel.upload_image(post, output, request.user, request.FILES.get("image"), item_id=item_id)
+            item_id = version.item_id
         elif operation == "reorder":
             returned = carousel.change_items(post, output, request.user, order=request.POST.getlist("order"))
             notice = review_return_notice(returned, "carousel order")
         elif operation == "trash":
             from apps.jrc_production.trash_views import trash_message, trash_ticket
 
-            item_id = request.POST.get("item")
             if not item_id:
                 raise ValidationError("Choose an item to move to Trash.")
             with transaction.atomic():
@@ -63,9 +63,29 @@ def action(request, workspace_id, post_id, platform_post_id):
             if async_trash:
                 return JsonResponse({"message": "Item moved to Trash.", "undo": ticket})
             messages.success(request, trash_message("Item moved to Trash.", ticket))
-            return redirect(detail(post))
+            return redirect(detail(request, post, output_id=output.pk, item_id=item_id))
         elif operation == "final":
             carousel.change_items(post, output, request.user, final_image_id=request.POST.get("version"))
+        elif operation in {"latest", "trash_version"}:
+            from apps.jrc_production.trash_views import trash_message, trash_ticket
+
+            from .version_actions import change_version
+
+            version = change_version(
+                post,
+                request.user,
+                "image_version",
+                request.POST.get("version"),
+                "trash" if operation == "trash_version" else operation,
+                output_id=output.pk,
+            )
+            text = (
+                trash_message("Image version moved to Trash.", trash_ticket("image_version", post, version, membership))
+                if operation == "trash_version"
+                else "Image version made latest."
+            )
+            messages.success(request, text)
+            return redirect(detail(request, post, output_id=output.pk, item_id=version.item_id))
         else:
             raise ValidationError("Choose an item action.")
     except PermissionDenied as exc:
@@ -89,7 +109,7 @@ def action(request, workspace_id, post_id, platform_post_id):
         if async_reorder:
             # The reload displays these messages. Following a redirect in fetch would consume them.
             return HttpResponse(status=204)
-    return redirect(detail(post))
+    return redirect(detail(request, post, output_id=output.pk, item_id=item_id))
 
 
 @_secure
@@ -106,7 +126,7 @@ def image_comment(request, workspace_id, post_id, version_id):
     try:
         if request.POST.get("action") == "resolve":
             root = get_object_or_404(
-                comments.PostComment, pk=request.POST.get("comment"), image_version__item=version.item, post=post
+                comments.PostComment, pk=request.POST.get("comment"), image_version=version, post=post
             )
             comments.resolve_comment(
                 root.pk, request.user, post.workspace, resolved=request.POST.get("resolved") == "true"
@@ -124,12 +144,13 @@ def image_comment(request, workspace_id, post_id, version_id):
         raise PermissionDenied(str(exc)) from exc
     except (ValueError, ValidationError) as exc:
         messages.error(request, str(exc))
-    return redirect(detail(post) + f"&item={version.item_id}#image-{version.pk}")
+    return redirect(
+        detail(request, post, output_id=version.item.platform_post_id, item_id=version.item_id, version_id=version.pk)
+        + f"#image-{version.pk}"
+    )
 
 
 def can_download_image(membership, version):
-    from apps.jrc_production.services import is_client
-
     output = version.item.platform_post
     if version.item.trashed_at or output.trashed_at or output.post.trashed_at or output.post.workspace.is_archived:
         return False

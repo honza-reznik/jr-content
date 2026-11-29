@@ -310,11 +310,13 @@
         show(new URL(link.getAttribute("href"), location.href).href, {push: true, focus: true});
     });
     holder.addEventListener("click", event => {
-        const link = event.target.closest("[data-output-link], [data-thumbnail-version]");
+        const selectors = ["[data-output-link]", "[data-thumbnail-version]", "[data-content-item-link]", "[data-content-version-link]"];
+        const link = event.target.closest(selectors.join(", "));
         if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
-        if (link.getAttribute("aria-current") === "page" && !loading) return;
-        const focus = link.matches("[data-output-link]") ? "[data-output-link]" : "[data-thumbnail-version]";
+        if (link.getAttribute("aria-current") === "page" && !loading &&
+            !holder.querySelector('[data-video-channel]:not(.hidden) [data-video-back]')) return;
+        const focus = selectors.find(selector => link.matches(selector));
         show(link.href, {push: true, focus: `${focus}[aria-current=page]`});
     });
     window.addEventListener("popstate", async (event) => {

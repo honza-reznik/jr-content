@@ -1346,16 +1346,13 @@ def reschedule_post(request, workspace_id):
     from apps.composer.services import require_publishable, sync_post_scheduled_at
 
     workspace = _get_workspace(request, workspace_id)
-    membership = request.workspace_membership
-    date_only = request.POST.get("date_only") == "1"
-    if not membership.effective_permissions.get("create_posts", False) and not (
-        date_only and membership.workspace_role == "client"
-    ):
-        raise PermissionDenied("You cannot change the publication date.")
-    if date_only:
+    if request.POST.get("date_only") == "1":
         action = "undo_date" if request.POST.get("action") == "undo_date" else "date"
         return _calendar_output_action(request, workspace, action)
 
+    membership = request.workspace_membership
+    if not membership.effective_permissions.get("create_posts", False):
+        raise PermissionDenied("You cannot change the publication date.")
     if not can_schedule(membership):
         return JsonResponse({"error": "You do not have permission to schedule this post."}, status=403)
     platform_post_id = request.POST.get("platform_post_id") or request.POST.get("post_id")

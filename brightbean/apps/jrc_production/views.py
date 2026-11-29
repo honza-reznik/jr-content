@@ -43,12 +43,14 @@ from apps.members.permissions import (
     can_publish_directly,
     can_schedule,
     can_view_trash,
+    is_client,
 )
 from apps.social_accounts.models import SocialAccount
 from apps.workspaces.models import Workspace
 
 from . import shotlist as shotlist_services
 from .approval import approval_context, is_waiting_for
+from .board_presets import BOARD_QUERY_KEY, board_preferences, board_stage_choices
 from .detail_navigation import OUTPUT_TABS, detail_return_to, enabled_outputs, output_tabs, selected_output, tab_query
 from .forms import ProposedDateForm, PublicationDateForm
 from .models import (
@@ -86,7 +88,6 @@ from .services import (
 from .trash import can_trash_content
 from .trash_views import content_trash_count, trash_message, trash_ticket
 
-BOARD_QUERY_KEY = "jrc_board_query"
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
@@ -158,7 +159,7 @@ def _refusal_response(request, refused, reload_url):
 
 
 def _board_url(request):
-    """The board of the page's client, with the channel filter it was last shown with (P2-B03, P2-B13).
+    """The board of the page's client, with the last view and filters used there.
 
     The page's workspace may differ from the board shown last (a notification opened another
     client's content): the link then returns to that client's board, without the old filter.
@@ -169,8 +170,9 @@ def _board_url(request):
         return board
     params = {"client": str(current.workspace_id)}
     last = QueryDict(request.session.get(BOARD_QUERY_KEY, ""))
-    if last.get("client") == params["client"] and last.get("channel"):
-        params["channel"] = last["channel"]
+    if last.get("client") == params["client"]:
+        params.update(last.items())
+        params["resume"] = "1"
     return f"{board}?{urlencode(params)}"
 
 
@@ -266,30 +268,31 @@ def _board_context(request):
     """The board of the current workspace (P2-B13): one client, no client filter."""
     client = request.GET.get("client", "")
     membership = open_workspace(request, client) if client else current_membership(request)
-    by_workspace = {str(membership.workspace_id): membership} if membership else {}
     selected = str(membership.workspace_id) if membership else ""
-    channel = request.GET.get("channel", "")
-    workspace_ids = list(by_workspace)
-    channels = list(
-        SocialAccount.objects.filter(workspace_id__in=workspace_ids, jrc_channel__isnull=False)
-        .select_related("workspace", "jrc_channel")
-        .order_by("workspace__name", "account_name")
-    )
-    if channel and channel != "none" and channel not in {str(c.pk) for c in channels}:
-        raise ValidationError("Choose a channel of this client.")
-    # P2-B03: "Content board" on the detail returns to the board as it was last shown; the client
-    # in it makes that board current again when the detail belonged to another one.
-    board_query = urlencode({"client": selected, "channel": channel})
+    stage_choices = board_stage_choices(membership.workspace if membership else None)
+    preferences = board_preferences(request, membership, stage_choices)
+    form = preferences["board_filter_form"]
+    filters = form.cleaned_data
+    channel = filters["channel"]
+    query = filters["q"]
+    params = preferences["board_query_params"]
+    board_query = urlencode(params)
     if request.session.get(BOARD_QUERY_KEY) != board_query:
         request.session[BOARD_QUERY_KEY] = board_query
-    posts = Post.objects.filter(workspace_id__in=workspace_ids)
+    posts = Post.objects.filter(workspace_id=selected or None)
     if channel == "none":
         posts = posts.exclude(pk__in=PlatformPost.objects.values("post_id"))
     elif channel:
         # A subquery, not a join: one channel may carry several outputs of a content (P2-B14).
         posts = posts.filter(pk__in=PlatformPost.objects.filter(social_account_id=channel).values("post_id"))
+    if filters["category"]:
+        posts = posts.filter(category_id=filters["category"])
+    if filters["author"]:
+        posts = posts.filter(author_id=filters["author"])
+    if filters["only_mine"]:
+        posts = posts.filter(author=request.user)
     posts = list(
-        posts.select_related("workspace", "author", "jrc_production")
+        posts.select_related("workspace", "author", "category", "jrc_production")
         # P1-B09: shotlist progress on the card ("3/7 done").
         .annotate(
             shotlist_total=Count("jrc_shotlist_items", distinct=True),
@@ -304,7 +307,18 @@ def _board_context(request):
         )
         .order_by("-updated_at", "id")
     )
-    query = request.GET.get("q", "").strip()[:200]
+    stage = filters["stage"]
+    available = dict(stage_choices)
+    # Existing approvals can outlive a workflow change. Keep those cards actionable in Editing.
+    column_for_stage = {value: value if value in available else PipelineStage.EDITING for value in PipelineStage.values}
+    if stage:
+        posts = [post for post in posts if column_for_stage[pipeline_stage(post)] == stage]
+    start, end = filters["date_from"], filters["date_to"]
+    if posts and (start or end):
+        zone = ZoneInfo(membership.workspace.effective_timezone)
+        dated = ((post, post.publication_timing.at) for post in posts)
+        days = ((post, timezone.localdate(when, zone)) for post, when in dated if when)
+        posts = [post for post, day in days if (not start or start <= day) and (not end or day <= end)]
     search_warning = ""
     if query:
         from .search import search_content
@@ -315,20 +329,20 @@ def _board_context(request):
     startable = set(initial_stages(membership)) if membership else set()
     columns = {
         value: {"value": value, "label": label, "cards": [], "can_add": value in startable}
-        for value, label in PipelineStage.choices
+        for value, label in stage_choices
     }
     waiting = []
     for post in posts:
-        membership = by_workspace[str(post.workspace_id)]
         if is_waiting_for(post, membership):
             waiting.append(post)
         card = _board_card(post, membership, comment_counts.get(post.pk, 0))
-        columns[card["stage"]]["cards"].append(card)
+        columns[column_for_stage[card["stage"]]]["cards"].append(card)
     for column in columns.values():
         column["cards"] = _sort_cards(column["cards"], newest_first=column["value"] == PipelineStage.PUBLISHED)
     return {
+        **preferences,
         "columns": list(columns.values()),
-        "stage_choices": PipelineStage.choices,
+        "stage_choices": stage_choices,
         "waiting_for_you": waiting,
         "workspace": membership.workspace if membership else None,
         "can_create": bool(membership and can_create_content(membership)),
@@ -336,10 +350,14 @@ def _board_context(request):
         # The board's own workspace; the move form sends it back so the board reopens on it.
         "selected_client": selected,
         "selected_channel": channel,
-        "channels": channels,
+        "channels": form.channels,
+        "selected_stage": stage,
         "total": len(posts),
         "search_query": query,
+        "quick_query": filters["title"] or query,
+        "clear_search_url": "?" + urlencode({**params, "q": "", "title": ""}),
         "search_warning": search_warning,
+        "board_session_query": board_query,
     }
 
 
@@ -349,7 +367,7 @@ def board(request):
     try:
         context = _board_context(request)
     except ValidationError as exc:
-        return HttpResponseBadRequest(" ".join(exc.messages))
+        return HttpResponseBadRequest(" ".join(exc.messages), content_type="text/plain; charset=utf-8")
     return render(request, "jrc_production/board.html", context)
 
 
@@ -491,7 +509,7 @@ def new_content(request):
 def _card_for(post, membership):
     """A board card of just created content, as the board renders it (P2-B23: the window adds it in place)."""
     post = (
-        Post.objects.select_related("workspace", "author", "jrc_production")
+        Post.objects.select_related("workspace", "author", "category", "jrc_production")
         .annotate(
             shotlist_total=Count("jrc_shotlist_items", distinct=True),
             shotlist_done=Count("jrc_shotlist_items", filter=Q(jrc_shotlist_items__is_done=True), distinct=True),
@@ -611,9 +629,7 @@ def move(request, workspace_id, post_id):
         messages.error(request, error)
     else:
         messages.success(request, notice)
-    # Preserve only validated board filter values, never redirect to caller-supplied URLs.
-    filters = {key: request.POST.get(key, "") for key in ("client", "channel")}
-    return redirect(reverse("jrc_production:board") + "?" + urlencode(filters))
+    return redirect(_board_url(request))
 
 
 @login_required
@@ -773,8 +789,10 @@ def content_detail(request, workspace_id, post_id):
 
     post = get_object_or_404(
         Post.objects.filter(workspace=workspace)
-        .select_related("author", "jrc_production__stage_changed_by")
-        .prefetch_related("platform_posts__social_account"),
+        .select_related("workspace", "author", "jrc_production__stage_changed_by")
+        .prefetch_related(
+            Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel"))
+        ),
         pk=post_id,
     )
     active_tab = request.GET.get("tab", "")
@@ -788,7 +806,7 @@ def content_detail(request, workspace_id, post_id):
     return_to = detail_return_to(request)
     output_key = request.GET.get("output", "")
 
-    is_client = membership.workspace_role in (
+    external_comment_audience = membership.workspace_role in (
         WorkspaceMembership.WorkspaceRole.CLIENT,
         WorkspaceMembership.WorkspaceRole.VIEWER,
     )
@@ -907,9 +925,10 @@ def content_detail(request, workspace_id, post_id):
                 messages.success(request, f"Caption saved as a new version. {notice}".strip())
                 return redirect(request.path + tab_query("caption", output=variant.pk, return_to=return_to))
 
-    caption_channels = _caption_channels(post, request.POST if request.method == "POST" else None)
+    caption_channels = []
     outputs = []
     if active_tab == "caption":
+        caption_channels = _caption_channels(post, request.POST if request.method == "POST" else None)
         outputs = [item["variant"] for item in caption_channels]
         version_key = request.GET.get("version", "")
         if not output_key and _UUID_RE.fullmatch(version_key):
@@ -922,8 +941,13 @@ def content_detail(request, workspace_id, post_id):
                 .first()
                 or ""
             )
-    elif active_tab == "publish":
+    elif active_tab in ("publish", "content"):
         outputs = enabled_outputs(post)
+        if active_tab == "content":
+            from apps.jrc_video.presentation import opening_content_output
+
+            output_key = opening_content_output(outputs, output_key, request.GET.get("item", ""))
+
     elif active_tab == "thumbnails":
         from apps.jrc_thumbnails.services import video_outputs
 
@@ -1031,7 +1055,7 @@ def content_detail(request, workspace_id, post_id):
             "note": "",
             "can_view_note": True,
         }
-        for version in VideoVersion.objects.filter(video__platform_post__post=post)
+        for version in VideoVersion.all_objects.filter(video__platform_post__post=post)
         .exclude(status=VideoVersion.Status.UPLOADING)
         .select_related("uploaded_by", "video__platform_post__social_account__jrc_channel")
     )
@@ -1128,34 +1152,10 @@ def content_detail(request, workspace_id, post_id):
     history.sort(key=lambda item: item["created_at"], reverse=True)
 
     video_context = {}
-    if active_tab == "content" and post.platform_posts.exists():
-        # F5-B05 / F5-B08: video versions and the embedded player per channel.
-        from apps.jrc_video import uploads as video_uploads
-        from apps.jrc_video.models import VideoAccount, VideoProject
+    if active_tab == "content" and output:
+        from apps.jrc_video.presentation import content_panel
 
-        video_uploads.refresh_on_open(request.user, post)
-        from apps.jrc_video.presentation import content_outputs
-
-        video_cards = video_uploads.channel_cards(request.user, post, membership)
-        append_actions = {
-            card["output_key"]: card["key"]
-            for card in video_cards
-            if card["key"].startswith("append:") and card["can_upload"]
-        }
-        carousel_groups = content_outputs(post, request.user, membership)
-        for group in carousel_groups:
-            group["add_video_key"] = append_actions.get(str(group["output"].pk))
-        video_context = {
-            "carousel_groups": carousel_groups,
-            "video_cards": video_cards,
-            "video_tabs": [card for card in video_cards if not card["key"].startswith("append:")],
-            "video_open": video_uploads.opening_output(video_cards),
-            "video_accept": video_uploads.allowed_extensions_attr(),
-            "video_max_bytes": video_uploads.max_upload_bytes(),
-            # Without a synchronized project and account the sign-in would fail: say so instead.
-            "video_player_ready": VideoProject.objects.filter(workspace=workspace).exists()
-            and VideoAccount.objects.filter(user=request.user).exists(),
-        }
+        video_context = content_panel(post, request.user, membership, output, request.GET, return_to)
     approval_ctx = {}
     if active_tab == "approval":
         approval_ctx = approval_context(
@@ -1186,9 +1186,10 @@ def content_detail(request, workspace_id, post_id):
         )
     publish_channels = []
     can_publish = can_publish_directly(membership)
+    client_role = is_client(membership)
     can_edit_proposal = may_edit_shared_proposal(post, membership) and can_change_proposal(post)
     change_date_url = ""
-    if membership.workspace_role == "client" and not can_edit_proposal:
+    if client_role and not can_edit_proposal:
         timing = post.publication_timing
         target = next(
             (
@@ -1208,7 +1209,9 @@ def content_detail(request, workspace_id, post_id):
     if active_tab == "publish":
         from apps.jrc_video.presentation import content_outputs
 
-        carousel_outputs = {row["output"].pk: row for row in content_outputs(post, request.user, membership)}
+        carousel_outputs = {
+            row["output"].pk: row for row in content_outputs(post, request.user, membership, outputs=outputs)
+        }
         from apps.jrc_video.models import VideoAccount, VideoAsset, VideoProject, VideoVersion
 
         video_project = VideoProject.objects.filter(workspace=workspace).first()
@@ -1225,9 +1228,9 @@ def content_detail(request, workspace_id, post_id):
             account = variant.social_account
             video = videos.get(variant.pk)
             publication = publications.get(variant.pk)
-            document = TextDocument.objects.filter(platform_post=variant, kind=TextDocument.Kind.CAPTION).first()
-            latest_caption = document.versions.filter(state="final").order_by("-number").first() if document else None
-            caption = latest_caption.text if latest_caption else (variant.effective_caption or "")
+            carousel_output = carousel_outputs[variant.pk]
+            caption = carousel_output["caption"]
+            content = [row["item"] for row in carousel_output["items"]]
             timing = variant.publication_timing
             proposed_date = timing.proposed
             scheduled_at = timing.at
@@ -1245,17 +1248,23 @@ def content_detail(request, workspace_id, post_id):
                 and account.jrc_channel.kind in {"manual", "custom"}
             )
             date_action = ""
-            if proposed_date or (membership.workspace_role == "client" and scheduled_at):
-                if drop_refusal(variant, membership, date_only=True) is None:
-                    date_action = "change_proposed_output_date" if proposed_date else "change_output_date"
-            elif may_schedule and not schedule_blocker:
+            if scheduled_at and drop_refusal(variant, membership, date_only=True) is None:
+                date_action = "change_proposed_output_date" if proposed_date else "change_output_date"
+            if (
+                not date_action
+                and (proposed_date or variant.status != "scheduled")
+                and may_schedule
+                and not schedule_blocker
+            ):
                 date_action = "set_date"
-            missing = missing_for_publication(variant, caption=caption, video=video)
-            download_missing = missing_for_publication(variant, caption=caption, video=video, download=True)
+            missing = missing_for_publication(variant, caption=caption, video=video, content=content)
+            download_missing = missing_for_publication(
+                variant, caption=caption, video=video, download=True, content=content
+            )
             publish_channels.append(
                 {
                     "variant": variant,
-                    "content": carousel_outputs.get(variant.pk),
+                    "content": carousel_output,
                     "label": variant.output_title,
                     "caption": caption,
                     "scheduled_at": scheduled_at,
@@ -1291,7 +1300,7 @@ def content_detail(request, workspace_id, post_id):
                     "has_video": bool(video),
                     "published": publication is not None,
                     "publication_url": publication.post_url if publication else "",
-                    "can_mark": can_publish and not publication_blocker(variant) and not missing,
+                    "can_mark": can_publish and not schedule_blocker and not missing,
                     "can_publish": can_publish,
                     "missing": missing,
                     "download_missing": download_missing,
@@ -1299,7 +1308,7 @@ def content_detail(request, workspace_id, post_id):
                         "jrc_video:final_download",
                         kwargs={"workspace_id": workspace.id, "post_id": post.id, "platform_post_id": variant.id},
                     )
-                    if can_download_final(membership, variant, caption=caption, video=video)
+                    if can_download_final(membership, variant, caption=caption, video=video, content=content)
                     else "",
                 }
             )
@@ -1347,14 +1356,15 @@ def content_detail(request, workspace_id, post_id):
             "can_view_internal_notes": can_view_internal_notes,
             "can_edit_posts": text_services.can_edit_text(post, membership),
             "can_edit_proposal": can_edit_proposal,
+            "can_clear_proposal": can_edit_proposal and not client_role,
             "change_date_url": change_date_url,
             "comments": comments,
             "can_resolve_comments": can_moderate_comments(membership),
             "can_comment": can_comment(membership),
             "comment_visibility_default": (
-                PostComment.Visibility.EXTERNAL if is_client else PostComment.Visibility.INTERNAL
+                PostComment.Visibility.EXTERNAL if external_comment_audience else PostComment.Visibility.INTERNAL
             ),
-            "is_client": is_client,
+            "is_client": external_comment_audience,
             "can_edit_captions": can_edit_captions,
             "can_rename": can_rename_content(post, membership),
             "channel_error": channel_error,

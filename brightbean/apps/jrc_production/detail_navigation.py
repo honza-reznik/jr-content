@@ -4,7 +4,7 @@ from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 from django.urls import Resolver404, get_script_prefix, resolve
 from django.utils.http import url_has_allowed_host_and_scheme
 
-OUTPUT_TABS = ("caption", "publish", "thumbnails")
+OUTPUT_TABS = ("content", "caption", "publish", "thumbnails")
 RETURN_VIEWS = {
     "calendar:calendar",
     "calendar:queue_detail",
@@ -60,12 +60,16 @@ def detail_return_to(request, detail_path=None):
     return target
 
 
-def tab_query(tab, *, output=None, return_to="", output_format=""):
+def tab_query(tab, *, output=None, return_to="", output_format="", item=None, version=None):
     params = {"tab": tab}
     if output:
         params["output"] = output
     if output_format:
         params["format"] = output_format
+    if item:
+        params["item"] = item
+    if version:
+        params["version"] = version
     if return_to:
         params["return"] = return_to
     return "?" + urlencode(params)

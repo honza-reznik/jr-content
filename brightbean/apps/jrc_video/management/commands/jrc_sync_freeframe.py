@@ -10,6 +10,7 @@ from apps.jrc_video.models import (
     VideoAccountSyncRequest,
     VideoSessionRevocation,
     VideoSyncRequest,
+    VideoVersionDeletionRequest,
 )
 from apps.jrc_video.services import (
     error_text,
@@ -19,6 +20,7 @@ from apps.jrc_video.services import (
     sync_account,
     sync_workspace,
 )
+from apps.jrc_video.version_actions import delete_remote_version
 from apps.workspaces.models import Workspace
 
 
@@ -38,6 +40,9 @@ class Command(BaseCommand):
         failures = 0
         for asset_id in list(VideoDeletionRequest.objects.values_list("ff_asset_id", flat=True)):
             if not delete_remote_video(asset_id, api=api):
+                failures += 1
+        for version_id in list(VideoVersionDeletionRequest.objects.values_list("pk", flat=True)):
+            if not delete_remote_version(version_id, api=api):
                 failures += 1
         # Deletions have priority and no user FK; even a full run must retry them.
         for user_id in list(VideoAccountRevocation.objects.values_list("source_user_id", flat=True)):

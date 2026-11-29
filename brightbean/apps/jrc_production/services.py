@@ -2,6 +2,7 @@ from urllib.parse import urlsplit
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
+from django.db.models import Prefetch, prefetch_related_objects
 from django.utils import timezone
 
 from apps.approvals import services as approvals
@@ -19,6 +20,7 @@ from apps.members.permissions import (
     can_schedule,
     can_unschedule,
     client_approval_required,
+    is_client,
     is_planned,
     release_blocker,
     review_available,
@@ -433,10 +435,6 @@ def content_membership(workspace, user):
     if membership is None or membership.workspace.is_archived:
         raise PermissionDenied("You do not have access to this client.")
     return membership
-
-
-def is_client(membership):
-    return membership.custom_role_id is None and membership.workspace_role == "client"
 
 
 def can_create_content(membership):
@@ -954,8 +952,11 @@ def may_edit_shared_proposal(post, membership):
     """The detail header edits the content's shared proposal."""
     if membership.workspace_role == "viewer":
         return False
-    if membership.workspace_role != "client":
+    if not is_client(membership):
         return can_rename_content(post, membership)
+    prefetch_related_objects(
+        [post], Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel"))
+    )
     timing = post.publication_timing
     return (
         can_change_dates(membership, post)
@@ -975,7 +976,7 @@ def change_proposed_date(post, proposed_at, user):
         raise PermissionDenied("You cannot change this publication date.")
     if not can_change_proposal(locked):
         raise ValidationError("This content already has a publication schedule. Change it in Publish.")
-    if membership.workspace_role == "client" and proposed_at is None:
+    if is_client(membership) and proposed_at is None:
         raise ValidationError("Choose a new proposed date.")
     if proposed_at is not None and timezone.is_naive(proposed_at):
         raise ValidationError("Choose a date and time with a timezone.")

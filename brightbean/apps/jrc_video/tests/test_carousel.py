@@ -594,3 +594,102 @@ def test_legacy_final_download_uses_first_video_in_carousel_order(output, setup,
     PlatformPost.objects.filter(pk=output.pk).update(status="approved")
     output.refresh_from_db()
     assert downloadable_final(membership, output).pk == assets[1].pk
+
+
+def test_image_version_trash_hides_comments_and_restores_original_version(client, output, setup, user):
+    first = carousel.upload_image(setup, output, user, image("first.png"))
+    second = carousel.upload_image(setup, output, user, image("second.png"), item_id=first.item_id)
+    note = comments.create_comment(setup, user, "Keep this comment", image_version_id=second.pk)
+    client.force_login(user)
+    response = client.post(action_url(setup, output), {"action": "trash_version", "version": second.pk})
+    assert response.status_code == 302 and f"item={first.item_id}" in response["Location"]
+    first.item.refresh_from_db()
+    assert first.item.final_image_id == first.pk
+    assert not ImageVersion.objects.filter(pk=second.pk).exists()
+    second.refresh_from_db()
+    assert second.trashed_by == user and second.image.read()
+    assert not comments.version_belongs_to_post(note.__class__.objects.get(pk=note.pk))
+    assert (
+        client.get(url("image_file", setup.workspace, setup, ("version_id", second.pk)) + "?preview=1").status_code
+        == 404
+    )
+
+    third = carousel.upload_image(setup, output, user, image("third.png"), item_id=first.item_id)
+    assert third.number == 3
+    trash_url = reverse("jrc_production:trash_action") + f"?client={setup.workspace_id}&post={setup.pk}"
+    response = client.post(trash_url, {"type": "image_version", "id": second.pk, "action": "restore"})
+    assert response.status_code == 200
+    assert ImageVersion.objects.get(pk=second.pk).trashed_by is None
+    assert b"Keep this comment" in client.get(comments.comment_url(note)).content
+    first.item.refresh_from_db()
+    assert first.item.final_image_id == third.pk
+
+
+def test_video_version_trash_obeys_roles_and_last_version_rule(client, output, setup, user):
+    from apps.jrc_production.approval import _video_summaries
+    from apps.jrc_video.presentation import content_outputs
+
+    asset = VideoAsset.objects.create(platform_post=output, ff_asset_id=uuid.uuid4())
+    first, second = [
+        VideoVersion.objects.create(
+            video=asset,
+            number=number,
+            ff_version_id=uuid.uuid4(),
+            status="ready",
+            uploaded_by=user,
+            transcript="kept.srt" if number == 2 else "",
+        )
+        for number in (1, 2)
+    ]
+    asset.final_version = second
+    asset.save()
+
+    def endpoint(pk):
+        return url("version_action", setup.workspace, setup, ("version_id", pk))
+
+    actor = make_user(setup.workspace, "trash-client@example.invalid", "client")
+    viewer = make_user(setup.workspace, "trash-viewer@example.invalid", "viewer")
+    client.force_login(viewer)
+    assert post_json(client, endpoint(second.pk), {"action": "trash"}).status_code == 403
+    client.force_login(actor)
+    response = post_json(client, endpoint(second.pk), {"action": "trash"})
+    assert response.status_code == 200
+    asset.refresh_from_db()
+    assert asset.final_version_id is None
+    assert list(asset.versions.all()) == [first]
+    assert post_json(client, endpoint(first.pk), {"action": "trash"}).status_code == 409
+    assert client.get(url("transcript", setup.workspace, setup, ("version_id", second.pk))).status_code == 404
+
+    client.force_login(user)
+    detail = reverse("jrc_production:content_detail", args=[setup.workspace_id, setup.pk])
+    assert b"Uploaded video v2" in client.get(detail, {"tab": "history"}).content
+
+    client.force_login(actor)
+    undo = response.json()["undo"]
+    restored = post_json(client, undo["url"], {"token": undo["token"]})
+    assert restored.status_code == 200
+    assert restored.json()["message"] == "Video version restored from Trash. Choose the final version again."
+    assert asset.versions.get(pk=second.pk).transcript.name == "kept.srt"
+    assert asset.versions.get(pk=second.pk).ff_version_id == second.ff_version_id
+
+    client.force_login(user)
+    assert _video_summaries(setup, [output])[0]["number"] == 2
+    assert post_json(client, endpoint(first.pk), {"action": "latest"}).status_code == 200
+    membership = effective_workspace_membership(user, setup.workspace)
+    cards = uploads.channel_cards(user, setup, membership)
+    card = next(card for card in cards if card["key"] == f"item:{asset.content_item.pk}")
+    assert [row["number"] for row in card["versions"]] == [1, 2]
+    assert card["versions"][0]["action_url"] == endpoint(first.pk)
+    assert _video_summaries(setup, [output])[0]["number"] == 1
+    asset.refresh_from_db()
+    assert asset.final_version_id is None
+
+    asset.final_version = second
+    asset.save(update_fields=["final_version"])
+    poster = reverse("jrc_video:version_poster", args=[setup.workspace_id, setup.pk, first.pk])
+    assert card["versions"][0]["poster_url"] == poster
+    assert (
+        content_outputs(setup, user, membership, outputs=[output], for_content=True)[0]["items"][0]["preview_url"]
+        == poster
+    )
+    assert _video_summaries(setup, [output])[0]["number"] == 2

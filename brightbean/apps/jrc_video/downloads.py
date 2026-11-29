@@ -1,8 +1,10 @@
 """Shared eligibility for downloading a channel's final video and thumbnail."""
 
+from django.db.models import OuterRef, Subquery
+
 from apps.composer.models import PlatformPost
-from apps.jrc_texts.models import TextDocument
-from apps.members.permissions import can_publish_directly, release_blocker
+from apps.jrc_texts.models import TextDocument, TextVersion
+from apps.members.permissions import can_publish_directly, is_client, release_blocker
 
 from .models import VideoAsset, VideoVersion
 
@@ -54,11 +56,26 @@ def can_download_final(membership, variant, *, caption, video, content=None):
     )
 
 
+def channel_captions(outputs):
+    """Load the latest active final caption per output, falling back to its effective caption."""
+    final_text = (
+        TextVersion.objects.filter(document=OuterRef("pk"), state=TextVersion.State.FINAL)
+        .order_by("-number")
+        .values("text")[:1]
+    )
+    texts = dict(
+        TextDocument.objects.filter(platform_post__in=outputs, kind=TextDocument.Kind.CAPTION).values_list(
+            "platform_post_id", Subquery(final_text)
+        )
+    )
+    return {
+        output.pk: texts[output.pk] if texts.get(output.pk) is not None else (output.effective_caption or "")
+        for output in outputs
+    }
+
+
 def channel_caption(variant):
-    """The latest saved caption of a channel copy, falling back to its effective caption."""
-    document = TextDocument.objects.filter(platform_post=variant, kind=TextDocument.Kind.CAPTION).first()
-    latest_caption = document.versions.filter(state="final").order_by("-number").first() if document else None
-    return latest_caption.text if latest_caption else (variant.effective_caption or "")
+    return channel_captions([variant])[variant.pk]
 
 
 def downloadable_final(membership, variant):
@@ -82,8 +99,6 @@ def can_download_version(membership, variant, version):
     download condition, never a draft or an older version; an editor without the right and a viewer
     nothing. FreeFrame itself lets every project member download, so this rule is the gate.
     """
-    from apps.jrc_production.services import is_client
-
     if membership is None or variant is None or version.status != VideoVersion.Status.READY:
         return False
     if version.video.content_item.trashed_at or variant.trashed_at or variant.post.trashed_at:

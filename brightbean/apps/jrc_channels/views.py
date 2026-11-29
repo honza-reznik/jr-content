@@ -4,6 +4,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.views.decorators.http import require_http_methods, require_POST
 
 from apps.members.access import effective_workspace_membership
@@ -130,6 +131,7 @@ def channel_formats(request, workspace_id, account_id):
     account = _account(workspace_id, account_id)
     action = request.POST.get("action")
     output_format = request.POST.get("format")
+    formats_location = reverse("jrc_channels:profile", kwargs={"workspace_id": workspace_id}) + f"#formats-{account.pk}"
     try:
         change_channel_format(
             account,
@@ -150,13 +152,14 @@ def channel_formats(request, workspace_id, account_id):
                 "output_format": output_format,
                 "format_name": format_name(account.platform, output_format),
                 "output_count": exc.output_count,
+                "formats_location": formats_location,
             },
         )
     except ValidationError as exc:
         messages.error(request, " ".join(exc.messages))
     else:
         messages.success(request, "Channel formats saved.")
-    return redirect("jrc_channels:profile", workspace_id=workspace_id)
+    return redirect(formats_location)
 
 
 @login_required

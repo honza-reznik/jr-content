@@ -23,6 +23,38 @@ class PipelineStage(models.TextChoices):
     PUBLISHED = "published", "Published (manually)"
 
 
+class BoardPreset(models.Model):
+    """A workspace's shared board view, or a private view owned by one member."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    workspace = models.ForeignKey("workspaces.Workspace", on_delete=models.CASCADE, related_name="+")
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, null=True, related_name="+")
+    name = models.CharField(max_length=80)
+    filters = models.JSONField(default=dict)
+    properties = models.JSONField(default=list)
+    is_default = models.BooleanField(default=False)
+    is_builtin = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["name", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(is_builtin=False) | models.Q(owner__isnull=False, is_default=True),
+                name="jrc_board_builtin_personal_default",
+            ),
+            models.UniqueConstraint(
+                fields=["workspace"],
+                condition=models.Q(is_default=True, owner__isnull=True),
+                name="jrc_board_shared_default",
+            ),
+            models.UniqueConstraint(
+                fields=["workspace", "owner"],
+                condition=models.Q(is_default=True, owner__isnull=False),
+                name="jrc_board_personal_default",
+            ),
+        ]
+
+
 class PostProduction(models.Model):
     """Only production is stored here; editorial status belongs to Brightbean."""
 

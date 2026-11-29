@@ -212,8 +212,10 @@ def test_domain_writers_reject_role_at_real_http_boundary(client, workspace, use
         if key == "jrc_production:shotlist_action":
             response = client.post(reverse(key, kwargs=kwargs), {"action": "add", "text": "Forbidden shot"})
         else:
+            # Media Trash has its own role rules. Exercise the edit-only version action here.
+            operation = "latest" if key == "jrc_video:version_action" else "edit"
             response = client.post(
-                reverse(key, kwargs=kwargs), {"action": "edit", "content": {}}, content_type="application/json"
+                reverse(key, kwargs=kwargs), {"action": operation, "content": {}}, content_type="application/json"
             )
         assert response.status_code in (403, 404), (role, key, response.status_code, response.content[:200])
     post.refresh_from_db()

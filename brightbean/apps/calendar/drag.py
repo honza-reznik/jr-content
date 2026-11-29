@@ -8,7 +8,14 @@ from django.db.models import Case, F, Q, When
 from django.db.models.functions import Coalesce
 
 from apps.composer.models import PlatformPost
-from apps.members.permissions import can_change_dates, can_schedule, can_unschedule, content_delete_blocker, is_planned
+from apps.members.permissions import (
+    can_change_dates,
+    can_schedule,
+    can_unschedule,
+    content_delete_blocker,
+    is_client,
+    is_planned,
+)
 
 # Statuses a calendar drop promotes to ``scheduled`` (implicit schedule / retry) rather than merely
 # re-timing; that promotion also has to pass the approval workflow.
@@ -21,14 +28,14 @@ def drop_refusal(pp, membership, *, date_only=False):
     The calendar changes dates without releasing an output. An explicit schedule/retry
     action uses the approval gate. Its endpoint checks planning rights and publication requirements.
     """
+    if date_only and not can_change_dates(membership, pp.post):
+        return 403, "You do not have permission to change this output's publication date."
     if not pp.is_reschedulable:
         return 400, "Post cannot be rescheduled in its current status."
     if date_only:
-        if not can_change_dates(membership, pp.post):
-            return 403, "You do not have permission to change this output's publication date."
         if not getattr(getattr(pp.social_account, "jrc_channel", None), "is_enabled", False):
             return 400, "Choose an output on an enabled channel."
-        if membership.workspace_role == "client" and not pp.publication_timing.at:
+        if is_client(membership) and not pp.publication_timing.at:
             return 400, "This output does not have a publication date yet."
         return None
     permissions = membership.effective_permissions if membership else {}
