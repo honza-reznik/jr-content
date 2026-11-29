@@ -65,6 +65,13 @@ PERMISSION_GROUPS = (
 )
 MATRIX_KEYS = tuple(key for _, actions in PERMISSION_GROUPS for key, _ in actions)
 MEMBER_ACTIONS = frozenset({"invite_workspace_users", "change_workspace_roles", "remove_workspace_users"})
+_GROUP_KEYS = {group: frozenset(key for key, _ in actions) for group, actions in PERMISSION_GROUPS}
+# Powers over the workspace itself and its people. Nobody below organization level may hand
+# out one of these they do not hold themselves (``permission_management.may_assign``).
+ADMIN_KEYS = _GROUP_KEYS["Settings"] | MEMBER_ACTIONS
+# The read-only audience (built-in viewer and custom roles based on it) is refused these actions
+# by the workflow itself, whatever the grant says, so the matrix shows them as fixed.
+READ_ONLY_REFUSED = _GROUP_KEYS["Content"] | _GROUP_KEYS["Approval and publication"] | _GROUP_KEYS["Calendar"]
 
 # Extra checks on existing API scopes. Existing credentials keep their scopes.
 ACTION_SCOPES = {
@@ -99,6 +106,30 @@ def complete_permissions(role, grants, *, custom=False):
     }
 
 
+def fixed_permission(role, key, *, custom=False):
+    """The value an action always has for a role, or None when the matrix may change it.
+
+    The owner always may do everything. Workspace users are managed only by organization
+    owners/admins and the built-in client role, so the user actions of every other role are off.
+    The viewer audience cannot change content whatever it is granted.
+    """
+    if role == "owner":
+        return True
+    if key in MEMBER_ACTIONS and (custom or role != "client"):
+        return False
+    if role == "viewer" and key in READ_ONLY_REFUSED:
+        return False
+    return None
+
+
+def apply_fixed(role, grants, *, custom=False):
+    for key in MATRIX_KEYS:
+        value = fixed_permission(role, key, custom=custom)
+        if value is not None:
+            grants[key] = value
+    return grants
+
+
 def default_permissions(role):
     if role == "owner":
         return dict.fromkeys(MATRIX_KEYS, True)
@@ -129,7 +160,7 @@ def builtin_permissions(role, overrides):
     defaults = default_permissions(role)
     if role != "owner":
         defaults.update(overrides.get(role, {}))
-    return defaults
+    return apply_fixed(role, defaults)
 
 
 def membership_permissions(membership):
@@ -145,5 +176,11 @@ def membership_permissions(membership):
     return builtin_permissions(role, builtin_overrides(organization_id))
 
 
+def custom_audience(custom: CustomRole, role=None):
+    """The workflow audience of a custom role: the assignment's stored role, else the role's own."""
+    return role or custom.base_role or "contributor"
+
+
 def custom_permissions(custom: CustomRole, role=None):
-    return complete_permissions(role or custom.base_role or "contributor", custom.permissions, custom=True)
+    audience = custom_audience(custom, role)
+    return apply_fixed(audience, complete_permissions(audience, custom.permissions, custom=True), custom=True)

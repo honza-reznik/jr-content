@@ -12,7 +12,7 @@
         {% csrf_token %}
         <input type="hidden" name="action" value="create">
         <label>Role name<input type="text" name="name" maxlength="100" required></label>
-        <label>Copy permissions from<select name="source">{% for value, name in role_choices %}<option value="{{ value }}"{% if value == 'viewer' %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+        <label>Copy permissions from<select name="source">{% for value, name in role_choices %}<option value="{{ value }}"{% if value == 'contributor' %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
         <button class="permission-button permission-button--primary">Create role</button>
       </form>
     </details>
@@ -23,7 +23,7 @@
     <input type="hidden" name="action" value="save">
     <input type="hidden" name="revision" value="{{ revision }}">
     {% for role in roles %}{% if role.key != 'owner' %}<input type="hidden" name="columns" value="{{ role.key }}">{% endif %}{% endfor %}
-    <p class="permission-muted">Owner rights are fixed. User management is available to organization owners, admins and workspace clients.</p>
+    <p class="permission-muted">Greyed boxes are fixed: the owner may do everything, viewers cannot change content, and workspace users are managed only by organization owners, admins and the Client role.</p>
     <button class="permission-button permission-button--primary">Save permissions</button>
   </form>
   <div class="permission-scroll permission-scroll--matrix" tabindex="0" role="region" aria-label="Role permissions matrix">
@@ -35,8 +35,8 @@
           {% for label, cells in actions %}
             <tr>
               <th scope="row">{{ label }}</th>
-              {% for role, key, granted in cells %}
-                <td><label><input type="checkbox" name="{{ role.key }}.{{ key }}" form="permission-matrix" aria-label="{{ role.name }} · {{ label }}"{% if granted %} checked{% endif %}{% if role.key == 'owner' %} disabled{% endif %}></label></td>
+              {% for role, key, granted, fixed in cells %}
+                <td{% if fixed %} class="permission-fixed" title="Fixed for this role"{% endif %}><label><input type="checkbox" name="{{ role.key }}.{{ key }}" form="permission-matrix" aria-label="{{ role.name }} · {{ label }}{% if fixed %} (fixed){% endif %}"{% if granted %} checked{% endif %}{% if fixed %} disabled{% endif %}></label></td>
               {% endfor %}
             </tr>
           {% endfor %}
@@ -89,6 +89,18 @@
         </details>
       {% endif %}{% endfor %}
     </div>
+  </section>
+  <section class="permission-card" aria-label="Recent permission changes">
+    <h2>Recent changes</h2>
+    {% if changes %}
+      <ul class="permission-changes">
+        {% for item in changes %}
+          {% with item.change as change %}<li><time datetime="{{ change.created_at|date:'c' }}">{{ change.created_at|date:"j M Y, H:i" }}</time> · {{ change.actor_email }} · {{ item.label }}{% if change.workspace %} · {{ change.workspace.name }}{% endif %}</li>{% endwith %}
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="permission-muted">No changes yet.</p>
+    {% endif %}
   </section>
   <section class="permission-card">
     <h2>Workspace users</h2>

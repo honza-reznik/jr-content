@@ -13,8 +13,14 @@ from django_ratelimit.decorators import ratelimit
 from . import permission_management as management
 from . import services
 from .access import FULL_ACCESS_ORG_ROLES
-from .models import CustomRole, Invitation, OrgMembership, RolePermissionPolicy, WorkspaceMembership
-from .permission_policy import PERMISSION_GROUPS, builtin_permissions, custom_permissions
+from .models import CustomRole, Invitation, OrgMembership, PermissionChange, RolePermissionPolicy, WorkspaceMembership
+from .permission_policy import (
+    PERMISSION_GROUPS,
+    builtin_permissions,
+    custom_audience,
+    custom_permissions,
+    fixed_permission,
+)
 
 
 @login_required
@@ -41,7 +47,13 @@ def permission_matrix(request, org_id):
     policy = RolePermissionPolicy.objects.filter(organization=organization).first()
     overrides = policy.overrides if policy else {}
     roles = [
-        {"key": key, "name": name, "grants": builtin_permissions(key, overrides), "reset": key in overrides}
+        {
+            "key": key,
+            "name": name,
+            "audience": key,
+            "grants": builtin_permissions(key, overrides),
+            "reset": key in overrides,
+        }
         for key, name in management.BUILTIN_ROLES.items()
     ]
     custom_roles = list(CustomRole.objects.filter(organization=organization).order_by("name"))
@@ -65,6 +77,7 @@ def permission_matrix(request, org_id):
             {
                 "key": key,
                 "name": role.name,
+                "audience": custom_audience(role),
                 "grants": custom_permissions(role),
                 "custom": True,
                 "in_use": key in assigned_ids,
@@ -72,7 +85,24 @@ def permission_matrix(request, org_id):
             }
         )
     groups = [
-        (group, [(label, [(role, key, bool(role["grants"].get(key))) for role in roles]) for key, label in actions])
+        (
+            group,
+            [
+                (
+                    label,
+                    [
+                        (
+                            role,
+                            key,
+                            bool(role["grants"].get(key)),
+                            fixed_permission(role["audience"], key, custom=role.get("custom", False)) is not None,
+                        )
+                        for role in roles
+                    ],
+                )
+                for key, label in actions
+            ],
+        )
         for group, actions in PERMISSION_GROUPS
     ]
     return render(
@@ -86,6 +116,12 @@ def permission_matrix(request, org_id):
             "revision": str(policy.revision) if policy else "",
             "error": error,
             "settings_active": "permissions",
+            "changes": [
+                {"change": change, "label": management.AUDIT_LABELS.get(change.action, change.action)}
+                for change in PermissionChange.objects.filter(organization=organization)
+                .select_related("workspace")
+                .order_by("-created_at")[:20]
+            ],
             "workspaces": organization.workspaces.order_by("name"),
         },
         status=422 if error else 200,
@@ -161,7 +197,7 @@ def workspace_users(request, workspace_id):
         for member in members
     ]
     permissions = manager.effective_permissions if not workspace.is_archived else {}
-    choices = management.role_choices(workspace.organization, allow_owner=manager.is_org_access)
+    choices = management.role_choices(workspace.organization, manager)
     choice_labels = dict(choices)
     pending = []
     if permissions.get("invite_workspace_users"):

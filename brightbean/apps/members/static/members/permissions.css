@@ -62,6 +62,8 @@
 .permission-matrix input { width: 18px; height: 18px; margin: 0; vertical-align: middle; accent-color: var(--primary, #fbbf24); }
 .permission-matrix label { display: grid; min-height: 25px; place-items: center; cursor: pointer; }
 .permission-matrix tbody tr:hover td { background: #fafaf9; }
+.permission-matrix td.permission-fixed label { cursor: not-allowed; opacity: .55; }
+.permission-changes { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 .permission-alert { padding: 10px 12px; color: #9f1239; background: #fff1f2; border: 1px solid #fda4af; border-radius: 8px; }
 .permission-roles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 8px; }
 .permission-roles summary, .permission-user-email { overflow-wrap: anywhere; }

@@ -149,7 +149,7 @@ def create_invitation(org, email, org_role, workspace_assignments, invited_by, *
             or SIGNUP_MODE is closed and the email has no account.
     """
     email = email.strip().lower()
-    from .permission_management import audit, lock_organization, resolve_role, workspace_manager
+    from .permission_management import assignable_role, audit, lock_organization, workspace_manager
 
     org = lock_organization(org.pk)
     effective_inviter = inviter or invited_by
@@ -166,7 +166,7 @@ def create_invitation(org, email, org_role, workspace_assignments, invited_by, *
             raise ValueError("You cannot invite yourself.")
         if WorkspaceMembership.objects.filter(workspace=workspace, user__in=invitees).exists():
             raise ValueError("This person already belongs to this workspace.")
-        base, custom = resolve_role(org, workspace_assignments[0]["role"], allow_owner=manager.is_org_access)
+        base, custom = assignable_role(manager, workspace_assignments[0]["role"])
         assignment = {"workspace_id": str(workspace.pk), "role": base, "workspace_invite": True}
         if custom:
             assignment["custom_role_id"] = str(custom.pk)
@@ -340,7 +340,7 @@ def accept_invitation(invitation, user, *, require_email_match=True):
     from django.core.exceptions import PermissionDenied, ValidationError
     from django.http import Http404
 
-    from .permission_management import audit, lock_organization, resolve_role, workspace_manager
+    from .permission_management import assignable_role, audit, lock_organization, workspace_manager
 
     try:
         lock_organization(invitation.organization_id)
@@ -373,7 +373,7 @@ def accept_invitation(invitation, user, *, require_email_match=True):
             try:
                 manager = workspace_manager(invitation.invited_by, workspace, "invite_workspace_users")
                 selection = assignment.get("custom_role_id", role)
-                base, custom = resolve_role(invitation.organization, selection, allow_owner=manager.is_org_access)
+                base, custom = assignable_role(manager, selection)
                 role = base if custom else role
             except (PermissionDenied, ValidationError) as exc:
                 raise ValueError("This invitation is no longer available.") from exc
@@ -499,10 +499,10 @@ def remove_member(org, membership, removed_by):
     """
     from django.core.exceptions import ValidationError
 
-    from .permission_management import ensure_workspace_owner_remains, lock_organization
+    from .permission_management import audit, ensure_workspace_owner_remains, lock_organization
 
     org = lock_organization(org.pk)
-    membership = OrgMembership.objects.get(pk=membership.pk, organization=org)
+    membership = OrgMembership.objects.select_related("user").get(pk=membership.pk, organization=org)
     if membership.user_id == removed_by.id:
         raise ValueError("You cannot remove yourself from the organization.")
 
@@ -517,8 +517,24 @@ def remove_member(org, membership, removed_by):
             ensure_workspace_owner_remains(assignment)
         except ValidationError as exc:
             raise ValueError(exc.messages[0]) from exc
+    removed = {str(m.workspace_id): role_value(m) for m in assignments}
     assignments.delete()
     membership.delete()
+    audit(
+        org,
+        removed_by,
+        "org_member_removed",
+        {
+            "user": str(membership.user_id),
+            "email": membership.user.email,
+            "org_role": membership.org_role,
+            "workspaces": removed,
+        },
+    )
+
+
+def role_value(membership):
+    return str(membership.custom_role_id or membership.workspace_role)
 
 
 @transaction.atomic
@@ -529,10 +545,10 @@ def update_member_org_role(org, membership, new_role, *, caller=None):
         ValueError: If demoting the last owner, or if `caller` lacks authority
             to either remove the existing role or set the requested one.
     """
-    from .permission_management import lock_organization
+    from .permission_management import audit, lock_organization
 
     org = lock_organization(org.pk)
-    membership = OrgMembership.objects.get(pk=membership.pk, organization=org)
+    membership = OrgMembership.objects.select_related("user").get(pk=membership.pk, organization=org)
     if new_role == OrgMembership.OrgRole.OWNER:
         raise ValueError("Cannot promote to owner. Transfer ownership instead.")
 
@@ -557,8 +573,16 @@ def update_member_org_role(org, membership, new_role, *, caller=None):
         if owner_count <= 1:
             raise ValueError("Cannot change the role of the last organization owner.")
 
+    before = membership.org_role
     membership.org_role = new_role
     membership.save(update_fields=["org_role"])
+    if caller is not None and before != new_role:
+        audit(
+            org,
+            caller,
+            "org_role_changed",
+            {"user": str(membership.user_id), "email": membership.user.email, "before": before, "after": new_role},
+        )
     return membership
 
 
@@ -578,7 +602,7 @@ def update_workspace_assignments(org, user, assignments, *, inviter=None):
 
     from django.core.exceptions import ValidationError
 
-    from .permission_management import ensure_workspace_owner_remains, lock_organization
+    from .permission_management import audit, ensure_workspace_owner_remains, lock_organization
 
     org = lock_organization(org.pk)
     org_workspace_ids = set(Workspace.objects.filter(organization=org, is_archived=False).values_list("id", flat=True))
@@ -604,6 +628,7 @@ def update_workspace_assignments(org, user, assignments, *, inviter=None):
         workspace_id__in=org_workspace_ids,
     )
     current_map = {m.workspace_id: m for m in current}
+    before = {str(ws_id): role_value(m) for ws_id, m in current_map.items()}
 
     # The inviter must also have authority over the *existing* role. Without
     # this check, a viewer-level admin could silently downgrade an owner by
@@ -648,6 +673,17 @@ def update_workspace_assignments(org, user, assignments, *, inviter=None):
                 workspace_id=ws_id,
                 workspace_role=role,
             )
+    after = {
+        str(m.workspace_id): role_value(m)
+        for m in WorkspaceMembership.objects.filter(user=user, workspace_id__in=org_workspace_ids)
+    }
+    if inviter is not None and before != after:
+        audit(
+            org,
+            inviter,
+            "workspace_assignments_changed",
+            {"user": str(user.pk), "email": user.email, "before": before, "after": after},
+        )
 
 
 def _reserve_invite_send(invitation):

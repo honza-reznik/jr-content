@@ -12,9 +12,37 @@ from apps.workspaces.models import Workspace
 
 from .access import FULL_ACCESS_ORG_ROLES, effective_workspace_membership
 from .models import CustomRole, Invitation, OrgMembership, PermissionChange, RolePermissionPolicy, WorkspaceMembership
-from .permission_policy import MATRIX_KEYS, builtin_permissions, custom_permissions, default_permissions
+from .permission_policy import (
+    ADMIN_KEYS,
+    MATRIX_KEYS,
+    builtin_overrides,
+    builtin_permissions,
+    custom_audience,
+    custom_permissions,
+    default_permissions,
+    fixed_permission,
+)
 
 BUILTIN_ROLES = dict(WorkspaceMembership.WorkspaceRole.choices)
+# The agency calls the workspace manager "admin" (KB aplikace/architektura.md, section 7). Only
+# organization owners and admins hand out these roles or change people who have them (JRC-88).
+ADMIN_ROLES = frozenset({"owner", "manager"})
+
+
+AUDIT_LABELS = {
+    "permissions_saved": "Permissions saved",
+    "role_created": "Role created",
+    "role_renamed": "Role renamed",
+    "role_deleted": "Role deleted",
+    "role_reset": "Role reset to default",
+    "workspace_role_changed": "Workspace role changed",
+    "workspace_member_removed": "User removed from workspace",
+    "workspace_invited": "User invited",
+    "workspace_invite_accepted": "Invitation accepted",
+    "org_role_changed": "Organization role changed",
+    "org_member_removed": "User removed from organization",
+    "workspace_assignments_changed": "Workspace assignments changed",
+}
 
 
 def audit(organization, actor, action, details, *, workspace=None):
@@ -71,10 +99,37 @@ def workspace_manager(actor, workspace, action):
     return membership
 
 
-def role_choices(organization, *, allow_owner=True, exclude=None):
-    return [(key, name) for key, name in BUILTIN_ROLES.items() if allow_owner or key != "owner"] + [
-        (str(role.pk), role.name)
+def may_assign(manager, role, custom=None):
+    """Whether ``manager`` may give somebody this role, or change somebody who has it.
+
+    Organization owners and admins may assign every role. Anybody else (the workspace client)
+    may not assign an admin role (owner, manager, or a custom role based on them), and no role
+    carrying a power over the workspace or its people (``ADMIN_KEYS``) they do not hold
+    themselves: no escalation through a role given to someone else.
+    """
+    if manager.is_org_access:
+        return True
+    audience = custom_audience(custom, role) if custom is not None else role
+    if audience in ADMIN_ROLES:
+        return False
+    if custom is not None:
+        grants = custom_permissions(custom, role)
+    else:
+        grants = builtin_permissions(role, builtin_overrides(manager.workspace.organization_id))
+    own = manager.effective_permissions
+    return all(own.get(key) or not grants.get(key) for key in ADMIN_KEYS)
+
+
+def role_choices(organization, manager=None, *, exclude=None):
+    builtin = [(key, name, key, None) for key, name in BUILTIN_ROLES.items()]
+    custom = [
+        (str(role.pk), role.name, role.base_role or "contributor", role)
         for role in CustomRole.objects.filter(organization=organization).exclude(pk=exclude).order_by("name")
+    ]
+    return [
+        (value, name)
+        for value, name, base, role in builtin + custom
+        if manager is None or may_assign(manager, base, role)
     ]
 
 
@@ -97,10 +152,23 @@ def role_id(membership):
     return str(membership.custom_role_id or membership.workspace_role)
 
 
+def assignable_role(manager, value):
+    """Resolve a role chosen in a workspace form and refuse one ``manager`` may not assign."""
+    base, custom = resolve_role(manager.workspace.organization, value)
+    if not may_assign(manager, base, custom):
+        raise PermissionDenied("You cannot assign this role.")
+    return base, custom
+
+
 def protected_target(membership, manager, admins):
-    """Organization roles are changed only on the existing organization members page."""
+    """Organization roles are changed only on the existing organization members page.
+
+    Nobody changes their own membership here; below organization level nobody touches an
+    organization owner/admin or a person whose role they could not assign themselves.
+    """
     return membership.user_id == manager.user_id or (
-        not manager.is_org_access and (membership.user_id in admins or membership.workspace_role == "owner")
+        not manager.is_org_access
+        and (membership.user_id in admins or not may_assign(manager, membership.workspace_role, membership.custom_role))
     )
 
 
@@ -121,7 +189,7 @@ def change_workspace_member(workspace, actor, membership_id, *, remove=False, ne
     workspace = get_object_or_404(Workspace, pk=workspace.pk, organization=organization)
     manager = workspace_manager(actor, workspace, "remove_workspace_users" if remove else "change_workspace_roles")
     target = get_object_or_404(
-        WorkspaceMembership.objects.select_related("user"), pk=membership_id, workspace=workspace
+        WorkspaceMembership.objects.select_related("user", "custom_role"), pk=membership_id, workspace=workspace
     )
     admins = set(
         OrgMembership.objects.filter(
@@ -136,7 +204,7 @@ def change_workspace_member(workspace, actor, membership_id, *, remove=False, ne
         target.delete()
         action, after = "workspace_member_removed", None
     else:
-        base, custom = resolve_role(organization, new_role, allow_owner=manager.is_org_access)
+        base, custom = assignable_role(manager, new_role)
         if before == new_role:
             return
         ensure_workspace_owner_remains(target, base)
@@ -239,7 +307,11 @@ def _save_matrix(organization, actor, policy, overrides, data):
     changes = {}
     for key, custom in roles.items():
         before = custom_permissions(custom) if custom else builtin_permissions(key, overrides)
-        after = {permission: data.get(f"{key}.{permission}") == "on" for permission in MATRIX_KEYS}
+        audience = custom_audience(custom) if custom else key
+        after = {}
+        for permission in MATRIX_KEYS:
+            fixed = fixed_permission(audience, permission, custom=custom is not None)
+            after[permission] = fixed if fixed is not None else data.get(f"{key}.{permission}") == "on"
         delta = {
             permission: [bool(before.get(permission)), after[permission]]
             for permission in MATRIX_KEYS
