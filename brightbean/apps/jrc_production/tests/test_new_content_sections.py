@@ -58,7 +58,9 @@ def test_page_shows_greyed_sections_that_create_the_content(http, workspace):
     for tab in TABS:
         assert f'form="new-content-form" name="open_tab" value="{tab}"' in html
     # No simplified copies of the sections (P2-B36) on the page: the concept starts as the Description.
-    assert 'id="new-tab-' not in html and 'id="new-content-script"' not in html and 'id="new-content-shotlist"' not in html
+    assert (
+        'id="new-tab-' not in html and 'id="new-content-script"' not in html and 'id="new-content-shotlist"' not in html
+    )
     assert 'name="description"' in html and 'aria-selected="true"' not in html
 
 
@@ -82,7 +84,9 @@ def test_opening_a_section_creates_the_content_and_shows_the_detail_section(http
 
 
 def test_a_section_needs_the_title_like_create_content(http, workspace):
-    response = http.post(reverse(CREATE), {"workspace": workspace.pk, "origin": "page", "title": " ", "open_tab": "concept"})
+    response = http.post(
+        reverse(CREATE), {"workspace": workspace.pk, "origin": "page", "title": " ", "open_tab": "concept"}
+    )
     assert response.status_code == 400 and "Enter a content title." in response.content.decode()
     assert not Post.objects.filter(workspace=workspace).exists()
 
@@ -131,7 +135,7 @@ def test_saved_work_counts_shotlist_changes_but_not_the_automatic_thumbnail_item
     assert new_content.has_saved_work(post)
 
 
-def test_only_the_browser_that_started_it_can_cancel(http, client, workspace, user):
+def test_only_the_author_sees_it_as_new_and_can_cancel(http, client, workspace, user):
     post = open_section(http, workspace, "concept")
     other = User.objects.create_user(email="other@example.invalid", password="x", tos_accepted_at=timezone.now())
     WorkspaceMembership.objects.create(workspace=workspace, user=other, workspace_role="owner")

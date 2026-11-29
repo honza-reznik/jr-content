@@ -579,7 +579,7 @@ def create(request):
     if from_page and open_tab in TABS:
         # P2-B51 (JRC-66): opening a section creates the content now, so the section is the detail's own
         # component. Until "Create content" or "Cancel" the detail shows it as new content.
-        new_content_drafts.remember(request, post)
+        new_content_drafts.remember(post)
         return redirect(detail_url + tab_query(open_tab))
     if from_page:
         # The page opens the new content itself; the notice says where it went.

@@ -2,8 +2,10 @@
 
 Opening a section of the New content page creates the content with the same ``create_content`` as
 "Create content", so the section is the detail's own component (upload, versions, comments) and not
-a simplified copy. The browser session remembers such content until "Create content" confirms it;
-the detail then shows it as new content (``is_draft``). "Cancel" removes it again: it is deleted when
+a simplified copy. ``PostProduction.pending_creation`` marks such content until "Create content"
+confirms it; the detail shows it to its author as new content (``is_draft``). Not the session: every
+request saves the whole session (sliding expiry), so a parallel request such as an upload check would
+undo the change. "Cancel" removes it again: it is deleted when
 nothing was saved in it yet, otherwise moved to Trash where it can be restored. New content left
 without either is deleted later when it is still empty (``discard_abandoned``).
 """
@@ -25,37 +27,34 @@ from django.views.decorators.http import require_POST
 from apps.composer.models import Post
 from apps.members.access import effective_workspace_membership
 
-from .models import PipelineStage, ShotlistItem
+from .models import PipelineStage, PostProduction, ShotlistItem
 from .services import can_create_content, pipeline_stage
 from .shotlist import THUMBNAIL_TEXT
 from .trash import trash_content
 from .trash_views import trash_message, trash_ticket
 
-SESSION_KEY = "jrc_new_content_drafts"
-MAX_DRAFTS = 20
 # Leaving the page any other way than Create or Cancel: the board cleans up only after this time,
 # so a board opened in another tab does not remove content someone is still filling in.
 ABANDONED_AFTER = timedelta(minutes=30)
 
 
-def _ids(request):
-    return [value for value in request.session.get(SESSION_KEY, []) if isinstance(value, str)]
+def remember(post):
+    PostProduction.objects.filter(post=post).update(pending_creation=True)
 
 
-def remember(request, post):
-    ids = [value for value in _ids(request) if value != str(post.pk)] + [str(post.pk)]
-    request.session[SESSION_KEY] = ids[-MAX_DRAFTS:]
-
-
-def forget(request, post_id):
-    ids = _ids(request)
-    if str(post_id) in ids:
-        request.session[SESSION_KEY] = [value for value in ids if value != str(post_id)]
+def forget(post):
+    PostProduction.objects.filter(post=post).update(pending_creation=False)
 
 
 def is_draft(request, post):
-    """New content this browser started on the New content page and has not created yet."""
-    return str(post.pk) in _ids(request) and post.author_id == request.user.pk and post.trashed_at is None
+    """New content its author started on the New content page and has not created yet."""
+    production = getattr(post, "jrc_production", None)
+    return (
+        production is not None
+        and production.pending_creation
+        and post.author_id == request.user.pk
+        and post.trashed_at is None
+    )
 
 
 def has_saved_work(post):
@@ -99,25 +98,16 @@ def _delete_empty(post):
 
 
 def discard_abandoned(request, *, keep=None, min_age=None):
-    """Delete this browser's unfinished new content that is still empty; keep ``keep`` and newer ones.
+    """Delete the user's unfinished new content that is still empty; keep ``keep`` and newer ones.
 
     Content with saved work stays as ordinary content and is no longer treated as new.
     """
-    ids = _ids(request)
-    if not ids:
-        return
-    posts = {str(post.pk): post for post in Post.objects.filter(pk__in=ids, author=request.user, trashed_at=None)}
-    remaining = []
-    for value in ids:
-        post = posts.get(value)
-        if post is None:
-            continue
-        if value == str(keep) or (min_age and post.created_at > timezone.now() - min_age):
-            remaining.append(value)
-            continue
-        _delete_empty(post)
-    if remaining != ids:
-        request.session[SESSION_KEY] = remaining
+    posts = Post.objects.filter(author=request.user, jrc_production__pending_creation=True)
+    if min_age:
+        posts = posts.filter(created_at__lte=timezone.now() - min_age)
+    for post in posts.exclude(pk=keep) if keep else posts:
+        if not _delete_empty(post):
+            forget(post)
 
 
 def _draft(request, workspace_id, post_id):
@@ -141,9 +131,9 @@ def _leave(request, url):
 @login_required
 @require_POST
 def finish(request, workspace_id, post_id):
-    """"Create content": the content stays as it is and opens as ordinary content."""
+    """ "Create content": the content stays as it is and opens as ordinary content."""
     post, _membership = _draft(request, workspace_id, post_id)
-    forget(request, post.pk)
+    forget(post)
     messages.success(request, f"Content created in {PipelineStage(pipeline_stage(post)).label}.")
     detail = reverse("jrc_production:content_detail", kwargs={"workspace_id": post.workspace_id, "post_id": post.pk})
     tab = request.POST.get("tab", "")
@@ -155,12 +145,12 @@ def finish(request, workspace_id, post_id):
 @login_required
 @require_POST
 def discard(request, workspace_id, post_id):
-    """"Cancel": delete the new content when empty; with saved work move it to Trash (asked first)."""
+    """ "Cancel": delete the new content when empty; with saved work move it to Trash (asked first)."""
     post, membership = _draft(request, workspace_id, post_id)
     if not can_create_content(membership):
         raise PermissionDenied("You cannot create content.")
     if _delete_empty(post):
-        forget(request, post.pk)
+        forget(post)
         return _leave(request, _board(post))
     in_place = request.headers.get("X-Requested-With") == "XMLHttpRequest"
     if in_place and request.POST.get("trash") != "1":
@@ -174,7 +164,7 @@ def discard(request, workspace_id, post_id):
     except ValidationError as exc:
         error = " ".join(exc.messages)
     else:
-        forget(request, post.pk)
+        forget(post)
         ticket = trash_ticket("content", post, post, membership, clears_date=clears_date)
         messages.success(
             request, trash_message("Content moved to Trash. You can restore it from the content board.", ticket)
