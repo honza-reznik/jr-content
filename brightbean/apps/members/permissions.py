@@ -148,14 +148,15 @@ def can_publish_directly(membership):
     """Whether this workspace member may publish directly: mark content as published, download the final
     files and let content go out without the approval the workflow mode asks for (``release_blocker``).
 
-    One permission, ``publish_directly``, for every role (P2-B49, JRC-78): the owner, the manager, an
-    organization owner/admin (owner rights) and the client hold it; a viewer never. Before, the client
-    role was let in by name while its role did not carry the permission.
+    The ``publish_directly`` permission (owner, manager, an organization owner/admin with owner rights
+    and, since P2-B49 / JRC-78, the built-in client role). The client membership keeps the right also
+    under a custom role without the grant (JR rule since F5-B07: the client marks manual publications
+    and downloads the final files). A viewer never.
     """
     return bool(
         membership
         and membership.workspace_role != "viewer"
-        and membership.effective_permissions.get("publish_directly", False)
+        and (membership.workspace_role == "client" or membership.effective_permissions.get("publish_directly", False))
     )
 
 

@@ -8,7 +8,7 @@ for that output and "Approve all" for every output waiting for this member. Conc
     <p data-approval-status class="rounded-xl border px-4 py-3 text-sm font-medium {% if approval_waiting %}border-accent-200 bg-accent-50 text-accent-900{% else %}border-stone-200 bg-stone-50 text-stone-700{% endif %}">{{ approval_status|default:"Nothing to decide yet." }}</p>
     {% if approval_waiting %}
     <form method="post" action="{% url 'jrc_production:approval_decision' workspace_id=workspace.id post_id=post.id %}" data-approval-all
-          data-jrc-confirm="{% if approval_all_on_behalf %}Approve on behalf of the client{% else %}Approve{% endif %} {% if approval_waiting|length == 1 %}the output{% else %}all {{ approval_waiting|length }} outputs{% endif %} waiting for your approval: {% for output in approval_waiting %}{{ output.output_title }}{% if not forloop.last %}, {% endif %}{% endfor %}?{% if approval_all_on_behalf %} The decision will be recorded under your name.{% endif %}">
+          data-jrc-confirm="Approve {% if approval_waiting|length == 1 %}the output{% else %}all {{ approval_waiting|length }} outputs{% endif %} waiting for your approval: {% for output in approval_waiting %}{{ output.output_title }}{% if not forloop.last %}, {% endif %}{% endfor %}?{% if approval_all_on_behalf %} Where it is the client's turn, you approve on behalf of the client and the decision is recorded under your name.{% endif %}">
         {% csrf_token %}
         <input type="hidden" name="decision" value="approve_all">
         {% for output in approval_waiting %}<input type="hidden" name="output" value="{{ output.pk }}:{{ output.status }}">{% endfor %}

@@ -165,8 +165,17 @@ def approval_context(post, user, membership, outputs, selected, *, can_view_inte
     "Approve all" for the outputs waiting for this member's approval."""
     statuses = post_statuses(post)
     waiting = [output for output in outputs if may_decide_output(output, membership, approving=True)]
+    if waiting:
+        # Per output: a mix (one output sent back, another waiting) still asks this member to decide.
+        count = f"{len(waiting)} output" if len(waiting) == 1 else f"{len(waiting)} outputs"
+        if all(approves_on_behalf(post, membership, {output.status}) for output in waiting):
+            overall = f"Waiting for the client's approval of {count}. You can approve on behalf of the client."
+        else:
+            overall = f"Waiting for your decision on {count}."
+    else:
+        overall = status_text(post, membership, statuses)
     return {
-        "approval_status": status_text(post, membership, statuses),
+        "approval_status": overall,
         "approval_panel": _output_panel(post, user, membership, selected, return_to) if selected else None,
         "approval_waiting": waiting,
         "approval_all_on_behalf": any(approves_on_behalf(post, membership, {output.status}) for output in waiting),
