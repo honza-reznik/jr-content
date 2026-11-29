@@ -86,7 +86,7 @@ a.calendar-today:hover, .calendar-today:focus-visible { border-color: var(--acce
 @media (max-width: 1199px) {
     .post-chip:is(.calendar-output--month, .calendar-output--week) { padding-inline: 4px; }
 }
-@container (max-width: 95px) {
+@container (max-width: 120px) {
     .calendar-output--month .calendar-output-meta,
     .calendar-output--week .calendar-output-meta { gap: 2px; }
     .calendar-output--month :is(.calendar-output-icon, .calendar-output-thumb),
