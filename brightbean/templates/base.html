@@ -372,14 +372,14 @@
                        class="sidebar-workspace-option flex items-center gap-2.5 px-3 py-2 text-sm rounded-md transition-colors text-stone-700"
                        {% if request.workspace and ws.id == request.workspace.id %}aria-current="true"{% endif %}>
                         {% if ws.icon %}
-                        <img src="{{ ws.icon.url }}" alt="" class="w-7 h-7 rounded-md object-cover flex-shrink-0">
+                        <img src="{{ ws.icon.url }}" alt="" class="sidebar-workspace-icon w-7 h-7 rounded-md object-cover flex-shrink-0">
                         {% else %}
-                        <div class="w-7 h-7 rounded-md flex items-center justify-center text-white text-[11px] font-bold flex-shrink-0"
+                        <div class="sidebar-workspace-icon w-7 h-7 rounded-md flex items-center justify-center text-white text-[11px] font-bold flex-shrink-0"
                              style="background: {{ ws.accent_color }};color:{{ ws.accent_text_color }}">
                             {{ ws.name|make_list|first|upper }}
                         </div>
                         {% endif %}
-                        <span aria-hidden="true" style="width:8px;height:8px;border-radius:50%;flex-shrink:0;background:{{ ws.accent_color }}"></span><span class="truncate">{{ ws.name }}</span>
+                        <span class="sidebar-workspace-swatch" aria-hidden="true" style="width:8px;height:8px;border-radius:50%;flex-shrink:0;background:{{ ws.accent_color }}"></span><span class="truncate">{{ ws.name }}</span>
                         {% if request.workspace and ws.id == request.workspace.id %}
                         <svg aria-hidden="true" class="w-4 h-4 ml-auto flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
                         {% endif %}

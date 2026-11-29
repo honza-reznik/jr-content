@@ -181,9 +181,7 @@ def batch(request):
                     )
                 elif action in {"restore", "purge"}:
                     manage_trash(post_id, request.user, permanently=action == "purge")
-                    message = (
-                        "Permanently deleted." if action == "purge" else "Restored without a publication schedule."
-                    )
+                    message = "Permanently deleted." if action == "purge" else "Content restored from Trash."
                 else:
                     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post_id)
                     membership = content_membership(post.workspace, request.user)
@@ -193,9 +191,8 @@ def batch(request):
                     elif previous != item.get("expected_stage"):
                         raise ValidationError("This content changed. Refresh the board and try again.")
                     elif action == "trash":
-                        clears_date = previous == PipelineStage.READY and post.scheduled_at is not None
-                        trashed = trash_content(post, request.user)
-                        if ticket := trash_ticket("content", trashed, trashed, membership):
+                        trashed, clears_date = trash_content(post, request.user)
+                        if ticket := trash_ticket("content", trashed, trashed, membership, clears_date=clears_date):
                             result["trash_undo"] = ticket["token"]
                             if clears_date:
                                 result["clears_publication_date"] = True

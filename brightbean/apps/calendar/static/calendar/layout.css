@@ -61,8 +61,15 @@ a.calendar-today:hover, .calendar-today:focus-visible { border-color: var(--acce
 .calendar-output-icon { display: grid; place-items: center; flex: none; width: 16px; height: 16px; border-radius: 4px; color: white; }
 .calendar-output-thumb { flex: none; width: 16px; height: 16px; border-radius: 3px; object-fit: cover; }
 .calendar-output-title { flex: 1; }
-.calendar-output-summary .calendar-stage-label { flex: 0 1 auto; max-width: 65%; font-size: 10px; }
+.calendar-output-summary .calendar-stage-label { flex: 0 1 auto; max-width: 45%; font-size: 10px; }
 .calendar-output-summary time { flex: none; font-variant-numeric: tabular-nums; }
+.calendar-output--agenda .calendar-output-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
 .calendar-item-count { display: inline-flex; align-items: center; gap: 2px; flex: none; font-size: 10px; line-height: 16px; white-space: nowrap; }
 .calendar-item-count svg { flex: none; }
 .calendar-output--month .calendar-item-count,
@@ -86,12 +93,15 @@ a.calendar-today:hover, .calendar-today:focus-visible { border-color: var(--acce
     .calendar-output--week :is(.calendar-output-icon, .calendar-output-thumb) { width: 14px; height: 14px; }
     .calendar-item-count { gap: 1px; }
     .calendar-item-count svg { width: 8px; }
-    .calendar-output--month .calendar-output-summary,
-    .calendar-output--week .calendar-output-summary { padding-inline-end: 15px; }
     .calendar-output--month .calendar-output-menu-button,
     .calendar-output--week .calendar-output-menu-button { position: absolute; inset: auto 3px 1px auto; width: 15px; min-height: 17px; }
-    .calendar-output--month .calendar-stage-label,
-    .calendar-output--week .calendar-stage-label { max-width: 80%; }
+    .calendar-output:is(.calendar-output--month, .calendar-output--week) .calendar-output-summary {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto 15px;
+        row-gap: 1px;
+    }
+    .calendar-output:is(.calendar-output--month, .calendar-output--week) .calendar-output-title { grid-column: 1 / -1; }
+    .calendar-output:is(.calendar-output--month, .calendar-output--week) .calendar-stage-label { max-width: none; }
 }
 .calendar-output-menu-button:hover, .calendar-output-menu-button[aria-expanded=true] { background: #ffffff45; }
 .calendar-output-menu-button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }

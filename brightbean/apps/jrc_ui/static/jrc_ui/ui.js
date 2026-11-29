@@ -276,9 +276,11 @@
       const up = below < 180 && above > below;
       list.style.width = `${width}px`;
       list.style.left = `${Math.max(edge, Math.min(rect.left, innerWidth - width - edge))}px`;
-      list.style.maxHeight = `${Math.max(0, Math.min(320, up ? above : below))}px`;
-      list.style.top = up ? 'auto' : `${rect.bottom + gap}px`;
-      list.style.bottom = up ? `${innerHeight - rect.top + gap}px` : 'auto';
+      // Leave room for one option and the list padding, even if this overlaps the trigger.
+      const maxHeight = Math.min(innerHeight - edge * 2, Math.max(56, Math.min(320, up ? above : below)));
+      list.style.maxHeight = `${maxHeight}px`;
+      const top = up ? rect.top - gap - list.offsetHeight : rect.bottom + gap;
+      list.style.top = `${Math.max(edge, Math.min(top, innerHeight - edge - list.offsetHeight))}px`;
     }
     function open() {
       sync(); if (trigger.disabled) return;

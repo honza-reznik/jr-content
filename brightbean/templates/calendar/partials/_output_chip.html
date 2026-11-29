@@ -34,7 +34,13 @@
         <span class="calendar-output-summary">
             {% if chip_layout == 'agenda' %}<time>{{ pp.effective_at|timezone:display_timezone|date:"H:i" }}</time>{% endif %}
             <span class="calendar-output-title">{{ title }}</span>
-            <span class="calendar-stage-label">{{ pp.pipeline_stage_label }}</span>
+            <span class="calendar-stage-label" title="{{ pp.pipeline_stage_label }}">
+                {% if chip_layout == 'month' or chip_layout == 'week' %}
+                    {% if pp.pipeline_stage == 'ready' %}Ready{% elif pp.pipeline_stage == 'published' %}Published{% else %}{{ pp.pipeline_stage_label }}{% endif %}
+                {% else %}
+                    {{ pp.pipeline_stage_label }}
+                {% endif %}
+            </span>
             {% if chip_layout != 'month' and chip_layout != 'agenda' and pp.takes_calendar_slot %}
             <span class="calendar-post-slot-check" title="Scheduled in a channel slot">
                 <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>

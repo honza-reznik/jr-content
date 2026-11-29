@@ -45,6 +45,7 @@ def delete_remote_video(asset_id, *, api=None):
 
 @transaction.atomic
 def trash_content(post, user):
+    """Move the content to Trash and return it with whether a saved date was cleared."""
     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
     membership = content_membership(post.workspace, user)
     if not can_move_to_trash(None, membership):
@@ -55,6 +56,7 @@ def trash_content(post, user):
         raise PermissionDenied(blocker)
     if any(copy.status == "publishing" for copy in copies):
         raise ValidationError("This content is publishing. Wait until publishing finishes before moving it to Trash.")
+    clears_date = post.scheduled_at is not None or any(copy.scheduled_at is not None for copy in copies)
     for copy in copies:
         # A restore never requeues a cancelled publication or a failed retry.
         if copy.status in {"scheduled", "failed"}:
@@ -67,7 +69,7 @@ def trash_content(post, user):
     post.trashed_by = user
     post.scheduled_at = None
     post.save(update_fields=["trashed_at", "trashed_by", "scheduled_at", "updated_at"])
-    return post
+    return post, clears_date
 
 
 @transaction.atomic

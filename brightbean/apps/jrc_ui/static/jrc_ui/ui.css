@@ -52,6 +52,7 @@
 .jrc-undo-icon { font-size: 1.25rem; line-height: 1; }
 .sidebar-workspace-option:hover { background: var(--accent-soft); }
 .sidebar-workspace-option[aria-current=true] { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+.sidebar-workspace-option[aria-current=true] :is(.sidebar-workspace-icon, .sidebar-workspace-swatch) { outline: 1px solid var(--accent-text); }
 .sidebar-new-wrap .btn-brand { border: 0; box-shadow: none; }
 .jrc-about { display: flex; align-items: center; gap: .4rem; }
 .jrc-about-label { min-width: 0; }

@@ -50,7 +50,7 @@ Toolbar: nav arrows + period + Today + view dropdown | right: filter dropdowns.
                 <option value="{{ calendar_url }}?mode=calendar&amp;view=month&amp;date={{ day }}" {% if view_type == 'month' %}selected{% endif %}>Month</option>
                 <option value="{{ calendar_url }}?mode=calendar&amp;view=week&amp;date={{ day }}" {% if view_type == 'week' %}selected{% endif %}>Week</option>
                 <option value="{{ calendar_url }}?mode=calendar&amp;view=day&amp;date={{ day }}" {% if view_type == 'day' %}selected{% endif %}>Day</option>
-                {% if view_type == 'list' %}<option selected>List</option>{% endif %}
+                {% if view_type == 'list' %}<option value="{{ calendar_url }}?mode=calendar&amp;view=list&amp;date={{ day }}" selected>List</option>{% endif %}
             </select>
             {% endwith %}
         </div>
