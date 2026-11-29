@@ -29,6 +29,16 @@
     .calendar-toolbar { position: sticky; top: var(--calendar-toolbar-top); z-index: 30; padding-top: 8px; }
     .calendar-week-heading { position: sticky; top: calc(var(--calendar-toolbar-top) + var(--calendar-toolbar-height, 0px)); z-index: 10; }
 }
+/* A changing notice stack and two independently sticky calendar rows could use
+   different measured offsets for one frame. Keep both rows in normal flow
+   while a notice is visible so the complete calendar moves together. */
+@media (min-width: 768px) {
+    main:has(> #jrc-notices > :not([hidden])) .calendar-layout .calendar-toolbar,
+    main:has(> #jrc-notices > :not([hidden])) .calendar-layout .calendar-week-heading {
+        position: static;
+        top: auto;
+    }
+}
 @media (min-width: 1024px) {
     .calendar-layout { --calendar-toolbar-top: var(--jrc-notices-offset, -24px); }
 }

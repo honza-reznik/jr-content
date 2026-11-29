@@ -72,6 +72,28 @@ def test_calendar_select_keeps_platform_icons_and_native_alpine_model():
     assert "data-jrc-select-leading" in html
 
 
+def test_select_arrow_and_undo_icon_use_centered_outline_svg():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "static/jrc_ui"
+    css = (root / "ui.css").read_text()
+    js = (root / "ui.js").read_text()
+    arrow = css.split(".jrc-select-arrow {", 1)[1].split("}", 1)[0]
+    assert "display: grid" in arrow and "place-items: center" in arrow
+    assert ".jrc-select-arrow svg" in css
+    assert "jrc-undo-icon" in js and "createElementNS('http://www.w3.org/2000/svg', 'svg')" in js
+    assert "↶" not in js
+
+
+def test_calendar_notices_keep_toolbar_and_week_heading_in_normal_flow():
+    from pathlib import Path
+
+    css = (Path(__file__).resolve().parents[2] / "calendar/static/calendar/layout.css").read_text()
+    assert "main:has(> #jrc-notices > :not([hidden])) .calendar-layout .calendar-toolbar" in css
+    assert "main:has(> #jrc-notices > :not([hidden])) .calendar-layout .calendar-week-heading" in css
+    assert "position: static" in css
+
+
 def test_every_used_accent_utility_has_a_shared_definition():
     """New utilities must not silently lose their client colour outside Tailwind."""
     import re

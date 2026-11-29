@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -541,6 +541,77 @@ def test_calendar_date_uses_the_rendered_timezone_and_refuses_missing_dst_time(c
     assert response.status_code == 204
     reel.refresh_from_db()
     assert reel.proposed_publish_at == datetime(2035, 5, 10, tzinfo=ZoneInfo("UTC"))
+
+
+@pytest.mark.django_db
+def test_published_output_can_correct_its_past_publication_date_and_undo(client, workspace, user, outputs):
+    post, reel, _ = outputs
+    client.force_login(user)
+    initial = timezone.now() - timedelta(days=2)
+    corrected = timezone.now() - timedelta(days=3)
+    reel.status = PlatformPost.Status.PUBLISHED
+    reel.published_at = initial
+    reel.scheduled_at = initial
+    reel.save(update_fields=["status", "published_at", "scheduled_at"])
+    url = reverse("calendar:reschedule", args=[workspace.pk])
+
+    moved = client.post(
+        url,
+        {
+            "date_only": "1",
+            "with_undo": "1",
+            "platform_post_id": reel.pk,
+            "new_datetime": corrected.isoformat(),
+        },
+    )
+    assert moved.status_code == 200
+    reel.refresh_from_db()
+    assert reel.status == PlatformPost.Status.PUBLISHED
+    assert reel.published_at == corrected
+    assert reel.scheduled_at == corrected
+
+    undone = client.post(
+        url,
+        {
+            "date_only": "1",
+            "action": "undo_date",
+            "platform_post_id": reel.pk,
+            "token": moved.json()["undo"],
+        },
+    )
+    assert undone.status_code == 200
+    reel.refresh_from_db()
+    assert reel.published_at == initial
+    assert reel.scheduled_at == initial
+
+
+@pytest.mark.django_db
+def test_planned_output_past_drop_returns_date_specific_error(client, workspace, user, outputs):
+    _, reel, _ = outputs
+    client.force_login(user)
+    response = client.post(
+        reverse("calendar:reschedule", args=[workspace.pk]),
+        {"date_only": "1", "platform_post_id": reel.pk, "new_datetime": "2000-01-02T09:00:00+00:00"},
+    )
+    assert response.status_code == 400
+    assert response.json()["error"] == "Can't move to 2000-01-02 – the date is in the past."
+    reel.refresh_from_db()
+    assert reel.scheduled_at is None and reel.proposed_publish_at is None
+
+
+@pytest.mark.django_db
+def test_past_calendar_cells_remain_drop_targets_in_month_week_and_day(client, workspace, user):
+    from zoneinfo import ZoneInfo
+
+    client.force_login(user)
+    past = timezone.now().astimezone(ZoneInfo(workspace.effective_timezone)).date() - timedelta(days=3)
+    calendar = reverse("calendar:calendar", args=[workspace.pk])
+    month = client.get(calendar, {"mode": "calendar", "view": "month", "date": past})
+    assert f'data-drop-date="{past.isoformat()}"'.encode() in month.content
+    week = client.get(calendar, {"mode": "calendar", "view": "week", "date": past})
+    assert f'data-drop-datetime="{past.isoformat()}T09:00"'.encode() in week.content
+    day = client.get(calendar, {"mode": "calendar", "view": "day", "date": past})
+    assert f'data-drop-datetime="{past.isoformat()}T09:00"'.encode() in day.content
 
 
 @pytest.mark.django_db

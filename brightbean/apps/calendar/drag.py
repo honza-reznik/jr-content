@@ -30,7 +30,8 @@ def drop_refusal(pp, membership, *, date_only=False):
     """
     if date_only and not can_change_dates(membership, pp.post):
         return 403, "You do not have permission to change this output's publication date."
-    if not pp.is_reschedulable:
+    published_date_correction = date_only and pp.status == PlatformPost.Status.PUBLISHED and pp.published_at is not None
+    if not pp.is_reschedulable and not published_date_correction:
         return 400, "Post cannot be rescheduled in its current status."
     if date_only:
         if not getattr(getattr(pp.social_account, "jrc_channel", None), "is_enabled", False):
@@ -134,7 +135,11 @@ def change_output_dates(outputs, new_dt):
         by_parent.setdefault(output.post_id, []).append(output)
     for siblings in by_parent.values():
         post = siblings[0].post
-        committed = {pp.pk for pp in siblings if pp.scheduled_at or pp.status == PlatformPost.Status.SCHEDULED}
+        committed = {
+            pp.pk
+            for pp in siblings
+            if pp.scheduled_at or pp.status in {PlatformPost.Status.SCHEDULED, PlatformPost.Status.PUBLISHED}
+        }
         others = post.platform_posts.exclude(pk__in=[pp.pk for pp in siblings])
         all_selected = not others.exists()
         if committed:
@@ -157,9 +162,13 @@ def change_output_dates(outputs, new_dt):
         for output in siblings:
             if output.pk in committed:
                 output.scheduled_at = new_dt
+                if output.status == PlatformPost.Status.PUBLISHED:
+                    output.published_at = new_dt
                 queue_entries_of(output).update(assigned_slot_datetime=new_dt)
             output.proposed_publish_at = None if all_selected or output.pk in committed else new_dt
             fields = ["scheduled_at", "proposed_publish_at", "updated_at"]
+            if output.status == PlatformPost.Status.PUBLISHED:
+                fields.append("published_at")
             if output.status == PlatformPost.Status.FAILED:
                 output.next_retry_at = None
                 output.retry_count = 0

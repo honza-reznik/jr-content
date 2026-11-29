@@ -65,6 +65,38 @@
     })).catch(() => {});
   });
 
+  function openViewEditor(action, scope = 'personal') {
+    form.reset();
+    form.dataset.action = action;
+    if (action === 'create') form.elements.name.value = '';
+    const scopeField = form.querySelector('[data-view-scope]');
+    scopeField.hidden = action === 'rename' || !form.querySelector('[value="shared"]');
+    const selectedScope = form.querySelector(`[name="scope"][value="${scope}"]`);
+    if (selectedScope) selectedScope.checked = true;
+    const label = action === 'create' ? 'Save view' : 'Rename view';
+    form.querySelector('h2').textContent = label;
+    submit.textContent = label;
+    errorMessage.hidden = true;
+    editor.showModal();
+  }
+
+  root.querySelector('[data-property-save="me"]')?.addEventListener('click', async () => {
+    await propertyWrite;
+    document.getElementById('board-properties').close();
+  });
+  root.querySelector('[data-property-save="all"]')?.addEventListener('click', () => {
+    document.getElementById('board-properties').close();
+    if (activeLink && activeLink.getAttribute('aria-description')?.startsWith('Shared') && view !== 'board') {
+      save('update');
+    } else {
+      openViewEditor('create', 'shared');
+    }
+  });
+  root.querySelector('[data-property-save="new"]')?.addEventListener('click', () => {
+    document.getElementById('board-properties').close();
+    openViewEditor('create');
+  });
+
   function filterParams(advancedValues, fullSearch = false) {
     const params = new URLSearchParams(advancedValues);
     const query = root.dataset.boardQuery;
@@ -179,15 +211,7 @@
         menu.querySelector('summary').focus();
       }
       if (action === 'create' || action === 'rename') {
-        form.reset();
-        form.dataset.action = action;
-        if (action === 'create') form.elements.name.value = '';
-        form.querySelector('[data-view-scope]').hidden = action === 'rename' || !form.querySelector('[value="shared"]');
-        const label = action === 'create' ? 'Save view' : 'Rename view';
-        form.querySelector('h2').textContent = label;
-        submit.textContent = label;
-        errorMessage.hidden = true;
-        editor.showModal();
+        openViewEditor(action);
         return;
       }
       if (action === 'delete' && !await ui.confirm('Delete this saved view?', {

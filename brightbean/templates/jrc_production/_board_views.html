@@ -47,7 +47,11 @@
     <label class="board-check"><input type="checkbox" value="{{ key }}" data-property-toggle{% if visible %} checked{% endif %}>{{ label }}</label>
     {% endfor %}
   </div>
-  <footer><button type="button" class="board-secondary" data-close-board-panel>Done</button></footer>
+  <footer class="board-property-actions">
+    <button type="button" class="board-property-save" data-property-save="me">Save for me</button>
+    {% if can_share_board_view %}<button type="button" class="board-property-save" data-property-save="all">Save for all</button>{% endif %}
+    <button type="button" class="board-property-save board-property-save-primary" data-property-save="new">Save as new view</button>
+  </footer>
 </dialog>
 <dialog id="board-save-view" class="board-panel board-save-view" aria-labelledby="board-save-view-title">
   <form data-board-view-form>

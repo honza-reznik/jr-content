@@ -31,6 +31,7 @@ def date_snapshot(outputs):
                 _stamp(output.scheduled_at),
                 _stamp(output.proposed_publish_at),
                 output.status,
+                _stamp(output.published_at),
                 _stamp(output.updated_at),
             ]
             for output in PlatformPost.objects.filter(post_id__in=parents)
@@ -60,14 +61,19 @@ def restore_dates(workspace, user, outputs, token):
         previous = before["outputs"][str(output.pk)][0]
         if not previous and output.status == PlatformPost.Status.SCHEDULED:
             previous = before["posts"][str(output.post_id)][0]
-        if previous and _datetime(previous) <= now:
+        if previous and _datetime(previous) <= now and output.status != PlatformPost.Status.PUBLISHED:
             raise ValidationError("The previous publication time has passed. Choose a future time in the calendar.")
 
     for pk, dates in before["outputs"].items():
-        if dates[:2] != after["outputs"][pk][:2]:
-            PlatformPost.objects.filter(pk=pk).update(
-                scheduled_at=_datetime(dates[0]), proposed_publish_at=_datetime(dates[1]), updated_at=now
-            )
+        if dates[:2] != after["outputs"][pk][:2] or dates[3] != after["outputs"][pk][3]:
+            fields = {
+                "scheduled_at": _datetime(dates[0]),
+                "proposed_publish_at": _datetime(dates[1]),
+                "updated_at": now,
+            }
+            if dates[2] == PlatformPost.Status.PUBLISHED:
+                fields["published_at"] = _datetime(dates[3])
+            PlatformPost.objects.filter(pk=pk).update(**fields)
     for pk, dates in before["posts"].items():
         if dates != after["posts"][pk]:
             Post.objects.filter(pk=pk).update(

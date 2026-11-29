@@ -1478,8 +1478,12 @@ def _calendar_output_action(request, workspace, action):
                     return JsonResponse(
                         {"error": "Choose a time that occurs once in the selected time zone."}, status=400
                     )
-                if new_dt <= now:
-                    return JsonResponse({"error": "Choose a future publication date and time."}, status=400)
+                if new_dt <= now and any(output.status != PlatformPost.Status.PUBLISHED for output in outputs):
+                    from zoneinfo import ZoneInfo
+
+                    zone_name = _coerce_timezone(request.POST.get("timezone"), workspace.effective_timezone)
+                    target = new_dt.astimezone(ZoneInfo(zone_name)).strftime("%Y-%m-%d")
+                    return JsonResponse({"error": f"Can't move to {target} – the date is in the past."}, status=400)
                 reversible = request.POST.get("with_undo") == "1"
                 before = date_snapshot(outputs) if reversible else None
                 change_output_dates(outputs, new_dt)

@@ -55,6 +55,8 @@ def test_shared_view_management_for_team_and_client_and_read_only_for_viewer(wor
 
     shared = create_preset(client, workspace, "For all", "shared", properties="category,author")
     assert shared.owner_id is None
+    assert b"Save for all" in client.get(BOARD, {"client": workspace.pk}).content
+    assert b"Save as new view" in client.get(BOARD, {"client": workspace.pk}).content
     assert change(editor, shared, "rename", name="Renewed").status_code == 200
     assert change(owner, shared, "update", properties="thumbnail,channels").status_code == 200
     assert change(client, shared, "default", enabled="1").status_code == 200
@@ -62,6 +64,7 @@ def test_shared_view_management_for_team_and_client_and_read_only_for_viewer(wor
     assert page.context["active_preset"] == shared
     assert b'data-board-properties="thumbnail channels"' in page.content
     assert b'aria-label="Save as new view"' in page.content
+    assert b"Save for all" not in page.content
     assert b"Everyone in this client" not in page.content
     assert b'aria-label="View options"' not in page.content
     assert change(viewer, shared, "create", scope="shared").status_code == 403
