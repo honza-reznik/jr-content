@@ -118,6 +118,17 @@ def test_undo_wraps_below_the_text_only_when_the_text_column_gets_too_narrow():
     assert "flex-basis: 100%" not in css
 
 
+def test_undo_icon_takes_the_colour_of_the_notice_variant():
+    """P2-B45: the Undo icon is drawn in the variant tone (green success, red error); the text keeps its colour."""
+    import re
+    from pathlib import Path
+
+    css = (Path(__file__).resolve().parents[1] / "static/jrc_ui/ui.css").read_text()
+    assert re.search(r"\.jrc-undo-icon \{[^}]*color: var\(--jrc-notice-tone, currentColor\);", css)
+    assert ".jrc-toast[data-jrc-notice=success] { --jrc-notice-tone: #15803d;" in css
+    assert ".jrc-toast[data-jrc-notice=error] { --jrc-notice-tone: #b91c1c;" in css
+
+
 def test_calendar_sticky_rows_follow_the_notice_stack_instead_of_switching_off():
     """P2-B45: the notice stack and the sticky calendar rows share one offset; nothing turns sticky off."""
     from pathlib import Path

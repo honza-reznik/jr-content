@@ -999,3 +999,39 @@ def test_undo_calendar_move_restores_the_inherited_date_and_rejects_a_stale_move
     response = client.post(url, {**undo, "token": stale})
     assert response.status_code == 409
     assert "changed since this move" in response.json()["error"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_undo_restores_the_date_of_an_output_in_trash(client, workspace, user, outputs, scheduled):
+    """P2-B45: moving every active output clears the proposals in Trash; Undo brings them back."""
+    _, reel, sibling = outputs
+    old = datetime(2035, 5, 8, 9, tzinfo=ZoneInfo("UTC"))
+    new = datetime(2035, 5, 10, 9, tzinfo=ZoneInfo("UTC"))
+    sibling.trashed_at = timezone.now()
+    sibling.proposed_publish_at = old
+    sibling.save(update_fields=["proposed_publish_at", "trashed_at"])
+    if scheduled:
+        reel.status = PlatformPost.Status.SCHEDULED
+        reel.scheduled_at = old
+        reel.save(update_fields=["status", "scheduled_at"])
+    else:
+        reel.proposed_publish_at = old
+        reel.save(update_fields=["proposed_publish_at"])
+    client.force_login(user)
+    url = reverse("calendar:reschedule", args=[workspace.pk])
+    common = {"platform_post_id": reel.pk, "date_only": "1"}
+    moved = client.post(url, {**common, "new_datetime": new.isoformat(), "with_undo": "1"})
+    assert moved.status_code == 200, moved.content
+    sibling.refresh_from_db()
+    reel.refresh_from_db()
+    assert reel.publication_timing.at == new
+    if scheduled:
+        assert sibling.proposed_publish_at is None
+
+    undone = client.post(url, {**common, "action": "undo_date", "token": moved.json()["undo"]})
+    assert undone.status_code == 200, undone.content
+    sibling.refresh_from_db()
+    reel.refresh_from_db()
+    assert sibling.proposed_publish_at == old and sibling.trashed_at is not None
+    assert reel.publication_timing.at == old

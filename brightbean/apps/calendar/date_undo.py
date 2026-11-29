@@ -47,7 +47,8 @@ def date_snapshot(outputs):
                 output.status,
                 _stamp(output.updated_at),
             ]
-            for output in PlatformPost.objects.filter(post_id__in=parents)
+            # Outputs in Trash too: moving every active output also clears their proposals.
+            for output in PlatformPost.all_objects.filter(post_id__in=parents)
         },
         "queue": {
             str(output.pk): {
@@ -87,7 +88,7 @@ def restore_dates(workspace, user, outputs, token):
 
     for pk, dates in before["outputs"].items():
         if dates[:2] != after["outputs"][pk][:2]:
-            PlatformPost.objects.filter(pk=pk).update(
+            PlatformPost.all_objects.filter(pk=pk).update(
                 scheduled_at=_datetime(dates[0]), proposed_publish_at=_datetime(dates[1]), updated_at=now
             )
     for pk, dates in before["posts"].items():
