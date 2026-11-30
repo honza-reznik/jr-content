@@ -201,7 +201,10 @@ def test_keep_comments_must_be_answered(client, ff, workspace, user, world, keep
         json.dumps({"target": str(world["shorts"].pk), **({} if keep is None else {"keep_comments": keep})}),
         content_type="application/json",
     )
-    assert response.status_code == 400 and response.json()["error"] == "Choose whether to keep the comments."
+    assert (
+        response.status_code == 400
+        and response.json()["error"] == "Cannot be done: choose whether to keep the comments."
+    )
     assert ff.calls == []
 
 

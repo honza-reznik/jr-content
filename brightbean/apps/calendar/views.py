@@ -6,6 +6,7 @@ import uuid
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -31,10 +32,13 @@ from apps.workspaces.models import Workspace
 from .date_undo import date_snapshot, restore_dates
 from .drag import (
     IMPLICIT_SCHEDULE_STATUSES,
+    calendar_output_date,
+    calendar_output_date_expression,
     change_output_dates,
+    date_target_refusal,
     drop_refusal,
+    manual_publication,
     may_edit_bulk_output,
-    output_date_expression,
     promotes_to_scheduled,
 )
 from .holidays import get_holidays_for_range
@@ -206,13 +210,13 @@ def _get_filtered_posts(workspace, request):
 def _get_filtered_platform_posts(workspace, request):
     """Return a PlatformPost queryset filtered by calendar query params.
 
-    Each row falls back to the aggregate schedule, then to the proposed date
-    for draft copies only. A proposal never schedules publication.
+    A manually published row uses its actual date. Other rows use their
+    planning dates, including eligible inherited dates from the parent.
     """
     qs = (
         _enabled_platform_posts()
         .filter(post__workspace_id=workspace.id)
-        .select_related("post", "post__author", "post__category", "social_account")
+        .select_related("post", "post__author", "post__category", "social_account", "jrc_publication")
         # Chips render the post's first media thumbnail; without this each chip
         # would fire its own media_attachments + media_asset queries (N+1) on
         # every month/week/day render.
@@ -225,7 +229,7 @@ def _get_filtered_platform_posts(workspace, request):
             )
         )
         .prefetch_related("post__platform_posts")
-        .annotate(effective_at=output_date_expression())
+        .annotate(effective_at=calendar_output_date_expression())
     )
 
     # Status filter — editorial status now lives on the PlatformPost itself,
@@ -447,10 +451,15 @@ def _get_calendar_slot_occurrences(workspace, request, display_tz, visible_dates
         pp.takes_calendar_slot = False
         if not pp.effective_at:
             continue
-        if pp.social_account_id and pp.scheduled_at is None and pp.post.scheduled_at is None:
-            # A draft's proposed date is only a display hint, not a reservation.
-            continue
         local_dt = pp.effective_at.astimezone(display_tz)
+        if pp.social_account_id:
+            planned_at = pp.scheduled_at or pp.post.scheduled_at
+            if planned_at is None:
+                continue
+            if manual_publication(pp) and planned_at.astimezone(display_tz).replace(
+                second=0, microsecond=0
+            ) != local_dt.replace(second=0, microsecond=0):
+                continue
         key = (pp.social_account_id, local_dt.date(), local_dt.hour, local_dt.minute)
         if key in slot_keys:
             pp.takes_calendar_slot = True
@@ -1452,7 +1461,11 @@ def _calendar_output_action(request, workspace, action):
         with transaction.atomic():
             parents = set(queryset.values_list("post_id", flat=True))
             lock_copies(parents, None if action in {"date", "undo_date"} else ids)
-            outputs = list(queryset.select_related("post", "social_account__jrc_channel").order_by("post_id", "pk"))
+            outputs = list(
+                queryset.select_related("post", "social_account__jrc_channel", "jrc_publication").order_by(
+                    "post_id", "pk"
+                )
+            )
             if action == "delete":
                 # Compatibility for callers of the previous List action, which skipped ineligible rows.
                 # P2-B38: the Trash right (``can_move_to_trash``), not edit rights, decides who may move.
@@ -1476,12 +1489,8 @@ def _calendar_output_action(request, workspace, action):
                     new_dt = _calendar_target_datetime(request, workspace, outputs, now)
                 except ValueError:
                     return JsonResponse({"error": "Choose a valid date and time."}, status=400)
-                except ValidationError:
-                    return JsonResponse(
-                        {"error": "Choose a time that occurs once in the selected time zone."}, status=400
-                    )
-                if new_dt <= now:
-                    return JsonResponse({"error": "Choose a future publication date and time."}, status=400)
+                except ValidationError as exc:
+                    return JsonResponse({"error": " ".join(exc.messages)}, status=400)
                 reversible = request.POST.get("with_undo") == "1"
                 before = date_snapshot(outputs) if reversible else None
                 change_output_dates(outputs, new_dt)
@@ -1523,30 +1532,41 @@ def _calendar_output_action(request, workspace, action):
 
 
 def _calendar_target_datetime(request, workspace, outputs, now):
-    """Resolve a month drop from the current output time, or use the supplied cell/dialog time."""
-    from zoneinfo import ZoneInfo
-
+    """Resolve and validate a month drop or the supplied cell/dialog time."""
     from django.forms.utils import from_current_timezone
     from django.utils import timezone
 
     tz = ZoneInfo(_coerce_timezone(request.POST.get("timezone"), workspace.effective_timezone))
+    local_now = now.astimezone(tz)
+    target_day = None
     if day := request.POST.get("new_date"):
-        if len(outputs) != 1 or (source := outputs[0].publication_timing.at) is None:
+        if len(outputs) != 1 or (source := calendar_output_date(outputs[0])) is None:
             raise ValueError("A month drop needs one dated output.")
         target_day = date.fromisoformat(day)
-        local_now = now.astimezone(tz)
+        if refusal := date_target_refusal(outputs, target_day, now, tz):
+            raise ValidationError(refusal)
         wall_time = datetime.combine(target_day, source.astimezone(tz).time())
+    else:
+        wall_time = datetime.fromisoformat(request.POST.get("new_datetime", ""))
+    try:
         with timezone.override(tz):
             target_dt = from_current_timezone(wall_time)
-        if target_day == local_now.date() and target_dt <= now:
+    except ValidationError as exc:
+        raise ValidationError("Choose a time that occurs once in the selected time zone.") from exc
+
+    if target_day == local_now.date():
+        if manual_publication(outputs[0]):
+            # P2-B45: a published output moved to today keeps its time unless that is still ahead;
+            # the correction never moves the publication into the future.
+            target_dt = min(target_dt, now.replace(second=0, microsecond=0))
+        elif target_dt <= now:
             # Advance on the real time line so the next hour also works on a DST change.
-            return now + timedelta(
+            target_dt = now + timedelta(
                 hours=1, minutes=-local_now.minute, seconds=-local_now.second, microseconds=-local_now.microsecond
             )
-        return target_dt
-
-    with timezone.override(tz):
-        return from_current_timezone(datetime.fromisoformat(request.POST.get("new_datetime", "")))
+    if refusal := date_target_refusal(outputs, target_dt, now, tz):
+        raise ValidationError(refusal)
+    return target_dt
 
 
 def _bulk_save_platform_posts(rows):

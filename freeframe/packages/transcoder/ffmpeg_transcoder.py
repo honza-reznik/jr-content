@@ -968,6 +968,16 @@ def display_rotation(stream: dict) -> float:
     return 0.0
 
 
+def display_dimensions(stream: dict) -> tuple[int, int]:
+    """Source dimensions after the same right-angle rotation used during encoding."""
+    width = int(stream.get("width") or 0)
+    height = int(stream.get("height") or 0)
+    rotation = display_rotation(stream)
+    if math.isfinite(rotation) and round(rotation) % 180 == 90:
+        return height, width
+    return width, height
+
+
 def is_display_transformed(stream: dict) -> bool:
     """Whether ffmpeg will turn this stream's frames before the filter graph.
 
@@ -2567,14 +2577,17 @@ class FFmpegTranscoder(BaseTranscoder):
                 )
                 uploaded_thumb = True
 
+            # The output has autorotation baked into its frames. Persist the
+            # displayed dimensions alongside the version.
+            width, height = display_dimensions(_vid_stream)
             return TranscodeResult(
                 success=True,
                 hls_prefix=job.output_s3_prefix,
                 mp4_key=mp4_key,
                 thumbnail_keys=[thumbnail_key] if uploaded_thumb else [],
                 duration_seconds=(meta.duration_seconds or None) if meta else None,
-                width=(meta.width or None) if meta else None,
-                height=(meta.height or None) if meta else None,
+                width=width or None,
+                height=height or None,
                 fps=(meta.fps or None) if meta else None,
             )
 

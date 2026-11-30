@@ -29,9 +29,19 @@ def content_outputs(post, user, membership, *, outputs=None, for_content=False):
     if outputs is None:
         outputs = enabled_outputs(post)
     captions = channel_captions(outputs)
+    # Finished video versions, newest choice first, for every item at once (poster and "Video · vN").
+    ready_versions = Prefetch(
+        "video__versions",
+        queryset=latest_first(VideoVersion.objects.filter(status=VideoVersion.Status.READY), "uploaded_at"),
+        to_attr="ready_versions",
+    )
     prefetch_related_objects(
         outputs,
-        Prefetch("content_items", queryset=active_items(with_image_versions=True), to_attr="active_content_items"),
+        Prefetch(
+            "content_items",
+            queryset=active_items(with_image_versions=True).prefetch_related(ready_versions),
+            to_attr="active_content_items",
+        ),
     )
     comments = get_comments_for_post(post, user)
     project = VideoProject.objects.filter(workspace=post.workspace).first()
@@ -104,19 +114,22 @@ def content_outputs(post, user, membership, *, outputs=None, for_content=False):
                         download_url=address if download else "",
                         filename=item.final_image.original_name,
                     )
-                if not row.get("preview_url") and row["versions"]:
-                    row["preview_url"] = row["versions"][0]["preview_url"]
+                if row["versions"] and (for_content or not row.get("preview_url")):
+                    latest = row["versions"][0]
+                    row["preview_url"] = latest["preview_url"]
+                    if for_content:
+                        row["number"] = latest["version"].number
             else:
                 row["video_key"] = "item:" + str(item.pk)
                 final = item.video.final_version
-                latest_ready = latest_first(item.video.versions.filter(status=VideoVersion.Status.READY), "uploaded_at")
-                thumbnail = final if not for_content and row["ready"] else latest_ready.first()
+                latest_ready = item.video.ready_versions[0] if item.video.ready_versions else None
+                thumbnail = final if not for_content and row["ready"] else latest_ready
                 if thumbnail and player_ready:
                     row["preview_url"] = reverse(
                         "jrc_video:version_poster",
                         kwargs={"workspace_id": post.workspace_id, "post_id": post.pk, "version_id": thumbnail.pk},
                     )
-                if final:
+                if final and not for_content:
                     kwargs = {"workspace_id": post.workspace_id, "post_id": post.pk, "version_id": final.pk}
                     row.update(
                         number=final.number,
@@ -127,6 +140,9 @@ def content_outputs(post, user, membership, *, outputs=None, for_content=False):
                         row.update(
                             player_path=f"/projects/{project.ff_project_id}/assets/{item.video.ff_asset_id}?embed=1&version={final.ff_version_id}",
                         )
+                if for_content and latest_ready:
+                    # An upload still running or converting is not the version the item shows yet.
+                    row["number"] = latest_ready.number
             entry["items"].append(row)
         rows.append(entry)
     return rows
@@ -186,7 +202,7 @@ def content_panel(post, user, membership, output, query, return_to):
             entry["can_final"] = (
                 group["can_edit"] and group["can_final"] and current["item"].final_image_id != entry["version"].pk
             )
-            entry["can_trash"] = group["can_trash"] and len(versions) > 1
+            entry["can_trash"] = group["can_trash"]
             entry["url"] = tab_query(
                 "content", output=output.pk, return_to=return_to, item=current["item"].pk, version=entry["version"].pk
             )
@@ -195,8 +211,14 @@ def content_panel(post, user, membership, output, query, return_to):
             versions[0] if versions else None,
         )
 
+    image_targets = []
+    if image and group["can_edit"]:
+        from apps.jrc_production.detail_navigation import enabled_outputs
+
+        image_targets = [other for other in enabled_outputs(post) if other.pk != output.pk and allows_carousel(other)]
     return {
         "media_group": group,
+        "image_targets": image_targets,
         "media_item": current,
         "image_version": image,
         "media_action": reverse(

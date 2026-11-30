@@ -92,6 +92,7 @@ class ActiveMediaVersionManager(models.Manager):
 
 
 class MediaVersion(models.Model):
+    name = models.CharField(max_length=120, blank=True, default="")
     trashed_at = models.DateTimeField(null=True, blank=True)
     trashed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
@@ -175,6 +176,7 @@ class ContentItem(models.Model):
     platform_post = models.ForeignKey("composer.PlatformPost", on_delete=models.CASCADE, related_name="content_items")
     kind = models.CharField(max_length=5, choices=Kind.choices)
     position = models.PositiveIntegerField(default=0)
+    name = models.CharField(max_length=120, blank=True, default="")
     video = models.OneToOneField(
         VideoAsset, null=True, blank=True, on_delete=models.CASCADE, related_name="content_item"
     )
