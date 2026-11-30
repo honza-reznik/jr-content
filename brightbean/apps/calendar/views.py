@@ -17,7 +17,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
 from apps.common.validators import is_valid_hex_color
-from apps.composer.managers import with_content_item_counts
+from apps.composer.managers import prefetch_labeled_outputs, with_content_item_counts
 from apps.composer.models import ContentCategory, PlatformPost, Post
 from apps.composer.output_formats import is_custom_format
 from apps.jrc_thumbnails.models import ChannelThumbnail
@@ -2058,10 +2058,28 @@ def queue_detail(request, workspace_id, queue_id):
     # Slot datetime is the source of truth for order now (positions can be sparse
     # after gap-fills); show entries chronologically, unslotted ones last.
     entries = (
-        queue.entries.select_related("post__author", "platform_post__social_account__jrc_channel")
-        .prefetch_related("post__platform_posts__social_account")
+        queue.entries.filter(post__workspace=workspace)
+        .select_related("platform_post__social_account__jrc_channel")
+        .prefetch_related(
+            Prefetch(
+                "post", queryset=Post.all_objects.select_related("author").prefetch_related(prefetch_labeled_outputs())
+            )
+        )
         .order_by(F("assigned_slot_datetime").asc(nulls_last=True), "position")
     )
+    may_schedule = can_schedule(effective_workspace_membership(request.user, workspace))
+    taken = {entry.platform_post_id for entry in entries if entry.platform_post_id}
+    if may_schedule:
+        for entry in entries:
+            if entry.needs_output_resolution:
+                entry.output_choices = sorted(
+                    (
+                        output
+                        for output in entry.post.platform_posts.all()
+                        if output.social_account_id == queue.social_account_id and output.pk not in taken
+                    ),
+                    key=lambda output: output.output_sort_key,
+                )
 
     return render(
         request,
@@ -2107,6 +2125,29 @@ def queue_reorder(request, workspace_id, queue_id):
     if request.htmx:
         return HttpResponse(status=204, headers={"HX-Trigger": "queueReordered"})
     return JsonResponse({"reordered": True})
+
+
+@login_required
+@require_POST
+def queue_entry_resolve(request, workspace_id, queue_id, entry_id):
+    from .services import AmbiguousOutputError, resolve_legacy_entry
+
+    workspace = _get_workspace(request, workspace_id)
+    entry = get_object_or_404(
+        QueueEntry, id=entry_id, queue_id=queue_id, queue__workspace=workspace, post__workspace=workspace
+    )
+    try:
+        output_id = uuid.UUID(request.POST.get("output", ""))
+    except ValueError:
+        return JsonResponse({"error": "Choose an output of this content."}, status=400)
+    output = get_object_or_404(
+        PlatformPost.objects, pk=output_id, post_id=entry.post_id, social_account_id=entry.queue.social_account_id
+    )
+    try:
+        resolve_legacy_entry(entry, output, request.user)
+    except AmbiguousOutputError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    return redirect("calendar:queue_detail", workspace_id=workspace.pk, queue_id=queue_id)
 
 
 @login_required

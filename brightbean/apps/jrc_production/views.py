@@ -742,6 +742,9 @@ def _caption_channels(post, submitted=None, *, include_trashed=False):
         versions = document.saved_versions if document else []
         latest = versions[0] if versions else None
         saved_text = latest.text if latest else variant.effective_caption
+        enabled = channel_enabled(account)
+        if not enabled and not (latest or (variant.platform_specific_caption or "").strip()):
+            continue
         submitted_caption = (submitted or {}).get("caption") if (submitted or {}).get("platform_post") == key else None
         current_text = submitted_caption if submitted_caption is not None else saved_text
         channels.append(
@@ -749,7 +752,7 @@ def _caption_channels(post, submitted=None, *, include_trashed=False):
                 "key": key,
                 "variant": variant,
                 "account": account,
-                "enabled": channel_enabled(account),
+                "enabled": enabled,
                 "platform_label": account.get_platform_display(),
                 "label": variant.output_title,
                 "document": document,

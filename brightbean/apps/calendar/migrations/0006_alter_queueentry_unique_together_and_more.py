@@ -14,11 +14,16 @@ def assign_entries_to_outputs(apps, schema_editor):
         # solely from the current set of active siblings.
         candidates = list(choices.values_list("pk", flat=True)[:2])
         if len(candidates) > 1 and entry.assigned_slot_datetime is not None:
-            candidates = list(choices.filter(scheduled_at=entry.assigned_slot_datetime).values_list("pk", flat=True)[:2])
+            candidates = list(
+                choices.filter(scheduled_at=entry.assigned_slot_datetime).values_list("pk", flat=True)[:2]
+            )
         if len(candidates) == 1 and choices.filter(pk=candidates[0], trashed_at__isnull=True).exists():
             entries.filter(pk=entry.pk).update(platform_post_id=candidates[0])
         elif choices.exists():
             entries.filter(pk=entry.pk).update(needs_output_resolution=True)
+
+    if schema_editor.connection.vendor == "postgresql":
+        schema_editor.execute("SET CONSTRAINTS ALL IMMEDIATE")
 
 
 class Migration(migrations.Migration):
@@ -56,7 +61,9 @@ class Migration(migrations.Migration):
             ),
         ),
         migrations.AddField(
-            model_name="queueentry", name="needs_output_resolution", field=models.BooleanField(default=False),
+            model_name="queueentry",
+            name="needs_output_resolution",
+            field=models.BooleanField(default=False),
         ),
         migrations.RunPython(assign_entries_to_outputs, migrations.RunPython.noop),
     ]

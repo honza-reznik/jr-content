@@ -10,12 +10,13 @@ const text = (type, value, attrs) => ({
 })
 const values = content => content.map(block => block.content?.[0]?.text || '')
 
-test('binds a legacy heading to the first output and gives repeats independent sections', () => {
+test('binds a legacy heading while it is unambiguous and keeps it when a second output is added', () => {
   const doc = {
     type: 'doc',
     content: [text('paragraph', 'General opening'), text('heading', 'Short form', { level: 2 }), text('paragraph', 'First take')],
   }
-  const synced = syncOutputSections(doc, [
+  const single = syncOutputSections(doc, [{ id: first, label: 'Reel', legacyLabel: 'Short form' }])
+  const synced = syncOutputSections(single, [
     { id: first, label: 'Reel 1', legacyLabel: 'Short form' },
     { id: second, label: 'Reel 2', legacyLabel: 'Short form' },
   ]).content

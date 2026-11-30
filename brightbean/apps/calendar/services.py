@@ -122,8 +122,10 @@ def _occupied_datetimes(social_account, *, exclude_pp_ids=()):
         .exclude(id__in=list(exclude_pp_ids))
     )
     unresolved = QueueEntry.objects.filter(
-        queue__social_account=social_account, platform_post__isnull=True,
-        needs_output_resolution=True, assigned_slot_datetime__gt=timezone.now(),
+        queue__social_account=social_account,
+        platform_post__isnull=True,
+        needs_output_resolution=True,
+        assigned_slot_datetime__gt=timezone.now(),
     ).values_list("assigned_slot_datetime", flat=True)
     return set(qs.values_list("scheduled_at", flat=True)) | set(unresolved)
 
@@ -165,15 +167,23 @@ def has_several_outputs(post, social_account_id):
 def queue_entries_of(platform_post):
     """An unresolved historic entry must never be treated as an output's entry."""
     from django.db.models import Q
+
     from apps.composer.models import PlatformPost
 
     match = Q(platform_post=platform_post)
-    if not PlatformPost.all_objects.filter(
-        post_id=platform_post.post_id, social_account_id=platform_post.social_account_id,
-    ).exclude(pk=platform_post.pk).exists():
+    if (
+        not PlatformPost.all_objects.filter(
+            post_id=platform_post.post_id,
+            social_account_id=platform_post.social_account_id,
+        )
+        .exclude(pk=platform_post.pk)
+        .exists()
+    ):
         match |= Q(
-            platform_post__isnull=True, needs_output_resolution=False,
-            post_id=platform_post.post_id, queue__social_account_id=platform_post.social_account_id,
+            platform_post__isnull=True,
+            needs_output_resolution=False,
+            post_id=platform_post.post_id,
+            queue__social_account_id=platform_post.social_account_id,
         ) & ~Q(queue_id__in=QueueEntry.objects.filter(platform_post=platform_post).values("queue_id"))
     return QueueEntry.objects.filter(match)
 
@@ -264,14 +274,12 @@ def resolve_legacy_entry(entry, output, user):
     with transaction.atomic():
         queue = entry.queue
         _lock_channel(queue)
-        entry = QueueEntry.objects.select_for_update().get(pk=entry.pk, queue=queue)
-        if entry.platform_post_id is not None or not entry.needs_output_resolution:
-            raise AmbiguousOutputError("This queue entry does not need resolution.")
         if output is None:
             raise AmbiguousOutputError("Choose a specific output to resolve this entry.")
         if entry.post.workspace_id != queue.workspace_id:
             raise AmbiguousOutputError("Choose an output of this queue's client.")
         from django.core.exceptions import PermissionDenied
+
         from apps.jrc_production.services import content_membership
         from apps.members.permissions import can_schedule
 
@@ -279,6 +287,9 @@ def resolve_legacy_entry(entry, output, user):
         if not can_schedule(membership):
             raise PermissionDenied("You cannot plan content for this client.")
         pp = _queue_output(entry.post, queue, output)
+        entry = QueueEntry.objects.select_for_update().filter(pk=entry.pk, queue=queue).first()
+        if entry is None or entry.platform_post_id is not None or not entry.needs_output_resolution:
+            raise AmbiguousOutputError("This queue entry does not need resolution.")
         if pp is None or queue.entries.filter(platform_post=pp).exists():
             raise AmbiguousOutputError("Choose an output without an entry in this queue.")
         entry.platform_post = pp
@@ -481,10 +492,7 @@ def reorder_queue(queue, ordered_entry_ids):
             e = queue.entries.filter(id=eid).select_related("post", "queue", "platform_post").first()
             if e is None:
                 continue
-            try:
-                p = entry_output(e)
-            except AmbiguousOutputError:
-                continue  # Unresolved entries are immovable; keep the reserved slot.
+            p = entry_output(e)
             if _is_protected(p):
                 continue
             ordered.append((e, p))

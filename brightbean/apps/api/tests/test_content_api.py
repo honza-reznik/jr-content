@@ -126,7 +126,9 @@ def test_script_versions_and_conflicts(key, content):
 
     listing = api(key, "get", f"{content.pk}/script").json()
     assert [v["number"] for v in listing["versions"]] == [2, 1]
-    assert listing["markdown"].strip() == "Second take"
+    output = content.platform_posts.get()
+    assert listing["markdown"].strip() == f"Second take\n\n## {output.output_title}"
+    assert listing["output_headings"] == {"0": str(output.pk)}
     # The old version is still there, unchanged.
     old = api(key, "get", f"{content.pk}/script?version={v1['id']}").json()
     assert "First take" in old["markdown"]

@@ -277,7 +277,9 @@ def test_script_read_write_uses_versions_and_rejects_stale_base(owner_client, ow
     _, _, _, _, post, _ = owner
     initial = _result(_call(owner_client, "jrc_get_script", {"post_id": str(post.pk)}))
     assert initial["version"] is None
-    assert initial["markdown"] is None
+    output = post.platform_posts.get()
+    assert initial["markdown"].strip() == f"## {output.output_title}"
+    assert initial["output_headings"] == {"0": str(output.pk)}
 
     saved = _result(_call(owner_client, "jrc_save_script", {"post_id": str(post.pk), "markdown": "# First"}))
     first_id = saved["version"]["id"]
@@ -608,7 +610,8 @@ def test_client_content_reads_hide_drafts_and_internal_comments(owner, owner_cli
     )
     client_comments = _result(_call(client, "jrc_list_comments", {"post_id": str(post.pk)}))
 
-    assert client_script["markdown"] == "# Saved script"
+    assert client_script["markdown"].strip() == f"# Saved script\n\n## {variant.output_title}"
+    assert client_script["output_headings"] == {"1": str(variant.pk)}
     assert all(version["id"] != str(script_draft.pk) for version in client_script["versions"])
     assert "Internal only sentinel" not in json.dumps(client_script)
     assert client_caption["text"] == "Saved caption"

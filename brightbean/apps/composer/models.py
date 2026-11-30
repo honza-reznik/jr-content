@@ -12,6 +12,7 @@ Models:
 """
 
 import uuid
+from collections import Counter
 from datetime import datetime
 from typing import NamedTuple
 from urllib.parse import urlsplit
@@ -740,26 +741,28 @@ class PlatformPost(models.Model):
     @property
     def display_name(self):
         def base_name(output, counts):
-            if output.output_name:
-                return output.output_name
-            name = output.format_name
-            return f"{name} {output.output_number}" if output.output_number and counts[output.output_format] > 1 else name
-
-        from collections import Counter
+            if output["name"]:
+                return output["name"]
+            name = output_formats.channel_format_name(self.social_account, output["format"])
+            number = output["number"]
+            return f"{name} {number}" if number and counts[output["format"]] > 1 else name
 
         if self._state.adding or not self.post_id or not self.social_account_id:
             return self.output_name or self.format_name
-        siblings = list(PlatformPost.all_objects.filter(
-            post_id=self.post_id, social_account_id=self.social_account_id
-        ))
-        # Use the caller's instance (including unsaved changes) for its own label.
-        siblings = [self if sibling.pk == self.pk else sibling for sibling in siblings]
-        if not any(sibling.pk == self.pk for sibling in siblings):
-            siblings.append(self)
-        for sibling in siblings:
-            sibling.social_account = self.social_account
-        counts = Counter(sibling.output_format for sibling in siblings)
-        label = base_name(self, counts)
+        siblings = getattr(self, "_output_siblings", None)
+        if siblings is None:
+            siblings = [
+                {"id": str(pk), "name": name, "format": fmt, "number": number}
+                for pk, name, fmt, number in PlatformPost.all_objects.filter(
+                    post_id=self.post_id, social_account_id=self.social_account_id
+                )
+                .exclude(pk=self.pk)
+                .values_list("pk", "output_name", "output_format", "output_number")
+            ]
+        current = {"name": self.output_name, "format": self.output_format, "number": self.output_number}
+        siblings = [sibling for sibling in siblings if sibling["id"] != str(self.pk)] + [current]
+        counts = Counter(sibling["format"] for sibling in siblings)
+        label = base_name(current, counts)
         if sum(base_name(sibling, counts).casefold() == label.casefold() for sibling in siblings) > 1:
             # The output's identity, not its account, distinguishes colliding names.
             return f"{label} · {str(self.pk)[:8]}"

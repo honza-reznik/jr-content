@@ -216,6 +216,7 @@ def test_migration_keeps_legacy_outputs_and_links_existing_work(workspace, user)
     account = create_manual_channel(workspace, "instagram", "Legacy channel")
     other = create_manual_channel(workspace, "instagram", "Second legacy channel")
     targets_before = [
+        ("approvals", "0010_postcomment_thumbnail_version"),
         ("composer", "0028_add_trash_actor"),
         ("jrc_production", "0014_board_property_preference"),
         ("calendar", "0005_alter_customcalendarevent_color"),
@@ -339,11 +340,15 @@ def test_custom_format_name_cannot_bypass_duplicate_check(workspace):
             change_channel_format(account, "add_custom", existing, name=label)
 
 
-def test_unresolved_slot_never_follows_the_remaining_output(workspace, user):
+def test_unresolved_slot_never_follows_the_remaining_output(workspace, user, client):
     from apps.calendar.models import Queue, QueueEntry
     from apps.calendar.services import (
-        AmbiguousOutputError, entry_output, queue_entries_of, remove_from_queue,
-        reorder_queue, resolve_legacy_entry, reslot_to_next_available,
+        AmbiguousOutputError,
+        entry_output,
+        queue_entries_of,
+        remove_from_queue,
+        reorder_queue,
+        reslot_to_next_available,
     )
 
     account = create_manual_channel(workspace, "instagram", "Studio")
@@ -359,14 +364,23 @@ def test_unresolved_slot_never_follows_the_remaining_output(workspace, user):
     for operation in (entry_output, remove_from_queue, reslot_to_next_available):
         with pytest.raises(AmbiguousOutputError):
             operation(entry)
-    reorder_queue(queue, [entry.pk])
+    with pytest.raises(AmbiguousOutputError):
+        reorder_queue(queue, [entry.pk])
     entry.refresh_from_db()
     assert (entry.platform_post_id, entry.assigned_slot_datetime, entry.position) == (None, date, 5)
     manage_output_trash(first.pk, user)
     assert not queue_entries_of(first).filter(pk=entry.pk).exists()
     second.refresh_from_db()
     assert second.scheduled_at is None
-    resolved = resolve_legacy_entry(entry, first, user)
+    client.force_login(user)
+    queue_url = reverse("calendar:queue_detail", args=[workspace.pk, queue.pk])
+    response = client.get(queue_url)
+    assert b"Choose which output this reserved slot belongs to." in response.content
+    assert str(first.pk) in response.content.decode()
+    assert b'data-entry-id="' + str(entry.pk).encode() + b'"' not in response.content
+    resolve_url = reverse("calendar:queue_entry_resolve", args=[workspace.pk, queue.pk, entry.pk])
+    assert client.post(resolve_url, {"output": first.pk}).status_code == 302
+    resolved = QueueEntry.objects.get(pk=entry.pk)
     assert resolved.platform_post_id == first.pk and not resolved.needs_output_resolution
     assert resolved.assigned_slot_datetime == date
 

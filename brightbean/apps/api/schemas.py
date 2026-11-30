@@ -369,7 +369,9 @@ class PostResponse(Schema):
         if "platform_posts" in getattr(post, "_prefetched_objects_cache", {}):
             children = post.platform_posts.all()
         else:
-            children = post.platform_posts.select_related("social_account")
+            from apps.composer.managers import with_output_siblings
+
+            children = with_output_siblings(post.platform_posts.select_related("social_account__jrc_channel"))
         platform_posts = [PlatformPostSummary.from_platform_post(pp) for pp in children]
         return cls(
             id=post.id,

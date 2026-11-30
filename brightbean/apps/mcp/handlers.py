@@ -26,6 +26,7 @@ from apps.analytics.api_builders import build_account_analytics, build_post_anal
 from apps.api.limits import check_platform_quota
 from apps.api.pagination import decode_offset_cursor, encode_offset_cursor
 from apps.api.schemas import PostResponse
+from apps.composer.managers import prefetch_labeled_outputs
 from apps.composer.models import PlatformPost, Post
 from apps.composer.services import copies_to_schedule, create_post, transition_platform_post
 from apps.inbox.models import InboxMessage, InboxReply
@@ -190,7 +191,7 @@ def _get_post_for_key(api_key, post_id_str: str) -> Post:
     """
     post_id = _parse_uuid(post_id_str, "post_id")
     try:
-        return _visible_posts_qs(api_key).prefetch_related("platform_posts__social_account").get(id=post_id)
+        return _visible_posts_qs(api_key).prefetch_related(prefetch_labeled_outputs()).get(id=post_id)
     except Post.DoesNotExist as exc:
         raise JsonRpcError(INVALID_PARAMS, "Post not found") from exc
 
@@ -223,7 +224,7 @@ def _content_post(context: dict[str, Any], post_id: str) -> Post:
         return (
             _visible_posts_qs(context["api_key"])
             .select_related("workspace")
-            .prefetch_related("platform_posts__social_account")
+            .prefetch_related(prefetch_labeled_outputs())
             .get(pk=post_id)
         )
     except Post.DoesNotExist as exc:
@@ -1000,7 +1001,7 @@ def _list_posts(args: dict, context: dict[str, Any]) -> dict:
     # The allowlist lives in the queryset (see ``_visible_posts_qs``), so paging
     # is over posts this key can actually see — no scan cap, nothing silently
     # dropped. ``id`` tiebreaks ``-created_at`` to keep offsets stable.
-    qs = _visible_posts_qs(api_key).prefetch_related("platform_posts__social_account")
+    qs = _visible_posts_qs(api_key).prefetch_related(prefetch_labeled_outputs())
     if status:
         qs = qs.filter(Exists(PlatformPost.objects.filter(post_id=OuterRef("pk"), status=status)))
     qs = qs.order_by("-created_at", "id")

@@ -31,16 +31,26 @@ def assign_shotlists_to_outputs(apps, schema_editor):
             for target in targets:
                 for item in original_items:
                     items.create(
-                        post_id=post_id, platform_post_id=target.pk, output_format=target.output_format,
-                        kind=item.kind, text=item.text, note=item.note, is_done=item.is_done,
-                        position=item.position, created_by_id=item.created_by_id, updated_by_id=item.updated_by_id,
+                        post_id=post_id,
+                        platform_post_id=target.pk,
+                        output_format=target.output_format,
+                        kind=item.kind,
+                        text=item.text,
+                        note=item.note,
+                        is_done=item.is_done,
+                        position=item.position,
+                        created_by_id=item.created_by_id,
+                        updated_by_id=item.updated_by_id,
                     )
                 current = list(items.filter(platform_post_id=target.pk).order_by("position", "created_at", "pk"))
                 if current:
                     last = versions.filter(platform_post_id=target.pk).aggregate(last=Max("number"))["last"] or 0
                     versions.create(
-                        post_id=post_id, platform_post_id=target.pk, output_format=target.output_format,
-                        number=last + 1, content=[
+                        post_id=post_id,
+                        platform_post_id=target.pk,
+                        output_format=target.output_format,
+                        number=last + 1,
+                        content=[
                             {"id": str(item.pk), "text": item.text, "note": item.note, "done": item.is_done}
                             for item in current
                         ],
@@ -51,6 +61,11 @@ def assign_shotlists_to_outputs(apps, schema_editor):
         offset = versions.filter(platform_post_id=target.pk).aggregate(last=Max("number"))["last"] or 0
         items.filter(**legacy, kind="item").update(**fields)
         versions.filter(**legacy).update(**fields, number=F("number") + offset)
+
+    if schema_editor.connection.vendor == "postgresql":
+        # Inserts queue deferred FK checks. Finish them before Django creates
+        # the indexes deferred by AddField at the end of this transaction.
+        schema_editor.execute("SET CONSTRAINTS ALL IMMEDIATE")
 
 
 class Migration(migrations.Migration):
