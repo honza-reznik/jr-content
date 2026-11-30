@@ -31,7 +31,13 @@ from apps.composer.output_formats import OutputFormat
 from apps.composer.services import can_change_proposal
 from apps.jrc_texts import services as text_services
 from apps.jrc_texts.editor_colors import HIGHLIGHT_COLORS, TEXT_COLORS
-from apps.jrc_texts.models import TextDocument, TextVersion, TextVersionEvent, TextVersionNameChange
+from apps.jrc_texts.models import (
+    TextDocument,
+    TextVersion,
+    TextVersionEvent,
+    TextVersionNameChange,
+    WorkspaceTextColors,
+)
 from apps.jrc_texts.services import ConflictError
 from apps.jrc_video.downloads import can_download_final, missing_for_publication
 from apps.members.access import accessible_workspaces, effective_memberships, effective_workspace_membership
@@ -1336,6 +1342,7 @@ def content_detail(request, workspace_id, post_id):
             "can_approve_stage": can_approve_now(post, membership, stage_moves),
             "active_tab": active_tab,
             "text_colors": TEXT_COLORS,
+            "custom_color_slots": range(1, WorkspaceTextColors.SLOTS + 1),
             "highlight_colors": HIGHLIGHT_COLORS,
             "script_sections": script_sections,
             "tab_links": [

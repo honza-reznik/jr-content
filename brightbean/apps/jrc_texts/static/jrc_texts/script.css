@@ -6,7 +6,7 @@
 #script-panel button { cursor: pointer; border: 1px solid #d6d3d1; border-radius: .5rem; padding: .55rem .8rem; font-size: .875rem; background: white; min-height: 44px; }
 #script-panel button:hover { background: #fafaf9; }
 #script-panel button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-#script-panel button:disabled { opacity: .5; cursor: default; }
+#script-panel button:disabled, #script-panel button[aria-disabled=true] { opacity: .5; cursor: default; }
 #script-panel #script-message { margin: 0; font-size: .875rem; color: #57534e; min-height: 1.25rem; flex: 1 1 14rem; min-width: 0; }
 /* P2-B08: status line of the automatic saving under the heading. */
 .script-statusbar { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1rem; margin: .75rem 0 1rem; }
@@ -28,6 +28,8 @@
 }
 .script-paper { border: 1px solid #e7e5e4; border-radius: .75rem; min-width: 0; overflow: hidden; }
 #script-toolbar { display: flex; flex-wrap: wrap; gap: .25rem; padding: .5rem; border-bottom: 1px solid #e7e5e4; background: #fafaf9; }
+#script-toolbar:not([data-read-only=true]) .script-readonly-label,
+#script-toolbar[data-read-only=true] :is([data-edit-only], [data-command], .script-palette > [data-color-kind=text]) { display: none; }
 #script-panel #script-toolbar button { padding: .4rem .6rem; }
 #script-panel #script-toolbar .script-color-choice { color: var(--script-color); font-weight: 800; }
 #script-panel #script-toolbar [data-text-color-clear] { text-decoration: line-through; text-decoration-thickness: 2px; }
@@ -129,7 +131,7 @@
 #script-panel .script-palette-trigger { display: flex; gap: .4rem; align-items: center; }
 .script-color-letter { font-weight: 700; border-bottom: 3px solid var(--chosen-color, #292524); line-height: 1; padding: 0 2px 2px; }
 .script-highlight-letter { background: var(--chosen-color, transparent); color: #292524; border-bottom: 3px solid #78716c; line-height: 1; }
-.script-palette { position: absolute; top: 100%; left: 0; z-index: 20; display: grid; grid-template-columns: repeat(4, 36px); gap: .3rem; padding: .5rem; border: 1px solid #d6d3d1; border-radius: .6rem; background: white; box-shadow: 0 6px 20px #0002; }
+.script-palette { position: fixed; z-index: 20; display: grid; grid-template-columns: repeat(4, 36px); gap: .3rem; padding: .5rem; border: 1px solid #d6d3d1; border-radius: .6rem; background: white; box-shadow: 0 6px 20px #0002; max-height: calc(100dvh - 16px); overflow-y: auto; }
 #script-panel .script-palette > button, #script-panel .script-custom-slots > button { min-height: 36px; padding: .2rem; }
 #script-panel .script-palette > button:first-child { grid-column: 1 / -1; }
 #script-panel .script-swatch { background: var(--swatch); border: 1px solid #a8a29e; }
@@ -144,11 +146,13 @@
 
 /* P2-B50: the chosen swatch keeps its own color (the accent used to paint over it through the generic
    aria-pressed rule): the choice is shown by a frame in the accent color and a check mark. */
-#script-panel #script-toolbar .script-swatch[aria-pressed=true] { position: relative; background: var(--swatch); border-color: var(--primary); box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--primary); color: #fff; }
+#script-panel #script-toolbar .script-swatch[aria-pressed=true] { position: relative; background: var(--swatch); border-color: var(--primary); box-shadow: 0 0 0 1px #fff, 0 0 0 3px var(--primary), 0 0 0 4px #57534e; color: #fff; }
 #script-panel #script-toolbar .script-swatch[aria-pressed=true]::after { content: "✓"; position: absolute; inset: 0; display: grid; place-items: center; font-size: 1rem; font-weight: 800; line-height: 1; color: #fff; text-shadow: 0 0 2px #000, 0 0 3px #000, 0 0 4px #000; }
 #script-panel .script-swatch-empty { background: #fafaf9; border: 1px dashed #d6d3d1; opacity: 1; }
 .script-palette-label { grid-column: 1 / -1; margin: .25rem 0 0; font-size: .7rem; color: #57534e; }
 .script-custom-slots { display: contents; }
+#script-panel .script-custom-slots > button:disabled { opacity: 1; }
+#script-panel .script-custom-slots > button:disabled:not([aria-pressed=true]):hover { box-shadow: none; }
 #script-panel .script-palette > .script-custom-open { grid-column: 1 / -1; }
 .script-custom-form { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
 .script-custom-form[hidden] { display: none; }

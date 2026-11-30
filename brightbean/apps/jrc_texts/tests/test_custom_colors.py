@@ -71,7 +71,14 @@ def test_concept_editor_uses_the_same_workspace_slots(client, user, post):
 
 @pytest.mark.parametrize(
     ("role", "can_edit"),
-    [("owner", True), ("manager", True), ("editor", True), ("contributor", False), ("viewer", False), ("client", False)],
+    [
+        ("owner", True),
+        ("manager", True),
+        ("editor", True),
+        ("contributor", False),
+        ("viewer", False),
+        ("client", False),
+    ],
 )
 def test_who_may_change_slots_and_everyone_sees_them(client, user, workspace, post, role, can_edit):
     client.force_login(user)
@@ -123,7 +130,9 @@ def _doc(color):
         "content": [
             {
                 "type": "paragraph",
-                "content": [{"type": "text", "text": "Hi", "marks": [{"type": "textColor", "attrs": {"color": color}}]}],
+                "content": [
+                    {"type": "text", "text": "Hi", "marks": [{"type": "textColor", "attrs": {"color": color}}]}
+                ],
             }
         ],
     }
