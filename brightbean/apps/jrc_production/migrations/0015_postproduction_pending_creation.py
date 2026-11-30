@@ -4,7 +4,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("jrc_production", "0013_board_builtin_default"),
+        ("jrc_production", "0014_board_property_preference"),
     ]
 
     operations = [
