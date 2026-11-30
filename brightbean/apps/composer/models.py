@@ -739,10 +739,31 @@ class PlatformPost(models.Model):
 
     @property
     def display_name(self):
-        if self.output_name:
-            return self.output_name
-        name = self.format_name
-        return f"{name} {self.output_number}" if self.output_number else name
+        def base_name(output, counts):
+            if output.output_name:
+                return output.output_name
+            name = output.format_name
+            return f"{name} {output.output_number}" if output.output_number and counts[output.output_format] > 1 else name
+
+        from collections import Counter
+
+        if self._state.adding or not self.post_id or not self.social_account_id:
+            return self.output_name or self.format_name
+        siblings = list(PlatformPost.all_objects.filter(
+            post_id=self.post_id, social_account_id=self.social_account_id
+        ))
+        # Use the caller's instance (including unsaved changes) for its own label.
+        siblings = [self if sibling.pk == self.pk else sibling for sibling in siblings]
+        if not any(sibling.pk == self.pk for sibling in siblings):
+            siblings.append(self)
+        for sibling in siblings:
+            sibling.social_account = self.social_account
+        counts = Counter(sibling.output_format for sibling in siblings)
+        label = base_name(self, counts)
+        if sum(base_name(sibling, counts).casefold() == label.casefold() for sibling in siblings) > 1:
+            # The output's identity, not its account, distinguishes colliding names.
+            return f"{label} · {str(self.pk)[:8]}"
+        return label
 
     @property
     def is_manual_output(self):

@@ -214,6 +214,7 @@ def test_migration_keeps_legacy_outputs_and_links_existing_work(workspace, user)
     from django.db.migrations.executor import MigrationExecutor
 
     account = create_manual_channel(workspace, "instagram", "Legacy channel")
+    other = create_manual_channel(workspace, "instagram", "Second legacy channel")
     targets_before = [
         ("composer", "0028_add_trash_actor"),
         ("jrc_production", "0014_board_property_preference"),
@@ -234,6 +235,9 @@ def test_migration_keeps_legacy_outputs_and_links_existing_work(workspace, user)
         reel = old_outputs.create(
             post=post, social_account_id=account.pk, output_format="short_form", platform_specific_caption="Old caption"
         )
+        second_reel = old_outputs.create(
+            post=post, social_account_id=other.pk, output_format="short_form", trashed_at=timezone.now()
+        )
         date = timezone.now()
         story = old_outputs.create(post=post, social_account_id=account.pk, output_format="story", scheduled_at=date)
         items = old.get_model("jrc_production", "ShotlistItem").objects
@@ -241,11 +245,22 @@ def test_migration_keeps_legacy_outputs_and_links_existing_work(workspace, user)
         snapshot = old.get_model("jrc_production", "ShotlistVersion").objects.create(
             post=post, output_format="short_form", number=1, content=[{"id": str(shot.pk), "text": shot.text}]
         )
+        comment = old.get_model("approvals", "PostComment").objects.create(
+            post=post, author_id=user.pk, body="Shared history", shotlist_version=snapshot
+        )
         queue = old.get_model("calendar", "Queue").objects.create(
             workspace_id=workspace.pk, social_account_id=account.pk, name="Legacy queue"
         )
         entry = old.get_model("calendar", "QueueEntry").objects.create(
             queue=queue, post=post, assigned_slot_datetime=date
+        )
+        ambiguous_post = old.get_model("composer", "Post").objects.create(
+            workspace_id=workspace.pk, author_id=user.pk, title="Ambiguous legacy post"
+        )
+        old_outputs.create(post=ambiguous_post, social_account_id=account.pk, output_format="short_form")
+        old_outputs.create(post=ambiguous_post, social_account_id=account.pk, output_format="story")
+        ambiguous_entry = old.get_model("calendar", "QueueEntry").objects.create(
+            queue=queue, post=ambiguous_post, assigned_slot_datetime=date + timedelta(days=2)
         )
     finally:
         MigrationExecutor(connection).migrate(targets_after)
@@ -257,8 +272,228 @@ def test_migration_keeps_legacy_outputs_and_links_existing_work(workspace, user)
     migrated = PlatformPost.objects.get(pk=reel.pk)
     assert migrated.output_number == 0 and migrated.display_name == "Reel"
     assert migrated.effective_caption == "Old caption"
-    assert ShotlistItem.objects.get(pk=shot.pk).platform_post_id == reel.pk
+    original_item = ShotlistItem.objects.get(pk=shot.pk)
+    assert original_item.platform_post_id is None and original_item.output_format == "legacy:short_form"
     migrated_snapshot = ShotlistVersion.objects.get(pk=snapshot.pk)
-    assert migrated_snapshot.platform_post_id == reel.pk and migrated_snapshot.content == snapshot.content
+    assert migrated_snapshot.platform_post_id is None and migrated_snapshot.content == snapshot.content
+    assert migrated_snapshot.output_format == "legacy:short_form"
+    migrated_post = Post.objects.get(pk=post.pk)
+    copies = [ShotlistItem.objects.get(platform_post_id=pk) for pk in (reel.pk, second_reel.pk)]
+    assert len({shot.pk, *(item.pk for item in copies)}) == 3
+    for copy in copies:
+        assert copy.text == shot.text
+        version = shotlist.current_version(migrated_post, str(copy.platform_post_id))
+        assert version.content[0]["id"] == str(copy.pk)
+    manage_output_trash(second_reel.pk, user, permanently=True)
+    assert PostComment.objects.filter(pk=comment.pk, shotlist_version_id=snapshot.pk).exists()
+    assert ShotlistVersion.objects.filter(pk=snapshot.pk).exists()
+    assert ShotlistItem.objects.filter(pk=copies[0].pk).exists()
     assert QueueEntry.objects.get(pk=entry.pk).platform_post_id == story.pk
+    unresolved = QueueEntry.objects.get(pk=ambiguous_entry.pk)
+    assert unresolved.platform_post_id is None and unresolved.needs_output_resolution
     assert BoardPropertyPreference.objects.get(pk=preference.pk).properties == preference.properties
+
+
+@pytest.mark.parametrize("remove_first", [False, True])
+def test_survivor_label_without_number_after_purge(workspace, user, remove_first):
+    account = create_manual_channel(workspace, "instagram", "Studio")
+    post = create_content(workspace, "Numbering", user, social_account_ids=[account.pk])
+    first = post.platform_posts.get()
+    second = add_content_channel(post, account.pk, user)
+    removed, kept = (first, second) if remove_first else (second, first)
+    kept.refresh_from_db()
+    number = kept.output_number
+    trash_output(removed, user)
+    assert kept.display_name == f"Reel {number}"
+    manage_output_trash(removed.pk, user, permanently=True)
+    kept.refresh_from_db()
+    assert kept.output_number == number
+    assert kept.display_name == "Reel"
+    new = add_content_channel(post, account.pk, user)
+    assert new.output_number != number
+    assert kept.display_name != new.display_name
+
+
+def test_output_labels_distinguish_custom_collisions(workspace, user):
+    from apps.jrc_production.detail_navigation import output_tabs
+
+    account = create_manual_channel(workspace, "instagram", "Studio")
+    post = create_content(workspace, "Names", user, social_account_ids=[account.pk])
+    first = post.platform_posts.get()
+    second = add_content_channel(post, account.pk, user)
+    for first_name, second_name in [("Teaser", "Teaser"), ("", "Reel 1")]:
+        rename_output(post, first.pk, user, first_name)
+        rename_output(post, second.pk, user, second_name)
+        outputs = list(post.platform_posts.all())
+        assert len({output.display_name for output in outputs}) == 2
+        assert len({row["label"] for row in script_output_sections(post)}) == 2
+        assert len({tab["format"] for tab in output_tabs(outputs, first, "caption", "")}) == 2
+
+
+def test_custom_format_name_cannot_bypass_duplicate_check(workspace):
+    account = create_manual_channel(workspace, "instagram", "Studio")
+    change_channel_format(account, "add_custom", None, name="Live")
+    key = next(key for key, label in channel_formats(account).items() if label == "Live")
+    for existing, label in [(key, "LIVE"), ("short_form", "reel")]:
+        with pytest.raises(ValidationError, match="already has"):
+            change_channel_format(account, "add_custom", existing, name=label)
+
+
+def test_unresolved_slot_never_follows_the_remaining_output(workspace, user):
+    from apps.calendar.models import Queue, QueueEntry
+    from apps.calendar.services import (
+        AmbiguousOutputError, entry_output, queue_entries_of, remove_from_queue,
+        reorder_queue, resolve_legacy_entry, reslot_to_next_available,
+    )
+
+    account = create_manual_channel(workspace, "instagram", "Studio")
+    queue = create_default_queue_and_slots(account) or Queue.objects.get(social_account=account)
+    post = create_content(workspace, "Legacy", user, social_account_ids=[account.pk])
+    first = post.platform_posts.get()
+    second = add_content_channel(post, account.pk, user, "story")
+    date = timezone.now() + timedelta(days=2)
+    entry = QueueEntry.objects.create(queue=queue, post=post, assigned_slot_datetime=date,
+                                     needs_output_resolution=True, position=5)
+    trash_output(first, user)
+    assert not queue_entries_of(second).filter(pk=entry.pk).exists()
+    for operation in (entry_output, remove_from_queue, reslot_to_next_available):
+        with pytest.raises(AmbiguousOutputError):
+            operation(entry)
+    reorder_queue(queue, [entry.pk])
+    entry.refresh_from_db()
+    assert (entry.platform_post_id, entry.assigned_slot_datetime, entry.position) == (None, date, 5)
+    manage_output_trash(first.pk, user)
+    assert not queue_entries_of(first).filter(pk=entry.pk).exists()
+    second.refresh_from_db()
+    assert second.scheduled_at is None
+    resolved = resolve_legacy_entry(entry, first, user)
+    assert resolved.platform_post_id == first.pk and not resolved.needs_output_resolution
+    assert resolved.assigned_slot_datetime == date
+
+
+def test_general_thumbnail_does_not_change_output_snapshots(workspace, user):
+    from apps.approvals.comments import section_key
+
+    account = create_manual_channel(workspace, "instagram", "Studio")
+    post = create_content(workspace, "Thumbnail", user, social_account_ids=[f"{account.pk}:post"])
+    output = post.platform_posts.get()
+    shotlist.add_item(post, user, "Scene", output_format=str(output.pk))
+    before = shotlist.current_version(post, str(output.pk))
+    comment = PostComment.objects.create(post=post, author=user, body="Scene", shotlist_version=before)
+    thumbnail = shotlist.ensure_thumbnail_item(post)
+    shotlist.update_item(post, thumbnail.pk, user, is_done=True)
+    general = shotlist.current_version(post, shotlist.GENERAL_KEY)
+    note = PostComment.objects.create(post=post, author=user, body="Photo", shotlist_version=general)
+    assert section_key(note) == ("shotlist", shotlist.GENERAL_KEY)
+    earlier = add_content_channel(post, account.pk, user, "story")
+    assert shotlist.current_version(post, str(output.pk)) == before
+    trash_output(earlier, user)
+    manage_output_trash(earlier.pk, user)
+    assert shotlist.current_version(post, str(output.pk)) == before
+    assert PostComment.objects.filter(pk=comment.pk, shotlist_version=before).exists()
+    assert [item.pk for item in shotlist.items_for(post, shotlist.GENERAL_KEY)] == [thumbnail.pk]
+
+
+def _script_heading(output):
+    return {"type": "heading", "attrs": {"level": 2, "outputId": str(output.pk)},
+            "content": [{"type": "text", "text": "Section"}]}
+
+
+def _script_doc(*blocks):
+    return {"type": "doc", "content": list(blocks)}
+
+
+def test_script_section_deletion_rejected_in_draft_and_autosave(workspace, user):
+    from apps.jrc_texts import services as texts
+
+    account = create_manual_channel(workspace, "instagram", "Studio")
+    post = create_content(workspace, "Script", user, social_account_ids=[account.pk])
+    first = post.platform_posts.get()
+    second = add_content_channel(post, account.pk, user)
+    paragraph = {"type": "paragraph", "content": [{"type": "text", "text": "Keep this"}]}
+    original = _script_doc(_script_heading(first), paragraph, _script_heading(second), paragraph)
+    document = texts.create_document(post.pk, user, content=original)
+    base = document.versions.get()
+    bad = _script_doc(_script_heading(first), paragraph, paragraph)
+    draft = texts.edit(base.pk, user)
+    for writer in (texts.update_draft, texts.save):
+        with pytest.raises(ValidationError, match="cannot be removed"):
+            writer(draft.pk, user, expected_revision=0, content=bad)
+    texts.discard(draft.pk, user, expected_revision=0)
+    with pytest.raises(ValidationError, match="cannot be removed"):
+        texts.autosave_text(post.pk, user, kind="script", content=bad, base_version_id=base.pk,
+                            revision=base.revision, device="test-device")
+    base.refresh_from_db()
+    assert len(base.content["content"]) == 4
+
+
+def test_script_rejects_foreign_duplicate_nested_and_concept_ids(workspace, user):
+    from apps.jrc_texts import services as texts
+
+    account = create_manual_channel(workspace, "instagram", "Studio")
+    post = create_content(workspace, "Script", user, social_account_ids=[account.pk])
+    output = post.platform_posts.get()
+    other = create_content(workspace, "Other", user, social_account_ids=[account.pk]).platform_posts.get()
+    for invalid in (_script_doc(_script_heading(other)),
+                    _script_doc(_script_heading(output), _script_heading(output)),
+                    _script_doc({"type": "blockquote", "content": [_script_heading(output)]})):
+        with pytest.raises(ValidationError):
+            texts.create_document(post.pk, user, content=invalid)
+        with pytest.raises(ValidationError):
+            texts.autosave_text(post.pk, user, kind="script", content=invalid,
+                                base_version_id=None, revision=0, device="test-device")
+    with pytest.raises(ValidationError):
+        texts.create_document(post.pk, user, kind="concept", content=_script_doc(_script_heading(output)))
+
+
+def test_current_script_projection_and_historical_version(workspace, user):
+    from apps.api.routers.content import _script_response
+    from apps.jrc_production.services import content_membership
+    from apps.jrc_texts import services as texts
+
+    account = create_manual_channel(workspace, "instagram", "Studio")
+    post = create_content(workspace, "Script", user, social_account_ids=[account.pk])
+    first = post.platform_posts.get()
+    document = texts.create_document(post.pk, user, content=_script_doc(_script_heading(first)))
+    saved = document.versions.get()
+    membership = content_membership(workspace, user)
+    second = add_content_channel(post, account.pk, user)
+    rename_output(post, first.pk, user, "Opening")
+    response = _script_response(post, membership)
+    assert "Opening" in response.markdown
+    assert set(response.output_headings.values()) == {first.pk, second.pk}
+    historical = _script_response(post, membership, saved.pk)
+    assert historical.markdown == saved.text
+    assert historical.output_headings == {0: first.pk}
+    trash_output(first, user)
+    response = _script_response(post, membership)
+    assert "(removed)" in response.markdown
+    assert first.pk in response.output_headings.values()
+    saved.refresh_from_db()
+    assert saved.content["content"][0]["content"][0]["text"] == "Section"
+
+
+@pytest.mark.parametrize("connected", [True, False])
+def test_custom_format_recurrence_keeps_manual_schedule(workspace, user, connected):
+    account = SocialAccount.objects.create(
+        workspace=workspace, platform="linkedin_personal", account_name="LinkedIn",
+        connection_status="connected" if connected else "disconnected",
+    )
+    # The format ID is sufficient to classify a manual output even on an OAuth channel.
+    source = create_content(workspace, "Manual recurring", user)
+    output = add_platform_post(source, account)
+    # Use the actual prefix from the format registry rather than assuming it.
+    from apps.composer.output_formats import CUSTOM_FORMAT_PREFIX
+    output.output_format = CUSTOM_FORMAT_PREFIX + "a" * 32
+    date = timezone.now() + timedelta(days=2)
+    output.status = "scheduled"
+    output.scheduled_at = date
+    output.save(update_fields=["output_format", "status", "scheduled_at"])
+    assert output.is_manual_output
+    source.scheduled_at = date
+    source.save(update_fields=["scheduled_at"])
+    RecurrenceRule.objects.create(post=source, frequency="daily", end_date=date.date() + timedelta(days=2))
+    assert generate_recurring_posts() > 0
+    for clone in Post.objects.filter(workspace=workspace).exclude(pk=source.pk):
+        copy = clone.platform_posts.get()
+        assert copy.is_manual_output and copy.status == "scheduled"

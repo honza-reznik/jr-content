@@ -143,6 +143,7 @@ def create_document(
     normalized, text = normalize_content(content=content, markdown=markdown, plain=format == "plain")
     if output_headings is not None:
         _assign_script_headings(document, normalized, output_headings)
+    _validate_output_sections(document, normalized)
     document.save()
     if initial_draft:
         start_draft(document.pk, user, source=source)
@@ -288,6 +289,89 @@ def _assign_script_headings(document, content, heading_ids, previous_ids=()):
     assign_output_headings(content, heading_ids, allowed.union(previous_ids))
 
 
+def _validate_output_sections(document, content, previous=None):
+    """Validate relationships, not just the syntactic editor schema.
+
+    Removed output IDs may survive only if they were already in a trusted base.
+    Deleting an output heading is not a text edit: without a dedicated confirmed
+    section-removal action it would silently reassign its following paragraphs.
+    """
+    previous_ids = set(output_heading_ids(previous or {}).values())
+    allowed = set()
+    if document.kind == TextDocument.Kind.SCRIPT:
+        allowed = {str(pk) for pk in PlatformPost.all_objects.filter(
+            post_id=document.post_id, social_account__workspace_id=document.post.workspace_id,
+        ).values_list("pk", flat=True)} | previous_ids
+    seen = set()
+
+    def visit(node, depth):
+        output_id = (node.get("attrs") or {}).get("outputId")
+        if output_id:
+            if (depth != 1 or node.get("type") != "heading" or
+                    output_id not in allowed or output_id in seen):
+                raise ValidationError("Choose distinct top-level headings for outputs of this script.")
+            seen.add(output_id)
+        for child in node.get("content", []):
+            visit(child, depth + 1)
+
+    visit(content, 0)
+    if previous_ids - seen:
+        raise ValidationError("Output sections cannot be removed while editing the script.")
+
+
+def project_script(post, content, *, include_trashed=False):
+    """Project current section labels without modifying saved versions.
+
+    Plain Markdown and historical untagged headings are kept. Only unambiguous
+    exact legacy headings are adopted, never guessed between multiple outputs.
+    """
+    from copy import deepcopy
+
+    content = deepcopy(content or {"type": "doc", "content": [{"type": "paragraph"}]})
+    outputs = script_output_sections(post, include_trashed=include_trashed)
+    blocks = content.get("content", [])
+    tagged = set(output_heading_ids(content).values())
+    candidates = {}
+    for row in outputs:
+        if row["id"] not in tagged:
+            for title in set([row["label"], row["legacyLabel"]]) - {""}:
+                candidates.setdefault(title, []).append(row["id"])
+
+    def title(node):
+        return "".join(child.get("text", "") for child in node.get("content", []))
+
+    def heading(output_id, label):
+        return {"type": "heading", "attrs": {"level": 2, "outputId": output_id},
+                "content": [{"type": "text", "text": label}]}
+
+    introduction = []
+    sections = {}
+    section = introduction
+    for block in blocks:
+        if block.get("type") == "heading":
+            attrs = block.get("attrs", {})
+            output_id = attrs.get("outputId")
+            matches = candidates.get(title(block).strip(), [])
+            if not output_id and attrs.get("level") == 2 and len(matches) == 1:
+                output_id = matches[0]
+            if output_id and output_id not in sections:
+                section = [block]
+                sections[output_id] = section
+                continue
+        section.append(block)
+    current = []
+    for row in outputs:
+        _, *body = sections.pop(row["id"], [None])
+        current.extend([heading(row["id"], row["label"]), *(body or [{"type": "paragraph"}])])
+    for output_id, (original, *body) in sections.items():
+        label = re.sub(r" \((in Trash|removed)\)$", "", title(original))
+        current.extend([heading(output_id, f"{label} (removed)"), *body])
+    if current and len(introduction) == 1 and introduction[0].get("type") == "paragraph" and not introduction[0].get("content"):
+        introduction = []
+    content["content"] = (introduction + current) or [{"type": "paragraph"}]
+    return content
+
+
 def _set_content(draft, content, markdown, output_headings=None):
     normalized, text = normalize_content(
         content=content, markdown=markdown, plain=draft.document.format == TextDocument.Format.PLAIN
@@ -298,7 +382,12 @@ def _set_content(draft, content, markdown, output_headings=None):
         if text == draft.text:
             normalized = draft.content
         elif output_heading_ids(draft.content):
-            raise ValidationError("Include output_headings when editing Markdown with output sections.")
+            _, projected_text = normalize_content(content=project_script(draft.document.post, draft.content))
+            if text == projected_text:
+                normalized, text = draft.content, draft.text
+            else:
+                raise ValidationError("Include output_headings when editing Markdown with output sections.")
+    _validate_output_sections(draft.document, normalized, draft.content)
     draft.content, draft.text = normalized, text
     draft.revision += 1
     draft.draft_heartbeat_at = timezone.now()
@@ -521,6 +610,7 @@ def _autosave(document, user, *, content, text, base_version_id, revision, devic
         reference = base.content
     else:
         reference, _ = normalize_content(markdown="", plain=document.format == TextDocument.Format.PLAIN)
+    _validate_output_sections(document, content, reference)
     if content == reference:
         return AutosaveResult(base, False, False, concurrent, [])
     if latest is not None and latest.content == content and latest.created_by_id == user.pk and latest.device == device:

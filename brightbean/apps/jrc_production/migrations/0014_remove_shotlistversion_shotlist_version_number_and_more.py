@@ -17,11 +17,37 @@ def assign_shotlists_to_outputs(apps, schema_editor):
         choices = output.filter(post_id=post_id).order_by(F("trashed_at").asc(nulls_first=True), "created_at", "pk")
         if format_key:
             choices = choices.filter(output_format=format_key)
-        target = choices.first()
-        if target is None:
+        targets = list(choices)
+        if not targets:
             continue
-        fields = {"platform_post_id": target.pk, "output_format": target.output_format}
         legacy = {"post_id": post_id, "platform_post__isnull": True, "output_format": format_key}
+        if len(targets) > 1:
+            # Keep original item/version IDs and comment links in a post-level
+            # archive. Each output gets its own editable copy of the current list.
+            archive_key = "legacy:" + format_key
+            original_items = list(items.filter(**legacy, kind="item"))
+            items.filter(**legacy, kind="item").update(output_format=archive_key)
+            versions.filter(**legacy).update(output_format=archive_key)
+            for target in targets:
+                for item in original_items:
+                    items.create(
+                        post_id=post_id, platform_post_id=target.pk, output_format=target.output_format,
+                        kind=item.kind, text=item.text, note=item.note, is_done=item.is_done,
+                        position=item.position, created_by_id=item.created_by_id, updated_by_id=item.updated_by_id,
+                    )
+                current = list(items.filter(platform_post_id=target.pk).order_by("position", "created_at", "pk"))
+                if current:
+                    last = versions.filter(platform_post_id=target.pk).aggregate(last=Max("number"))["last"] or 0
+                    versions.create(
+                        post_id=post_id, platform_post_id=target.pk, output_format=target.output_format,
+                        number=last + 1, content=[
+                            {"id": str(item.pk), "text": item.text, "note": item.note, "done": item.is_done}
+                            for item in current
+                        ],
+                    )
+            continue
+        target = targets[0]
+        fields = {"platform_post_id": target.pk, "output_format": target.output_format}
         offset = versions.filter(platform_post_id=target.pk).aggregate(last=Max("number"))["last"] or 0
         items.filter(**legacy, kind="item").update(**fields)
         versions.filter(**legacy).update(**fields, number=F("number") + offset)

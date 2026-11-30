@@ -121,8 +121,10 @@ def test_script_tool_reorders_output_sections_by_id(owner_client, owner):
             },
         )
     )
-    assert updated["output_headings"] == changed
-    assert "## Post\n\nSecond" in updated["markdown"]
+    assert updated["output_headings"] == original
+    historical = _result(_call(owner_client, "jrc_get_script", {**args, "version_id": updated["version"]["id"]}))
+    assert historical["output_headings"] == changed
+    assert "## Post\n\nSecond" in historical["markdown"]
 
 
 def test_shotlist_comment_tools_respect_the_keys_channel_scope(owner_client, owner):

@@ -122,6 +122,7 @@ class QueueEntry(models.Model):
     platform_post = models.ForeignKey(
         "composer.PlatformPost", on_delete=models.CASCADE, null=True, blank=True, related_name="queue_entries"
     )
+    needs_output_resolution = models.BooleanField(default=False)
     position = models.PositiveIntegerField(default=0)
     assigned_slot_datetime = models.DateTimeField(
         null=True,

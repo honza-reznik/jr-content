@@ -428,7 +428,9 @@ def version_section(text_version, shotlist_version, image_version=None, thumbnai
     if text_version:
         return (text_version.document.kind, str(text_version.document_id))
     if shotlist_version:
-        return ("shotlist", str(shotlist_version.platform_post_id or shotlist_version.output_format))
+        from apps.jrc_production.shotlist import list_key
+
+        return ("shotlist", list_key(shotlist_version))
     if thumbnail_version:
         return ("thumbnails", str(thumbnail_version.pk))
     return ("discussion", "")
@@ -450,7 +452,7 @@ def comment_url(comment):
         if section == "caption":
             query["output"] = str(comment.text_version.document.platform_post_id)
     if comment.shotlist_version_id:
-        query["format"] = str(comment.shotlist_version.platform_post_id or comment.shotlist_version.output_format)
+        query["format"] = section_key(comment)[1]
     if comment.image_version_id:
         query["version"] = str(comment.image_version_id)
         query["item"] = str(comment.image_version.item_id)

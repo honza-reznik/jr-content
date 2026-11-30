@@ -57,7 +57,11 @@ def change_channel_format(account, action, value, *, allows_images=None, confirm
         if not name or len(name) > 100:
             raise ValidationError("Enter a format name of 1–100 characters.")
         names = {**formats_for(account.platform), **channel_formats(profile.social_account)}
-        if any(label.casefold() == name.casefold() for key, label in names.items() if key != value):
+        if any(
+            label.casefold() == name.casefold()
+            for key, label in names.items()
+            if action != "rename_custom" or key != value
+        ):
             raise ValidationError("This channel already has a format with that name.")
         if action == "add_custom":
             rows.append(

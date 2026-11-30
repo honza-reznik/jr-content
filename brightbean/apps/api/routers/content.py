@@ -48,7 +48,7 @@ from apps.jrc_production.services import (
     rename_output,
 )
 from apps.jrc_texts import services as text_services
-from apps.jrc_texts.content import MAX_CONTENT_BYTES, output_heading_ids
+from apps.jrc_texts.content import MAX_CONTENT_BYTES, normalize_content, output_heading_ids
 from apps.jrc_texts.models import TextDocument, TextVersion
 from apps.members.permissions import content_delete_blocker
 
@@ -205,17 +205,23 @@ def _script_response(post, membership, selected_id=None, *, kind=TextDocument.Ki
             raise Http404()
     elif versions:
         shown = versions[0]
+    content = shown.content if shown else None
+    markdown = shown.text if shown else None
+    if kind == TextDocument.Kind.SCRIPT and selected_id is None:
+        projected = text_services.project_script(post, content)
+        if shown or output_heading_ids(projected):
+            content, markdown = normalize_content(content=projected)
     return ScriptResponse(
         post_id=post.pk,
         can_edit=text_services.can_edit_text(post, membership),
         version=_version_info(shown) if shown else None,
-        markdown=shown.text if shown else None,
+        markdown=markdown,
         versions=[_version_info(v) for v in versions],
-        output_headings=output_heading_ids(shown.content) if shown and kind == TextDocument.Kind.SCRIPT else {},
+        output_headings=output_heading_ids(content) if content and kind == TextDocument.Kind.SCRIPT else {},
         output_sections=[
             ScriptOutputSection(id=row["id"], label=row["label"]) for row in text_services.script_output_sections(post)
         ]
-        if kind == TextDocument.Kind.SCRIPT
+        if kind == TextDocument.Kind.SCRIPT and selected_id is None
         else [],
     )
 

@@ -1,9 +1,10 @@
-import { Editor } from '@tiptap/core'
+import { Editor, Extension } from '@tiptap/core'
+import { Plugin } from '@tiptap/pm/state'
 import { Placeholder } from '@tiptap/extensions'
 import { editorExtensions } from './extensions.mjs'
 import { renderVersions as versionTiles, compareVersions, syncVersionComments, versionLabel, versionDate as date } from './version-controls.mjs'
 import { mountCaptions } from './captions.mjs'
-import { syncOutputSections } from './output-sections.mjs'
+import { preservesOutputBoundaries, syncOutputSections } from './output-sections.mjs'
 
 // Script and Concept tabs (P1-B08). P2-B08: the text is edited right in place and saves automatically
 // (window.jrcAutosave, jrc_production/autosave.js); the server applies the version rule: the first edit
@@ -26,6 +27,18 @@ function mount(panel) {
   const editable = () => !!state?.can_edit && !selected && !busy && !destroyed
   const sections = panel.querySelector('#script-sections')
   const outputs = sections ? JSON.parse(panel.querySelector('#script-output-data').textContent) : []
+  let loadingDocument = false
+  const ProtectSections = Extension.create({
+    name: 'protectOutputSections',
+    addProseMirrorPlugins() {
+      return [new Plugin({
+        filterTransaction(tr, state) {
+          if (loadingDocument || !tr.docChanged) return true
+          return preservesOutputBoundaries(tr, state)
+        },
+      })]
+    },
+  })
   // Created before the editor: TipTap may report its first transaction while being constructed.
   const saver = autosave.create({
     root: panel,
@@ -33,7 +46,7 @@ function mount(panel) {
     async send() {
       const result = await autosave.postJSON(panel.dataset.url, {
         action: 'autosave', base, revision, device,
-        content: sections ? syncOutputSections(editor.getJSON(), outputs) : editor.getJSON(),
+        content: editor.getJSON(),
       }, panel)
       const saved = result.saved || {}
       if (saved.version) { base = saved.version.id; revision = saved.version.revision }
@@ -48,7 +61,7 @@ function mount(panel) {
   })
   const editor = new Editor({
     element: $('editor'),
-    extensions: [...editorExtensions(), Placeholder.configure({ placeholder: panel.dataset.empty || `Write the ${noun}…` })],
+    extensions: [...editorExtensions(), ...(sections ? [ProtectSections] : []), Placeholder.configure({ placeholder: panel.dataset.empty || `Write the ${noun}…` })],
     content: empty,
     editable: false,
     editorProps: { attributes: { role: 'textbox', 'aria-label': `${Noun} text`, 'aria-multiline': 'true' } },
@@ -184,7 +197,10 @@ function mount(panel) {
     base = latest ? latest.id : null
     revision = latest ? latest.revision : 0
     const content = state.shown?.content || empty
-    editor.commands.setContent(sections ? syncOutputSections(content, outputs) : content, { emitUpdate: false })
+    loadingDocument = true
+    try {
+      editor.commands.setContent(sections && !selected ? syncOutputSections(content, outputs) : content, { emitUpdate: false })
+    } finally { loadingDocument = false }
     $('editor').setAttribute('aria-busy', 'false')
     $('message').textContent = selected ? 'Reading an older saved version. Choose “Back to latest” to keep editing.'
       : (state.can_edit ? 'Click in the text to edit. Changes save automatically.' : 'Read only. You can browse saved versions.')

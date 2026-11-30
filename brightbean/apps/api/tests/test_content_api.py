@@ -794,7 +794,9 @@ def test_script_markdown_edit_preserves_output_heading_identity(key, content, us
     new_ids = {"0": str(second.pk), "1": str(first.pk)}
     edited = api(key, "post", path, {**edit, "output_headings": new_ids})
     assert edited.status_code == 201, edited.content
-    assert edited.json()["output_headings"] == new_ids
+    assert edited.json()["output_headings"] == first_ids
+    historical = api(key, "get", f"{path}?version={edited.json()['version']['id']}")
+    assert historical.json()["output_headings"] == new_ids
     saved = TextVersion.objects.get(pk=edited.json()["version"]["id"])
     assert [node["content"][0]["text"] for node in saved.content["content"]] == [
         "Reel",
