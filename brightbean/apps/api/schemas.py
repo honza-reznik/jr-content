@@ -266,9 +266,7 @@ class UpdatePostRequest(Schema):
     )
     proposed_publish_at: dt.datetime | None = Field(
         None,
-        description=(
-            "Set the content's Target date (UTC), or clear it with null. Outputs keep their own dates."
-        ),
+        description=("Set the content's Target date (UTC), or clear it with null. Outputs keep their own dates."),
     )
 
 

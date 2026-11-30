@@ -127,10 +127,10 @@ def test_board_and_calendar_load_item_counts_in_bulk(client, output, setup, user
     from apps.composer.models import Post
 
     for index in range(12):
-        post = Post.objects.create(
-            workspace=setup.workspace, author=user, title=f"Bulk {index}", proposed_publish_at=timezone.now()
+        post = Post.objects.create(workspace=setup.workspace, author=user, title=f"Bulk {index}")
+        variant = PlatformPost.objects.create(
+            post=post, social_account=output.social_account, proposed_publish_at=timezone.now()
         )
-        variant = PlatformPost.objects.create(post=post, social_account=output.social_account)
         ContentItem.objects.create(platform_post=variant, kind="image", position=1)
         ContentItem.objects.create(platform_post=variant, kind="image", position=2)
         ContentItem.objects.create(platform_post=variant, kind="image", position=3, trashed_at=timezone.now())

@@ -274,6 +274,7 @@ def _sort_cards(cards, *, newest_first=False):
         dated.sort(key=lambda card: card["date"], reverse=True)
         return dated + [card for card in cards if not card["date"]]
     cards.sort(key=lambda card: (card["post"].created_at, str(card["post"].pk)))
+
     def sort_date(card):
         return card.get("upcoming_date") if card.get("stage") == PipelineStage.READY else card["date"]
 
@@ -706,7 +707,7 @@ def _target_date_context(post, membership):
     can_edit = may_edit_shared_proposal(post, membership)
     return {
         "can_edit_proposal": can_edit,
-        "can_clear_proposal": can_edit and not is_client(membership),
+        "can_clear_proposal": can_edit and not is_client(membership) and post.proposed_publish_at is not None,
         "show_target_date": shows_target_date(post),
     }
 
@@ -829,7 +830,10 @@ def content_detail(request, workspace_id, post_id):
         Post.objects.filter(workspace=workspace)
         .select_related("workspace", "author", "jrc_production__stage_changed_by")
         .prefetch_related(
-            Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel"))
+            Prefetch(
+                "platform_posts",
+                queryset=PlatformPost.objects.select_related("social_account__jrc_channel", "jrc_publication"),
+            )
         ),
         pk=post_id,
     )
@@ -1255,7 +1259,6 @@ def content_detail(request, workspace_id, post_id):
         )
     publish_channels = []
     can_publish = can_publish_directly(membership)
-    client_role = is_client(membership)
     # P2-B48 (JRC-91, AK2): the content's optional Target date, shown when set or without outputs.
     if active_tab == "publish":
         from apps.jrc_video.presentation import content_outputs
@@ -1459,7 +1462,7 @@ def _output_date_tags(post, membership):
     """P2-B48 (JRC-91, AK1): each output tag's date and state, and which date change it offers.
 
     The same rights as a calendar drop and the Publish date (``drop_refusal``): a dated output changes
-    its date, an undated one gets a first proposed date ("No date"); published outputs keep theirs.
+    its date, an undated one gets a first proposed date. Manual publications can be corrected.
     """
     tags = []
     for row in content_output_dates(post):
@@ -1533,7 +1536,12 @@ def channels(request, workspace_id, post_id):
         status, message = 400, " ".join(exc.messages)
     except PermissionDenied as exc:
         status, message = 403, str(exc) or "You cannot change channels for this content."
-    post = Post.objects.prefetch_related("platform_posts__social_account__jrc_channel").get(pk=post.pk)
+    post = Post.objects.prefetch_related(
+        Prefetch(
+            "platform_posts",
+            queryset=PlatformPost.objects.select_related("social_account__jrc_channel", "jrc_publication"),
+        )
+    ).get(pk=post.pk)
     detail_url = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.pk, "post_id": post.pk})
     html = render_to_string(
         "jrc_production/_channel_tags.html",

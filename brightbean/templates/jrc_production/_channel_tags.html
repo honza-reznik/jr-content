@@ -12,7 +12,7 @@ Without JavaScript the same forms post to the detail page (action add_channel / 
         {% timezone workspace.effective_timezone %}
         {% if tag.action %}
         <details class="channel-tag-date">
-            <summary title="{% if date.at %}Change date{% else %}Set date{% endif %}">{% include "jrc_production/_output_date_text.html" %}</summary>
+            <summary title="{% if date.at %}Change date{% else %}Set date{% endif %}"><span class="sr-only">{{ platform_post.output_title }} · </span>{% include "jrc_production/_output_date_text.html" %}</summary>
             <form method="post" action="{{ detail_url }}{{ detail_tab_query }}" data-output-date-form>
                 {% csrf_token %}<input type="hidden" name="action" value="{{ tag.action }}"><input type="hidden" name="platform_post" value="{{ platform_post.id }}"><input type="hidden" name="from_header" value="1"><input type="hidden" name="date_revision" value="{{ tag.revision }}">
                 <label>{{ platform_post.output_title }} <input type="datetime-local" name="scheduled_at" required value="{{ date.at|date:'Y-m-d\TH:i' }}"></label>

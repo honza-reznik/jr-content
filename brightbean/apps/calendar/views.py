@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Count, Exists, OuterRef, Prefetch, Q, QuerySet
+from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q, QuerySet
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
@@ -275,6 +275,7 @@ def _get_filtered_platform_posts(workspace, request):
 
 def _channel_less_calendar_rows(workspace, request, first_date, last_date):
     from django.db.models.functions import Coalesce
+
     """Render a dated idea without inventing a persisted channel copy or a publication slot."""
 
     posts = (
@@ -1636,7 +1637,6 @@ def bulk_platform_action(request, workspace_id):
     action would leave parents whose ``scheduled_at`` aggregate points at
     children that no longer exist.
     """
-    from django.db.models import F
     from django.utils import timezone as _tz
 
     from apps.composer.services import (
@@ -2056,7 +2056,6 @@ def queue_create(request, workspace_id):
 @login_required
 def queue_detail(request, workspace_id, queue_id):
     """Show queue entries in order with drag-to-reorder."""
-    from django.db.models import F
 
     workspace = _get_workspace(request, workspace_id)
     queue = get_object_or_404(

@@ -1,5 +1,4 @@
 from django import forms
-from django.utils import timezone
 
 
 class ProposedDateForm(forms.Form):
@@ -15,9 +14,3 @@ class PublicationDateForm(forms.Form):
             attrs={"type": "datetime-local", "class": "rounded-lg border border-stone-300 px-3 py-2 w-full"},
         ),
     )
-
-    def clean_scheduled_at(self):
-        value = self.cleaned_data["scheduled_at"]
-        if value <= timezone.now():
-            raise forms.ValidationError("Choose a future publication date and time.")
-        return value

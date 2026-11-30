@@ -266,7 +266,7 @@ class Post(models.Model):
         related_name="posts",
     )
 
-    # Scheduling (default when a PlatformPost doesn't set its own scheduled_at)
+    # Cache of the earliest output schedule; also stores legacy channel-less plans.
     scheduled_at = models.DateTimeField(blank=True, null=True, db_index=True)
     published_at = models.DateTimeField(blank=True, null=True)
 
@@ -581,7 +581,7 @@ class PlatformPost(models.Model):
         blank=True,
         null=True,
         db_index=True,
-        help_text="Per-platform scheduled publish time. NULL falls back to Post.scheduled_at.",
+        help_text="Scheduled publication time for this output.",
     )
     retry_count = models.PositiveIntegerField(default=0)
     next_retry_at = models.DateTimeField(blank=True, null=True)

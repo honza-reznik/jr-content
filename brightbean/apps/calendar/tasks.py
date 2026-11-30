@@ -110,8 +110,12 @@ def generate_recurring_posts():
                     # or board can have gone since. A clone that can only fail is
                     # left as a draft at its date: still on the calendar to fix,
                     # but not handed to the publisher.
-                    blocked = None if pp.is_manual_output else publish_blocker(
-                        pp.social_account, media_types=media_types, platform_extra=pp.platform_extra
+                    blocked = (
+                        None
+                        if pp.is_manual_output
+                        else publish_blocker(
+                            pp.social_account, media_types=media_types, platform_extra=pp.platform_extra
+                        )
                     )
                     if blocked:
                         logger.warning(

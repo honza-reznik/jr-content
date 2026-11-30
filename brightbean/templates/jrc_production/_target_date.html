@@ -1,4 +1,4 @@
-<div data-target-date{% if not show_target_date %} hidden{% endif %}>{% with timing=post.target_timing %}{% timezone workspace.effective_timezone %}
+{% load tz %}<div data-target-date{% if not show_target_date %} hidden{% endif %}>{% with timing=post.target_timing %}{% timezone workspace.effective_timezone %}
                 {% if can_edit_proposal %}
                 <form method="post" data-proposal-form action="{% url 'jrc_production:proposed_date' workspace_id=workspace.id post_id=post.id %}">{% csrf_token %}
                     <label for="content-proposed-date" class="block text-xs text-stone-500">Target date</label>

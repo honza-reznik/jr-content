@@ -9,6 +9,7 @@ from django.utils import timezone
 from apps.calendar.models import QueueEntry
 from apps.calendar.services import create_default_queue_and_slots, repair_future_published_scheduled_at
 from apps.composer.models import PlatformPost, Post
+from apps.composer.services import add_platform_post
 from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production.models import ManualPublication
 from apps.jrc_production.services import create_content
@@ -209,12 +210,11 @@ def test_client_changes_existing_output_date_without_changing_workflow(
     tag_action = "change_output_date" if status == "scheduled" else "change_proposed_output_date"
     assert f'name="action" value="{tag_action}"' in response.content.decode()
     # No Target date: the client can neither set nor see one on content with outputs.
-    assert not response.context["can_edit_proposal"] and b"data-target-date" not in response.content
+    assert not response.context["can_edit_proposal"] and b"data-target-date hidden" in response.content
     header = reverse("jrc_production:proposed_date", args=[workspace.pk, post.pk])
     assert client.post(header, {"proposed_publish_at": new.strftime("%Y-%m-%dT%H:%M")}).status_code == 403
     sibling = PlatformPost.objects.get(pk=sibling.pk)
-    # A draft sibling still shows the content's schedule cache (``Post.scheduled_at``), never a Target date.
-    assert sibling.publication_timing.at == (old if status == "scheduled" else None)
+    assert sibling.publication_timing.at is None
 
     data = {"platform_post": reel.pk, "scheduled_at": "2035-05-11T13:30"}
     publish = f"{detail}?tab=publish&output={reel.pk}"
@@ -386,7 +386,7 @@ def test_client_cannot_change_ineligible_dates(client, workspace, outputs, block
 @pytest.mark.parametrize(
     ("status", "has_stale_proposal"), [("draft", False), ("scheduled", False), ("scheduled", True)]
 )
-def test_move_a_committed_output_keeps_the_inherited_date_of_its_sibling(
+def test_move_and_undo_a_committed_output_leave_the_siblings_own_date(
     client, workspace, user, outputs, status, has_stale_proposal
 ):
     post, reel, sibling = outputs
@@ -401,20 +401,25 @@ def test_move_a_committed_output_keeps_the_inherited_date_of_its_sibling(
     sibling.save(update_fields=["status", "proposed_publish_at"])
     post.scheduled_at = old
     post.save(update_fields=["scheduled_at"])
+    target = datetime(2035, 5, 12, 9, tzinfo=ZoneInfo("UTC"))
+    Post.objects.filter(pk=post.pk).update(proposed_publish_at=target)
     client.force_login(user)
-    response = client.post(
-        reverse("calendar:reschedule", args=[workspace.pk]),
-        {"platform_post_id": reel.pk, "new_datetime": new.isoformat(), "date_only": "1"},
-    )
-    assert response.status_code == 204
+    url = reverse("calendar:reschedule", args=[workspace.pk])
+    fields = {"platform_post_id": reel.pk, "date_only": "1"}
+    response = client.post(url, {**fields, "new_datetime": new.isoformat(), "with_undo": "1"})
+    assert response.status_code == 200
+    reel.refresh_from_db()
+    assert reel.scheduled_at == new and reel.status == "scheduled"
+    third = add_platform_post(post, create_manual_channel(workspace, "custom", "Third"))
+    undone = client.post(url, {**fields, "action": "undo_date", "token": response.json()["undo"]})
+    assert undone.status_code == 200
     reel.refresh_from_db()
     sibling.refresh_from_db()
-    assert reel.scheduled_at == new and reel.status == "scheduled"
-    assert sibling.status == status
-    if status == "scheduled":
-        assert sibling.scheduled_at == old and sibling.proposed_publish_at is None
-    else:
-        assert sibling.proposed_publish_at == old and sibling.scheduled_at is None
+    post.refresh_from_db()
+    assert reel.scheduled_at == old and post.scheduled_at == old and post.proposed_publish_at == target
+    assert sibling.status == status and sibling.scheduled_at is None
+    assert sibling.proposed_publish_at == (old + timedelta(days=1) if has_stale_proposal else None)
+    assert third.publication_timing.at is None
 
 
 @pytest.mark.django_db
@@ -448,7 +453,7 @@ def test_move_all_committed_outputs_updates_content_immediately(client, workspac
 
 
 @pytest.mark.django_db
-def test_inherited_schedule_appears_as_a_proposal_for_a_draft(client, workspace, user, outputs):
+def test_scheduled_output_does_not_appear_as_a_proposal_for_an_undated_draft(client, workspace, user, outputs):
     post, reel, sibling = outputs
     when = datetime(2035, 5, 8, 9, tzinfo=ZoneInfo("UTC"))
     reel.status = "scheduled"
@@ -459,14 +464,15 @@ def test_inherited_schedule_appears_as_a_proposal_for_a_draft(client, workspace,
     client.force_login(user)
 
     drafts = client.get(reverse("calendar:publish_tab_drafts", args=[workspace.pk]))
-    assert b"Proposed Publishing" in drafts.content
+    assert b"Proposed Publishing" not in drafts.content
     assert b"Scheduled publication" not in drafts.content
     detail = client.get(reverse("jrc_production:content_detail", args=[workspace.pk, post.pk]), {"tab": "publish"})
     channels = {item["variant"].pk: item for item in detail.context["publish_channels"]}
-    assert channels[reel.pk]["scheduled_at"] == channels[sibling.pk]["scheduled_at"] == when
+    assert channels[reel.pk]["scheduled_at"] == when
+    assert channels[sibling.pk]["scheduled_at"] is None
     assert not channels[reel.pk]["proposed_date"]
-    assert channels[sibling.pk]["proposed_date"]
-    assert b'value="change_proposed_output_date"' in detail.content
+    assert not channels[sibling.pk]["proposed_date"]
+    assert b'value="propose_output_date"' in detail.content
 
 
 @pytest.mark.django_db
@@ -616,6 +622,9 @@ def test_published_output_can_correct_its_past_publication_date_and_undo(client,
     assert reel.scheduled_at is None
     assert f'data-platform-post-id="{reel.pk}"' not in day_page(initial.date())
     assert f'data-output-date="{corrected:%Y-%m-%dT%H:%M}"' in day_page(corrected.date())
+    detail = client.get(reverse("jrc_production:content_detail", args=[workspace.pk, post.pk]))
+    tag = next(tag for tag in detail.context["output_date_tags"] if tag["output"].pk == reel.pk)
+    assert tag["date"].at == corrected and tag["action"] == "change_output_date"
 
     undone = client.post(
         url,
@@ -706,38 +715,29 @@ def _publish(output, when):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("matching_schedule", [False, True])
-def test_client_header_links_only_to_an_editable_plan_matching_the_displayed_date(
-    client, workspace, user, outputs, matching_schedule
-):
+def test_client_header_offers_each_editable_date_by_output(client, workspace, user, outputs):
     post, published, scheduled = outputs
     WorkspaceMembership.objects.filter(workspace=workspace, user=user).update(workspace_role="client")
     client.force_login(user)
     actual = timezone.now() - timedelta(days=1)
     old_plan = actual - timedelta(hours=3)
+    future = timezone.now() + timedelta(days=3)
     _publish(published, actual)
     published.scheduled_at = old_plan
     published.save(update_fields=["scheduled_at"])
     scheduled.status = PlatformPost.Status.SCHEDULED
-    scheduled.scheduled_at = old_plan if matching_schedule else timezone.now() + timedelta(days=3)
+    scheduled.scheduled_at = future
     scheduled.save(update_fields=["status", "scheduled_at"])
 
     detail = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
     header = client.get(detail, {"tab": "publish", "output": published.pk})
-    assert header.status_code == 200
-    assert header.context["post"].publication_timing.at == old_plan
-    assert b"Correct publication date" in header.content
-    link = header.context["change_date_url"]
-    if matching_schedule:
-        assert f"output={scheduled.pk}&change_date=1#publication-date-{scheduled.pk}" in link
-        header = client.get(detail + link)
-        assert header.status_code == 200
-    else:
-        assert link == ""
+    assert header.status_code == 200 and b"Correct publication date" in header.content
+    tags = {tag["output"].pk: tag for tag in header.context["output_date_tags"]}
+    assert tags[published.pk]["date"].at == actual and tags[published.pk]["action"] == "change_output_date"
+    assert tags[scheduled.pk]["date"].at == future and tags[scheduled.pk]["action"] == "change_output_date"
     rows = {item["variant"].pk: item for item in header.context["publish_channels"]}
-    assert rows[scheduled.pk]["date_open"] == matching_schedule
-    assert rows[published.pk]["published"] and not rows[published.pk]["date_open"]
-    assert rows[published.pk]["date_action"] == "change_output_date"
+    assert not rows[scheduled.pk]["date_open"]
+    assert rows[published.pk]["published"] and rows[published.pk]["date_action"] == "change_output_date"
 
 
 @pytest.mark.django_db
@@ -931,7 +931,7 @@ def test_calendar_dates_are_shared_with_the_board_and_detail_and_can_be_cleared(
     card = next(card for column in board.context["columns"] for card in column["cards"] if card["post"] == post)
     assert card["date"] == earlier and card["date_label"] == "Proposed" and card["date_more"] == 1
     detail = client.get(detail_url, {"tab": "publish"})
-    assert b'id="content-proposed-date"' not in detail.content  # no Target date set
+    assert b"data-target-date hidden" in detail.content  # no Target date set
     tags = {tag["output"].pk: tag["date"].at for tag in detail.context["output_date_tags"]}
     assert tags == {reel.pk: earlier, sibling.pk: initial}
     assert {item["variant"].pk: item["scheduled_at"] for item in detail.context["publish_channels"]} == {
@@ -1052,8 +1052,8 @@ def test_undo_calendar_move_restores_the_output_date_and_rejects_a_stale_move(cl
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("scheduled", [False, True])
-def test_undo_restores_the_date_of_an_output_in_trash(client, workspace, user, outputs, scheduled):
-    """P2-B45: moving every active output clears the proposals in Trash; Undo brings them back."""
+def test_move_and_undo_keep_the_date_of_an_output_in_trash(client, workspace, user, outputs, scheduled):
+    """A move and its undo are confined to active selected outputs."""
     _, reel, sibling = outputs
     old = datetime(2035, 5, 8, 9, tzinfo=ZoneInfo("UTC"))
     new = datetime(2035, 5, 10, 9, tzinfo=ZoneInfo("UTC"))
@@ -1075,8 +1075,7 @@ def test_undo_restores_the_date_of_an_output_in_trash(client, workspace, user, o
     sibling.refresh_from_db()
     reel.refresh_from_db()
     assert reel.publication_timing.at == new
-    if scheduled:
-        assert sibling.proposed_publish_at is None
+    assert sibling.proposed_publish_at == old
 
     undone = client.post(url, {**common, "action": "undo_date", "token": moved.json()["undo"]})
     assert undone.status_code == 200, undone.content

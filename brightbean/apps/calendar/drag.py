@@ -6,7 +6,7 @@ calendar never offers a drag the server refuses.
 
 from datetime import UTC, datetime
 
-from django.db.models import Case, F, When
+from django.db.models import Case, When
 from django.db.models.functions import Coalesce
 
 from apps.composer.models import PlatformPost

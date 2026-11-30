@@ -1613,6 +1613,8 @@ def transition_platform_post(request, workspace_id, post_id, platform_post_id):
             return JsonResponse({"error": str(exc)}, status=400)
 
     scheduled_at = pp.scheduled_at or pp.proposed_publish_at
+    if target == PlatformPost.Status.SCHEDULED and scheduled_at is None:
+        return JsonResponse({"error": "Set a publication date for this output before scheduling it."}, status=400)
     try:
         pp.transition_to(target)
     except ValueError as exc:

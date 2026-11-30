@@ -1,9 +1,7 @@
 """Proposed publishing datetime — service + composer-view behaviour.
 
-A draft can carry an optional ``proposed_publish_at`` suggestion, entered via
-the Schedule Post panel. Saving a draft captures it; scheduling clears it; and
-a post that is already scheduled must never have the panel reinterpreted as a
-proposal.
+The Schedule Post panel can set an optional content Target date for a draft.
+Scheduling stores a separate output date and keeps the Target date.
 """
 
 from datetime import datetime, time, timedelta
@@ -63,9 +61,7 @@ class ProposedPublishAtServiceTests(TestCase):
         post = create_post(workspace=self.ws, social_account=self.sa, caption="hi", status="draft")
         self.assertIsNone(post.proposed_publish_at)
 
-    def test_scheduling_clears_proposed(self):
-        # create_post(status='scheduled') routes through sync_post_scheduled_at,
-        # which now drops any proposal centrally — the two never coexist.
+    def test_scheduling_keeps_target_date(self):
         when = timezone.now() + timedelta(days=10)
         post = create_post(
             workspace=self.ws,
@@ -76,8 +72,8 @@ class ProposedPublishAtServiceTests(TestCase):
             proposed_publish_at=PROPOSED_LOCAL,
         )
         post = Post.objects.get(pk=post.pk)
-        self.assertIsNotNone(post.scheduled_at)
-        self.assertIsNone(post.proposed_publish_at)
+        self.assertEqual(post.scheduled_at, when)
+        self.assertEqual(post.proposed_publish_at, PROPOSED_LOCAL)
 
 
 # JR Content (P2-B03): the JR UI sends the composer page to the content detail; these tests render the page itself.
@@ -217,7 +213,7 @@ class ProposedPublishAtSaveTests(TestCase):
         self.assertEqual(output.proposed_publish_at, PROPOSED_LOCAL + timedelta(days=2))
         self.assertEqual(output.publication_timing.at, PROPOSED_LOCAL + timedelta(days=2))
 
-    def test_schedule_clears_proposed_and_sets_scheduled(self):
+    def test_schedule_sets_output_date_and_keeps_target_date(self):
         post = create_post(
             workspace=self.ws,
             social_account=self.sa,
@@ -239,9 +235,8 @@ class ProposedPublishAtSaveTests(TestCase):
         )
         self.assertIn(resp.status_code, (200, 204, 302))
         post.refresh_from_db()
-        self.assertIsNone(post.proposed_publish_at)
-        self.assertIsNotNone(post.scheduled_at)
-        self.assertTrue(post.platform_posts.filter(status="scheduled").exists())
+        self.assertEqual(post.proposed_publish_at, PROPOSED_LOCAL)
+        self.assertEqual(post.platform_posts.get(status="scheduled").scheduled_at, post.scheduled_at)
 
     def test_save_draft_on_scheduled_post_leaves_schedule_untouched(self):
         when = timezone.now().astimezone(BERLIN).replace(microsecond=0) + timedelta(days=30)
@@ -336,9 +331,7 @@ class ProposedPublishAtSaveTests(TestCase):
         self.assertEqual(post.proposed_publish_at, PROPOSED_LOCAL)
         self.assertTrue(post.platform_posts.filter(status="pending_review").exists())
 
-    def test_chip_transition_to_scheduled_clears_proposed(self):
-        # The per-account chip endpoint bypasses the service layer; it must
-        # still drop the proposal when it commits a child to publishing.
+    def test_chip_transition_commits_the_outputs_proposal_and_keeps_target_date(self):
         post = create_post(
             workspace=self.ws,
             social_account=self.sa,
@@ -348,6 +341,8 @@ class ProposedPublishAtSaveTests(TestCase):
             author=self.user,
         )
         pp = post.platform_posts.get()
+        pp.proposed_publish_at = PROPOSED_LOCAL + timedelta(days=1)
+        pp.save(update_fields=["proposed_publish_at"])
         url = reverse(
             "composer:transition_platform_post",
             kwargs={"workspace_id": self.ws.id, "post_id": post.id, "platform_post_id": pp.id},
@@ -355,24 +350,33 @@ class ProposedPublishAtSaveTests(TestCase):
         resp = self.client.post(url, data={"target_status": "scheduled"})
         self.assertEqual(resp.status_code, 200)
         post.refresh_from_db()
-        self.assertIsNone(post.proposed_publish_at)
-        # The clear must not disturb the scheduling aggregate the publisher reads.
-        self.assertIsNone(post.scheduled_at)
+        self.assertEqual(post.proposed_publish_at, PROPOSED_LOCAL)
         pp.refresh_from_db()
         self.assertEqual(pp.status, "scheduled")
+        self.assertEqual(pp.scheduled_at, PROPOSED_LOCAL + timedelta(days=1))
+        self.assertEqual(post.scheduled_at, pp.scheduled_at)
+        self.assertIsNone(pp.proposed_publish_at)
 
-    def test_publisher_fallback_still_picks_up_scheduled_post(self):
-        # Regression guard for the publish path: a scheduled child with NULL
-        # scheduled_at must stay "due" via the Post.scheduled_at Coalesce
-        # fallback. The proposal handling must never disturb that aggregate,
-        # else such a post would silently never publish.
+    def test_chip_cannot_schedule_an_output_without_its_own_date(self):
+        post = create_post(workspace=self.ws, social_account=self.sa, caption="body", author=self.user)
+        output = post.platform_posts.get()
+        Post.objects.filter(pk=post.pk).update(scheduled_at=PROPOSED_LOCAL)
+        url = reverse("composer:transition_platform_post", args=[self.ws.pk, post.pk, output.pk])
+        response = self.client.post(url, data={"target_status": "scheduled"})
+        self.assertEqual(response.status_code, 400)
+        output.refresh_from_db()
+        self.assertEqual(output.status, PlatformPost.Status.DRAFT)
+        self.assertIsNone(output.scheduled_at)
+
+    def test_publisher_uses_the_outputs_own_schedule(self):
         from apps.publisher.engine import PublishEngine
 
         past = timezone.now() - timedelta(minutes=5)
         post = Post.objects.create(workspace=self.ws, author=self.user, caption="x", scheduled_at=past)
         pp = PlatformPost.objects.create(post=post, social_account=self.sa, status="scheduled", scheduled_at=None)
-        due_ids = {d.id for d in PublishEngine()._get_due_platform_posts()}
-        self.assertIn(pp.id, due_ids)
+        self.assertNotIn(pp.id, {output.id for output in PublishEngine()._get_due_platform_posts()})
+        PlatformPost.objects.filter(pk=pp.pk).update(scheduled_at=past)
+        self.assertIn(pp.id, {output.id for output in PublishEngine()._get_due_platform_posts()})
 
     # --- Queue actions must ignore the prefilled Schedule-panel date ----------
     # Editing a draft prefills scheduled_date/time from its proposed/scheduled

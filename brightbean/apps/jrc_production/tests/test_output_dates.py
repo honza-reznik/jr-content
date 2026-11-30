@@ -11,6 +11,7 @@ from django.db.migrations.executor import MigrationExecutor
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.calendar.drag import date_revision
 from apps.composer.models import PlatformPost, Post
 from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production.models import ManualPublication, PostProduction
@@ -60,7 +61,7 @@ def test_header_shows_each_output_with_its_own_date_and_state(client, workspace,
     client.force_login(user)
     html = _detail(client, workspace, post).content.decode()
     assert "Proposed publish date" not in html
-    assert "data-target-date" not in html  # no Target date set and the content has outputs (AK2)
+    assert "data-target-date hidden" in html  # no Target date set and the content has outputs (AK2)
     assert reel_1.display_name != reel_2.display_name  # Reel 1, Reel 2
     reel_1_tag = _tag(html, reel_1)
     assert reel_1.display_name in reel_1_tag and "May 12, 09:00" in reel_1_tag and "Proposed" in reel_1_tag
@@ -83,6 +84,7 @@ def test_a_header_tag_changes_only_its_output_and_returns_to_the_open_tab(client
             "platform_post": reel_2.pk,
             "scheduled_at": "2035-05-20T08:15",
             "from_header": "1",
+            "date_revision": date_revision(PlatformPost.objects.get(pk=reel_2.pk)),
         },
     )
     assert response.status_code == 302 and response["Location"] == url
@@ -105,6 +107,7 @@ def test_a_header_tag_changes_only_its_output_and_returns_to_the_open_tab(client
             "platform_post": forendors_post.pk,
             "scheduled_at": "2035-05-21T10:00",
             "from_header": "1",
+            "date_revision": date_revision(forendors_post),
         },
     )
     forendors_post.refresh_from_db()
@@ -122,10 +125,16 @@ def test_header_tag_refuses_a_past_date_or_a_stale_form_with_a_message(client, w
     )
     response = client.post(
         url,
-        {"action": "change_proposed_output_date", "platform_post": reel_1.pk, "scheduled_at": past, "from_header": "1"},
+        {
+            "action": "change_proposed_output_date",
+            "platform_post": reel_1.pk,
+            "scheduled_at": past,
+            "from_header": "1",
+            "date_revision": date_revision(PlatformPost.objects.get(pk=reel_1.pk)),
+        },
         follow=True,
     )
-    assert "Choose a future publication date and time." in response.content.decode()
+    assert "the date is in the past." in response.content.decode()
     reel_1.refresh_from_db()
     assert reel_1.proposed_publish_at == _at(workspace, 2035, 5, 12, 9)
     # A form opened when the output had no date, sent after it got one, changes nothing.
@@ -137,6 +146,7 @@ def test_header_tag_refuses_a_past_date_or_a_stale_form_with_a_message(client, w
             "platform_post": forendors_post.pk,
             "scheduled_at": "2035-06-02T09:00",
             "from_header": "1",
+            "date_revision": date_revision(forendors_post),
         },
         follow=True,
     )
@@ -164,6 +174,100 @@ def test_header_tags_follow_the_date_rights(client, workspace, user, four_output
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("change_state", [False, True])
+def test_header_refuses_a_date_form_after_another_edit(client, workspace, user, four_outputs, change_state):
+    post, reel, *_ = four_outputs
+    client.force_login(user)
+    url = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
+    reel.refresh_from_db()
+    before = date_revision(reel)
+    concurrent = _at(workspace, 2035, 5, 18, 10)
+    if change_state:
+        PlatformPost.objects.filter(pk=reel.pk).update(status="scheduled", scheduled_at=concurrent)
+    else:
+        PlatformPost.objects.filter(pk=reel.pk).update(proposed_publish_at=concurrent)
+    response = client.post(
+        url,
+        {
+            "action": "change_proposed_output_date",
+            "platform_post": reel.pk,
+            "scheduled_at": "2035-05-20T09:00",
+            "from_header": "1",
+            "date_revision": before,
+        },
+        follow=True,
+    )
+    assert b"changed. Refresh and try again." in response.content
+    reel.refresh_from_db()
+    assert reel.publication_timing.at == concurrent
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("action", ["propose_output_date", "change_proposed_output_date", "change_output_date"])
+@pytest.mark.parametrize("boundary", ["sibling_post", "workspace", "organization", "trash", "viewer", "csrf"])
+def test_header_date_writes_respect_output_scope_and_permissions(
+    client, workspace, user, four_outputs, django_user_model, action, boundary
+):
+    from django.test import Client
+
+    from apps.organizations.models import Organization
+    from apps.workspaces.models import Workspace
+
+    post, reel, sibling, *_ = four_outputs
+    reel.refresh_from_db()
+    sibling.refresh_from_db()
+    original = sibling.publication_timing
+    affected = reel
+    if boundary == "sibling_post":
+        other = create_content(workspace, "Another content", user, social_account_ids=[reel.social_account_id])
+        affected = other.platform_posts.get()
+    elif boundary in {"workspace", "organization"}:
+        organization = workspace.organization
+        if boundary == "organization":
+            organization = Organization.objects.create(name="Another organization")
+        other_workspace = Workspace.objects.create(organization=organization, name="Another workspace")
+        channel = create_manual_channel(other_workspace, "instagram", "Another channel")
+        other = Post.objects.create(workspace=other_workspace, title="Another content", author=user)
+        affected = PlatformPost.objects.create(post=other, social_account=channel)
+    elif boundary == "trash":
+        PlatformPost.all_objects.filter(pk=affected.pk).update(trashed_at=timezone.now())
+    elif boundary == "viewer":
+        user = django_user_model.objects.create_user(
+            email="scope-viewer@example.invalid", tos_accepted_at=timezone.now()
+        )
+        WorkspaceMembership.objects.create(workspace=workspace, user=user, workspace_role="viewer")
+    elif boundary == "csrf":
+        client = Client(enforce_csrf_checks=True)
+
+    if action == "propose_output_date":
+        PlatformPost.all_objects.filter(pk=affected.pk).update(proposed_publish_at=None)
+    elif action == "change_output_date":
+        PlatformPost.all_objects.filter(pk=affected.pk).update(
+            status="scheduled", scheduled_at=_at(workspace, 2035, 5, 15, 10), proposed_publish_at=None
+        )
+    else:
+        PlatformPost.all_objects.filter(pk=affected.pk).update(proposed_publish_at=_at(workspace, 2035, 5, 15, 10))
+    affected.refresh_from_db()
+    before = date_revision(affected)
+    client.force_login(user)
+    response = client.post(
+        reverse("jrc_production:content_detail", args=[workspace.pk, post.pk]),
+        {
+            "action": action,
+            "platform_post": affected.pk,
+            "scheduled_at": "2035-05-20T09:00",
+            "from_header": "1",
+            "date_revision": before,
+        },
+    )
+    assert response.status_code == (403 if boundary in {"viewer", "csrf"} else 404)
+    affected.refresh_from_db()
+    sibling.refresh_from_db()
+    assert date_revision(affected) == before
+    assert sibling.publication_timing == original
+
+
+@pytest.mark.django_db
 def test_published_tags_say_how_the_output_went_out(client, workspace, user, four_outputs):
     post, reel_1, reel_2, story, _forendors = four_outputs
     sent = timezone.now() - timedelta(hours=2)
@@ -178,8 +282,42 @@ def test_published_tags_say_how_the_output_went_out(client, workspace, user, fou
     for output in (reel_1, reel_2, story):
         output.refresh_from_db()
     assert output_stage(reel_1)[1] == "Published (manually)"
-    assert output_stage(reel_2)[1] == "Published"
-    assert output_stage(story)[0] == "editing"
+    assert output_stage(reel_2)[1] == "Published (automatically)"
+    assert output_stage(story)[1] == "Proposed"
+
+
+@pytest.mark.django_db
+def test_header_corrects_manual_publication_to_a_past_date(client, workspace, user, four_outputs):
+    post, reel, sibling, *_ = four_outputs
+    now = timezone.localtime(timezone.now(), ZoneInfo(workspace.effective_timezone))
+    actual = now.replace(second=0, microsecond=0) - timedelta(days=1)
+    corrected = actual - timedelta(days=1)
+    target = now + timedelta(days=5)
+    Post.objects.filter(pk=post.pk).update(proposed_publish_at=target)
+    PlatformPost.objects.filter(pk=reel.pk).update(status="published", published_at=actual)
+    ManualPublication.objects.create(platform_post_id=reel.pk, published_by=user, published_at=actual)
+    reel.refresh_from_db()
+    sibling.refresh_from_db()
+    before = sibling.proposed_publish_at
+    client.force_login(user)
+    url = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
+    response = client.post(
+        url,
+        {
+            "action": "change_output_date",
+            "platform_post": reel.pk,
+            "scheduled_at": corrected.strftime("%Y-%m-%dT%H:%M"),
+            "from_header": "1",
+            "date_revision": date_revision(reel),
+        },
+    )
+    assert response.status_code == 302
+    reel.refresh_from_db()
+    sibling.refresh_from_db()
+    post.refresh_from_db()
+    assert reel.published_at == reel.jrc_publication.published_at == corrected
+    assert sibling.proposed_publish_at == before
+    assert post.proposed_publish_at == target
 
 
 @pytest.mark.django_db
@@ -206,9 +344,39 @@ def test_target_date_is_optional_and_not_an_output_date(client, workspace, user)
     assert "data-target-date" in html  # set: still shown next to the outputs
     assert client.post(header, {"proposed_publish_at": ""}).status_code == 200
     html = _detail(client, workspace, idea).content.decode()
-    assert "data-target-date" not in html
+    assert "data-target-date hidden" in html
     reel.refresh_from_db()
     assert reel.proposed_publish_at == _at(workspace, 2035, 7, 1, 9)
+
+
+@pytest.mark.django_db
+def test_target_date_survives_scheduling_unscheduling_and_publication(client, workspace, user):
+    from apps.jrc_production.services import mark_published_manually, set_publication_date
+
+    channel = create_manual_channel(workspace, "instagram", "Instagram")
+    post = create_content(workspace, "Independent target", user, social_account_ids=[channel.pk])
+    output = post.platform_posts.get()
+    output.platform_specific_caption = "Test caption"
+    output.save(update_fields=["platform_specific_caption"])
+    client.force_login(user)
+    target = reverse("jrc_production:proposed_date", args=[workspace.pk, post.pk])
+    assert client.post(target, {"proposed_publish_at": "2035-07-01T09:00"}).status_code == 200
+    scheduled = _at(workspace, 2035, 7, 8, 18)
+    set_publication_date(post, output.pk, user, scheduled)
+    assert client.post(target, {"proposed_publish_at": "2035-07-03T09:00"}).status_code == 200
+    post.refresh_from_db()
+    output.refresh_from_db()
+    expected = _at(workspace, 2035, 7, 3, 9)
+    assert post.proposed_publish_at == expected and output.scheduled_at == scheduled
+    bulk = reverse("calendar:bulk_platform_action", args=[workspace.pk])
+    assert client.post(bulk, {"action": "draft", "platform_post_ids": output.pk}).status_code == 200
+    post.refresh_from_db()
+    output.refresh_from_db()
+    assert post.proposed_publish_at == expected and output.status == PlatformPost.Status.DRAFT
+    set_publication_date(post, output.pk, user, scheduled)
+    mark_published_manually(post, output.pk, user)
+    post.refresh_from_db()
+    assert post.proposed_publish_at == expected
 
 
 @pytest.mark.django_db
@@ -265,6 +433,28 @@ def test_ready_to_publish_sorts_by_the_nearest_output_date_and_lists_every_dated
     card = re.search(rf'<article class="board-card" data-post="{late.pk}".*?</article>', html, re.S).group(0)
     assert card.count("<li ") == 2 and "Jun 2, 09:00" in card and "Jun 20, 09:00" in card
     assert early.pk
+
+
+@pytest.mark.django_db
+def test_ready_card_lists_one_date_and_sorts_undated_work_after_scheduled_work(client, workspace, user):
+    when = _at(workspace, 2035, 6, 5, 9)
+    planned = _ready(workspace, user, "Scheduled work", [when])
+    waiting = _ready(workspace, user, "Undated work", [when, when])
+    published, undated = list(waiting.platform_posts.all())
+    PlatformPost.objects.filter(pk=published.pk).update(
+        status="published", published_at=timezone.now(), scheduled_at=None
+    )
+    PlatformPost.objects.filter(pk=undated.pk).update(scheduled_at=None)
+    client.force_login(user)
+    page = client.get(reverse("jrc_production:board"), {"client": workspace.pk})
+    ready = next(column for column in page.context["columns"] if column["value"] == "ready")
+    posts = [card["post"] for card in ready["cards"]]
+    assert posts.index(planned) < posts.index(waiting)
+    for post, expected in [(planned, "Jun 5, 09:00"), (waiting, "Published")]:
+        card = re.search(
+            rf'<article class="board-card" data-post="{post.pk}".*?</article>', page.content.decode(), re.S
+        )
+        assert card and card.group(0).count("<li ") == 1 and expected in card.group(0)
 
 
 @pytest.mark.django_db
@@ -338,7 +528,7 @@ def test_calendar_chip_shows_the_output_state_not_the_content_phase(client, work
     assert manual and "Published (manually)" in manual.group(0)
     assert auto and "Published (manually)" not in auto.group(0) and "Published" in auto.group(0)
     story.refresh_from_db()
-    assert output_stage(story) == ("ready", "Planned")
+    assert output_stage(story) == ("ready", "Scheduled")
 
 
 @pytest.mark.django_db
@@ -380,7 +570,7 @@ def test_migration_gives_outputs_the_content_date_they_followed(workspace, user)
     own = datetime(2035, 4, 3, 9, tzinfo=ZoneInfo("UTC"))
     planned = datetime(2035, 4, 5, 9, tzinfo=ZoneInfo("UTC"))
     old = [("composer", "0029_remove_platformpost_uniq_pp_post_account_format_and_more")]
-    new = [("composer", "0030_output_dates_from_target_date")]
+    new = [("composer", "0031_output_dates_from_legacy_schedule")]
     executor = MigrationExecutor(connection)
     try:
         executor.migrate(old)
@@ -405,14 +595,23 @@ def test_migration_gives_outputs_the_content_date_they_followed(workspace, user)
         in_trash = output(post, forendors, 0, status="approved", trashed_at=proposal)
         published = output(post, instagram, 3, status="published", published_at=proposal)
         follows_schedule = output(planned_post, instagram, 0, status="scheduled")
+        planned_in_trash = output(planned_post, forendors, 0, status="scheduled", trashed_at=proposal)
+        legacy_draft = output(planned_post, instagram, 2, status="draft")
+        cached = historical_post.objects.create(workspace_id=workspace.pk, title="Cached", scheduled_at=planned)
+        owns_schedule = output(cached, instagram, 1, status="scheduled", scheduled_at=planned)
+        undated_sibling = output(cached, instagram, 2, status="draft")
         MigrationExecutor(connection).migrate(new)
-        rows = {row.pk: row for row in PlatformPost.all_objects.filter(post__in=[post.pk, planned_post.pk])}
+        rows = {row.pk: row for row in PlatformPost.all_objects.filter(post__in=[post.pk, planned_post.pk, cached.pk])}
         assert rows[follows].proposed_publish_at == proposal
         assert rows[keeps_own].proposed_publish_at == own
         assert rows[in_trash].proposed_publish_at == proposal
         assert rows[published].proposed_publish_at is None
         assert rows[follows_schedule].proposed_publish_at is None
-        assert rows[follows_schedule].publication_timing.at == planned
+        assert rows[follows_schedule].scheduled_at == planned
+        assert rows[planned_in_trash].scheduled_at == planned
+        assert rows[legacy_draft].proposed_publish_at == planned
+        assert rows[owns_schedule].scheduled_at == planned
+        assert rows[undated_sibling].publication_timing.at is None
         assert Post.all_objects.get(pk=post.pk).proposed_publish_at == proposal  # kept as the Target date
         assert Post.all_objects.get(pk=idea.pk).proposed_publish_at == proposal
         # Reversal is lossless: the copies equal the content's date the old code fell back to.

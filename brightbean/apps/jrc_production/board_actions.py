@@ -202,11 +202,7 @@ def batch(request):
 
                         copies = lock_copies([post.pk])
                         previous_revision = stage_revision(post)
-                        dates = (
-                            {copy.scheduled_at for copy in copies}
-                            if previous == PipelineStage.READY
-                            else set()
-                        )
+                        dates = {copy.scheduled_at for copy in copies} if previous == PipelineStage.READY else set()
                         scheduled_at = _publish_at(post.workspace, data.get("scheduled_at", ""))
                         target = PipelineStage.APPROVED if action == "approve" else stage
                         try:

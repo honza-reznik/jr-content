@@ -462,7 +462,7 @@ class TestProposedPublishAtMcp:
         )
         assert created["proposed_publish_at"] is None
 
-    def test_schedule_draft_clears_proposed(self, client_with_token, social_account):
+    def test_schedule_draft_keeps_target_date(self, client_with_token, social_account):
         created = self._call(
             client_with_token,
             "create_draft",
@@ -472,9 +472,9 @@ class TestProposedPublishAtMcp:
         when = (timezone.now() + timedelta(hours=3)).isoformat().replace("+00:00", "Z")
         scheduled = self._call(client_with_token, "schedule_draft", {"post_id": created["id"], "scheduled_at": when})
         assert scheduled["scheduled_at"] is not None
-        assert scheduled["proposed_publish_at"] is None
+        assert scheduled["proposed_publish_at"] == self._WHEN
         fetched = self._call(client_with_token, "get_post", {"post_id": created["id"]})
-        assert fetched["proposed_publish_at"] is None
+        assert fetched["proposed_publish_at"] == self._WHEN
 
     def test_create_draft_naive_proposed_stored_as_utc(self, client_with_token, social_account):
         created = self._call(
