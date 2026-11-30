@@ -78,11 +78,11 @@ def copy(request, workspace_id, post_id, platform_post_id, thumbnail_id):
     _workspace, _membership, post, variant = _context(request, workspace_id, post_id, platform_post_id)
     thumbnail = get_object_or_404(ChannelThumbnail, pk=thumbnail_id, post=post, platform_post=variant)
     try:
-        target_id = UUID(request.POST.get("target", ""))
-    except (ValueError, TypeError, AttributeError) as exc:
-        raise Http404 from exc
-    target = get_object_or_404(post.platform_posts, pk=target_id)
-    try:
+        try:
+            target_id = UUID(request.POST.get("target", ""))
+            target = post.platform_posts.get(pk=target_id)
+        except (ValueError, PlatformPost.DoesNotExist) as exc:
+            raise ValidationError("Choose another video output of this content.") from exc
         saved = services.copy_thumbnail(thumbnail, target, request.user)
     except ChannelThumbnail.DoesNotExist as exc:
         raise Http404 from exc
@@ -134,7 +134,7 @@ def latest(request, workspace_id, post_id, platform_post_id, thumbnail_id):
 def preview(request, workspace_id, post_id, platform_post_id, thumbnail_id):
     from apps.jrc_storage import views as files
 
-    from .tasks import queue_missing_preview
+    from .tasks import preview_failed, queue_missing_preview
 
     workspace, _, post, variant = _context(request, workspace_id, post_id, platform_post_id)
     # Same visibility as the file gateway, checked before any original is read.
@@ -144,8 +144,10 @@ def preview(request, workspace_id, post_id, platform_post_id, thumbnail_id):
     large = request.GET.get("size") == "large"
     field = services.derivative_field(large=large)
     if not getattr(thumbnail, field):
-        thumbnail = queue_missing_preview(thumbnail.pk, field)
+        thumbnail = queue_missing_preview(thumbnail_id, field)
         if thumbnail is None or not getattr(thumbnail, field):
+            if preview_failed(thumbnail_id):
+                return files._headers(HttpResponse(status=404))
             return files._headers(HttpResponse(status=503, headers={"Retry-After": "5"}))
     return files.stored_file(request, getattr(thumbnail, field).name, workspace=workspace)
 

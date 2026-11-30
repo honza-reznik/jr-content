@@ -1,6 +1,8 @@
 """P1-B10: image bytes, channel history, live permissions and all three screens."""
 
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO, StringIO
+from threading import Event
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
@@ -12,7 +14,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
-from django.db import DatabaseError
+from django.db import DatabaseError, connection, connections
 from django.http import HttpResponse
 from django.template.loader import render_to_string
 from django.urls import reverse
@@ -847,8 +849,9 @@ def test_copy_rejects_cross_boundaries_and_invalid_identity(client, post, varian
             other.save(update_fields=["trashed_at"])
         identity = other.pk
     client.force_login(user)
-    result = client.post(url("copy", post, variant, thumbnail), {"target": str(identity)})
-    assert result.status_code == (302 if target == "same" else 404)
+    result = client.post(url("copy", post, variant, thumbnail), {"target": str(identity)}, follow=True)
+    assert result.redirect_chain == [(f"{detail(post)}?tab=thumbnails&output={variant.pk}", 302)]
+    assert b"Cannot be done: choose another video output of this content." in result.content
     assert ChannelThumbnail.all_objects.count() == 1
 
 
@@ -1044,6 +1047,57 @@ def test_output_purge_removes_active_and_trashed_thumbnails_with_comments(
     assert not any(default_storage.exists(name) for name in names)
 
 
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("scope", ["version", "output", "post"])
+def test_purge_cleans_derivatives_prepared_at_the_same_time(post, variant, user, monkeypatch, scope):
+    from apps.jrc_production import trash
+
+    thumbnail = upload(post, variant, user)
+    names = [thumbnail.image.name, thumbnail.small_image.name, thumbnail.preview_image.name]
+    thumbnail.small_image.delete()
+    thumbnail.preview_image.delete()
+    if scope == "version":
+        services.trash_thumbnail(thumbnail, user)
+        purge, target = services.manage_trash, thumbnail.pk
+    elif scope == "output":
+        trash.trash_output(variant, user)
+        purge, target = trash.manage_output_trash, variant.pk
+    else:
+        trash.trash_content(post, user)
+        purge, target = trash.manage_trash, post.pk
+
+    preparing = Event()
+    deleting = Event()
+    store_preview = services._store_preview
+
+    def pause_worker(*args):
+        preparing.set()
+        assert deleting.wait(10), "purge did not reach the thumbnail row"
+        return store_preview(*args)
+
+    def after_collection(execute, sql, params, many, context):
+        if '"jrc_thumbnails_channelthumbnail"' in sql and ("FOR UPDATE" in sql or sql.startswith("DELETE")):
+            deleting.set()
+        return execute(sql, params, many, context)
+
+    def prepare():
+        try:
+            return services.prepare_missing_previews(thumbnail.pk)
+        finally:
+            connections.close_all()
+
+    monkeypatch.setattr(services, "_store_preview", pause_worker)
+    with ThreadPoolExecutor(max_workers=1) as thread:
+        result = thread.submit(prepare)
+        assert preparing.wait(10), "worker did not lock the thumbnail row"
+        with connection.execute_wrapper(after_collection):
+            purge(target, user, permanently=True)
+        assert result.result(timeout=10)
+
+    assert not ChannelThumbnail.all_objects.filter(pk=thumbnail.pk).exists()
+    assert not any(default_storage.exists(name) for name in names)
+
+
 def test_legacy_thumbnail_preview_stays_small_and_keeps_original(client, post, variant, user, stored_gateway):
     thumbnail = upload(post, variant, user, image_upload(size=(1920, 1080)))
     thumbnail.small_image.delete()
@@ -1188,7 +1242,10 @@ def test_worker_reports_corrupt_original_and_trashed_output_stays_hidden(client,
     [failed] = CompletedTask.objects.failed().filter(task_name=render_thumbnail_previews.name)
     assert "Cannot create previews" in failed.last_error
     # Further visits do not queue the same decode again; the backfill command retries after repair.
-    assert client.get(address).status_code == 503
+    response = client.get(address)
+    assert response.status_code == 404
+    assert "Retry-After" not in response
+    assert response["Cache-Control"] == "private, no-store"
     assert not Task.objects.filter(task_name=render_thumbnail_previews.name).exists()
     PlatformPost.objects.filter(pk=variant.pk).update(trashed_at=timezone.now())
     assert client.get(address).status_code == 404

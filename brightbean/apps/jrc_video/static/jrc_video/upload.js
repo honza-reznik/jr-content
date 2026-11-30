@@ -273,7 +273,11 @@
         hideProgress(card);
         var message = (error.status ? error.message : "The connection was interrupted.") +
           " Your progress is saved: choose “Continue upload” to send only what is missing.";
-        if (itemProgress) throw new Error(message);
+        if (itemProgress) {
+          var interrupted = new Error(message);
+          interrupted.upload = {item: info.item, version: info.version};
+          throw interrupted;
+        }
         fail(card, message);
       }
     } finally {
@@ -349,12 +353,22 @@
     clearError(card);
     try {
       var info = await api("GET", versionUrl(versionId, "resume"));
-      await api("POST", versionUrl(versionId, "abort"), { s3_key: info.s3_key, upload_id: info.upload_id });
+      var result = await api("POST", versionUrl(versionId, "abort"), { s3_key: info.s3_key, upload_id: info.upload_id });
       setNotice("Upload discarded.");
+      var data = await refresh();
+      if (result.discarded && card.dataset.videoChannel.startsWith("item:") &&
+          data && !data.channels.some(channel => channel.key === card.dataset.videoChannel)) {
+        // Discarding the first upload removed the item itself.
+        var url = new URL(location.href);
+        url.searchParams.delete("item");
+        url.searchParams.delete("version");
+        window.jrcUI.flash({title: "Upload discarded.", tone: "success"});
+        location.replace(url);
+      }
     } catch (error) {
       fail(card, error.message);
+      await refresh();
     }
-    await refresh();
   }
 
   // ----- P2-B15: use a version for another output -----
@@ -497,7 +511,7 @@
     }
   };
 
-  function dropVideo(kind, files) {
+  function dropVideo(kind, files, target) {
     if (!kind) {
       var missed = currentCard();
       if (missed) fail(missed, root.querySelector('[data-media-drop="new"]')
@@ -514,7 +528,7 @@
     if (files.length !== 1) { fail(card, "Drop one file at a time in this field."); return; }
     var file = files[0], srt = /\.srt$/i.test(file.name);
     if (kind === "srt") {
-      var section = card.querySelector('[data-transcript]:not(.hidden)');
+      var section = target || card.querySelector('[data-transcript]:not(.hidden)');
       if (!srt) { fail(card, "This field accepts .srt subtitles."); return; }
       if (!section) { fail(card, "Open a video version before adding its SRT subtitles."); return; }
       clearError(card);
@@ -531,6 +545,13 @@
   window.jrcMedia.bindDrop(root, dropVideo, {
     frames: root.querySelectorAll("[data-video-frame]"),
     enabled: function () { return !preparing && !active && !root.hasAttribute("data-adding-items"); },
+    directTarget: function (event, files) {
+      if (event.target.ownerDocument !== document || !files.some(file => /\.srt$/i.test(file.name))) return null;
+      // The popover covers the SRT section, but it is still a drop target at these coordinates.
+      var section = currentCard()?.querySelector('[data-transcript][data-media-drop]:not(.hidden)');
+      if (section && document.elementsFromPoint(event.clientX, event.clientY).includes(section)) return section;
+      return null;
+    },
     prepare: function () {
       var card = currentCard();
       var data = lastChannels.find(function (entry) { return entry.key === card?.dataset.videoChannel; });

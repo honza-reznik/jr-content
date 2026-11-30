@@ -19,7 +19,7 @@ from apps.members.permissions import review_available
 from apps.social_accounts.models import SocialAccount
 from apps.workspaces.models import Workspace
 
-from .models import BoardPreset, PipelineStage
+from .models import BoardPreset, BoardPropertyPreference, PipelineStage
 
 PROPERTIES = {
     "thumbnail": "Thumbnail",
@@ -192,6 +192,12 @@ def board_preferences(request, membership, stage_choices):
     if "properties" in data:
         properties = parse_properties(data["properties"])
         params["properties"] = ",".join(properties)
+    elif membership and (active is None or active.owner_id is None):
+        personal = BoardPropertyPreference.objects.filter(
+            workspace_id=workspace_id, owner=request.user, preset=active
+        ).first()
+        if personal is not None:
+            properties = personal.properties
 
     return {
         "board_filter_form": form,
@@ -233,6 +239,29 @@ def remember_properties(request, workspace_id):
     return HttpResponse(status=204)
 
 
+def save_personal_properties(request, membership, preset_id):
+    try:
+        properties = parse_properties(request.POST["properties"])
+    except (KeyError, ValidationError):
+        return JsonResponse({"error": "Choose valid card properties."}, status=400)
+
+    preset = None
+    if preset_id != BUILTIN_VIEW:
+        preset = preset_for_key(visible_presets(membership).filter(is_builtin=False), preset_id)
+
+    if preset and preset.owner_id:
+        preset.properties = properties
+        preset.save(update_fields=["properties"])
+    else:
+        BoardPropertyPreference.objects.update_or_create(
+            workspace_id=membership.workspace_id,
+            owner=request.user,
+            preset=preset,
+            defaults={"properties": properties},
+        )
+    return JsonResponse({"saved": True})
+
+
 @login_required
 @require_POST
 @transaction.atomic
@@ -257,12 +286,14 @@ def save_preset(request):
     action = request.POST.get("action")
     if action == "remember_properties":
         return remember_properties(request, current.workspace_id)
-    if action not in {"create", "rename", "update", "delete", "default"}:
+    if action not in {"create", "rename", "update", "delete", "default", "save_personal_properties"}:
         return JsonResponse({"error": "Choose a view action."}, status=400)
 
     # Serialize changes for the workspace across both scopes, including default hand-offs.
     Workspace.objects.select_for_update().get(pk=current.workspace_id)
     preset_id = request.POST.get("id", "")
+    if action == "save_personal_properties":
+        return save_personal_properties(request, current, preset_id)
     enabled = request.POST.get("enabled") == "1"
     personal_defaults = BoardPreset.objects.filter(
         workspace_id=current.workspace_id, owner=request.user, is_default=True
@@ -329,4 +360,8 @@ def save_preset(request):
         preset.save()
     else:
         preset.save(update_fields=fields)
+    if action == "update" and preset.owner_id is None:
+        BoardPropertyPreference.objects.filter(
+            workspace_id=preset.workspace_id, owner=request.user, preset=preset
+        ).delete()
     return JsonResponse({"url": board_url(current.workspace_id, preset.pk)})

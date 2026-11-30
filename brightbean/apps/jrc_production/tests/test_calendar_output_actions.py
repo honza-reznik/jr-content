@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -6,9 +6,11 @@ import pytest
 from django.urls import reverse
 from django.utils import timezone
 
-from apps.calendar.services import create_default_queue_and_slots
+from apps.calendar.models import QueueEntry
+from apps.calendar.services import create_default_queue_and_slots, repair_future_published_scheduled_at
 from apps.composer.models import PlatformPost, Post
 from apps.jrc_channels.services import create_manual_channel
+from apps.jrc_production.models import ManualPublication
 from apps.jrc_production.services import create_content
 from apps.members.models import CustomRole, OrgMembership, WorkspaceMembership
 
@@ -548,6 +550,364 @@ def test_calendar_date_uses_the_rendered_timezone_and_refuses_missing_dst_time(c
 
 
 @pytest.mark.django_db
+def test_past_month_drop_reports_past_day_before_resolving_missing_dst_time(client, workspace, user, outputs):
+    _, reel, _ = outputs
+    tz = ZoneInfo("Europe/Prague")
+    source = datetime(2035, 3, 27, 2, 30, tzinfo=tz)
+    reel.proposed_publish_at = source
+    reel.save(update_fields=["proposed_publish_at"])
+    now = datetime(2035, 3, 26, 10, tzinfo=tz).astimezone(ZoneInfo("UTC"))
+    with patch("django.utils.timezone.now", return_value=now):
+        client.force_login(user)
+        response = client.post(
+            reverse("calendar:reschedule", args=[workspace.pk]),
+            {"platform_post_id": reel.pk, "date_only": "1", "new_date": "2035-03-25", "timezone": tz.key},
+        )
+    assert response.status_code == 400
+    assert response.json()["error"] == "Can't move to 2035-03-25 – the date is in the past."
+    reel.refresh_from_db()
+    assert reel.proposed_publish_at == source
+
+
+@pytest.mark.django_db
+def test_published_output_can_correct_its_past_publication_date_and_undo(client, workspace, user, outputs):
+    post, reel, _ = outputs
+    client.force_login(user)
+    zone = ZoneInfo("Europe/Prague")
+    initial = timezone.now().astimezone(zone).replace(hour=10, minute=30, second=0, microsecond=0) - timedelta(days=2)
+    corrected = initial - timedelta(days=1)
+    reel.status = PlatformPost.Status.APPROVED
+    reel.platform_specific_caption = "A saved caption"
+    reel.save(update_fields=["status", "platform_specific_caption"])
+    with patch("django.utils.timezone.now", return_value=initial):
+        marked = client.post(
+            reverse("jrc_production:mark_published", args=[workspace.pk, post.pk]), {"platform_post": reel.pk}
+        )
+    assert marked.status_code == 302
+    reel.refresh_from_db()
+    assert reel.status == PlatformPost.Status.PUBLISHED
+    assert reel.scheduled_at is None
+    assert reel.jrc_publication.published_at == initial
+    calendar = reverse("calendar:calendar", args=[workspace.pk])
+
+    def day_page(day):
+        return client.get(calendar, {"mode": "calendar", "view": "day", "date": day, "tz": zone.key}).content.decode()
+
+    assert f'data-platform-post-id="{reel.pk}"' in day_page(initial.date())
+    assert f'data-output-date="{initial:%Y-%m-%dT%H:%M}"' in day_page(initial.date())
+    url = reverse("calendar:reschedule", args=[workspace.pk])
+
+    moved = client.post(
+        url,
+        {
+            "date_only": "1",
+            "with_undo": "1",
+            "platform_post_id": reel.pk,
+            "new_date": corrected.date().isoformat(),
+            "timezone": zone.key,
+        },
+    )
+    assert moved.status_code == 200
+    reel.refresh_from_db()
+    assert reel.status == PlatformPost.Status.PUBLISHED
+    assert reel.published_at == corrected
+    assert reel.jrc_publication.published_at == corrected
+    assert reel.scheduled_at is None
+    assert f'data-platform-post-id="{reel.pk}"' not in day_page(initial.date())
+    assert f'data-output-date="{corrected:%Y-%m-%dT%H:%M}"' in day_page(corrected.date())
+
+    undone = client.post(
+        url,
+        {
+            "date_only": "1",
+            "action": "undo_date",
+            "platform_post_id": reel.pk,
+            "token": moved.json()["undo"],
+        },
+    )
+    assert undone.status_code == 200, undone.json()
+    reel.refresh_from_db()
+    assert reel.published_at == initial
+    assert reel.jrc_publication.published_at == initial
+    assert reel.scheduled_at is None
+    assert f'data-platform-post-id="{reel.pk}"' in day_page(initial.date())
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("active_sibling", [True, False])
+def test_correcting_publication_leaves_the_entire_plan_intact(client, workspace, user, outputs, active_sibling):
+    post, reel, sibling = outputs
+    client.force_login(user)
+    plan = timezone.now() + timedelta(days=12)
+    actual = timezone.now().replace(second=0, microsecond=0) - timedelta(days=2)
+    _publish(reel, actual)
+    reel.scheduled_at = plan
+    reel.save(update_fields=["scheduled_at"])
+    post.scheduled_at = plan
+    post.save(update_fields=["scheduled_at"])
+    queue = create_default_queue_and_slots(reel.social_account)
+    entry = QueueEntry.objects.create(post=post, queue=queue, assigned_slot_datetime=plan)
+    archive_channel = create_manual_channel(workspace, "instagram", "Archived output channel")
+    archived = PlatformPost.all_objects.create(
+        post=post, social_account=archive_channel, proposed_publish_at=plan, trashed_at=timezone.now()
+    )
+    sibling.status = PlatformPost.Status.SCHEDULED
+    sibling.scheduled_at = plan + timedelta(days=1)
+    sibling.trashed_at = None if active_sibling else timezone.now()
+    sibling.save(update_fields=["status", "scheduled_at", "trashed_at"])
+
+    def assert_plan():
+        post.refresh_from_db()
+        reel.refresh_from_db()
+        sibling.refresh_from_db()
+        archived.refresh_from_db()
+        entry.refresh_from_db()
+        assert post.scheduled_at == reel.scheduled_at == entry.assigned_slot_datetime == plan
+        assert sibling.scheduled_at == plan + timedelta(days=1)
+        assert archived.proposed_publish_at == plan
+
+    corrected = actual - timedelta(days=1)
+    url = reverse("calendar:reschedule", args=[workspace.pk])
+    fields = {"platform_post_id": reel.pk, "date_only": "1", "timezone": "UTC"}
+    moved = client.post(url, {**fields, "with_undo": "1", "new_date": corrected.date().isoformat()})
+    assert moved.status_code == 200, moved.content
+    assert_plan()
+    assert reel.published_at == reel.jrc_publication.published_at == corrected
+    assert not repair_future_published_scheduled_at(workspace_id=workspace.pk, apply=False)["rows"]
+    undone = client.post(url, {**fields, "action": "undo_date", "token": moved.json()["undo"]})
+    assert undone.status_code == 200, undone.content
+    assert_plan()
+    assert reel.published_at == reel.jrc_publication.published_at == actual
+
+
+@pytest.mark.django_db
+def test_planned_output_past_drop_returns_date_specific_error(client, workspace, user, outputs):
+    _, reel, _ = outputs
+    client.force_login(user)
+    response = client.post(
+        reverse("calendar:reschedule", args=[workspace.pk]),
+        {"date_only": "1", "platform_post_id": reel.pk, "new_datetime": "2000-01-02T09:00:00+00:00"},
+    )
+    assert response.status_code == 400
+    assert response.json()["error"] == "Can't move to 2000-01-02 – the date is in the past."
+    reel.refresh_from_db()
+    assert reel.scheduled_at is None and reel.proposed_publish_at is None
+
+
+PUBLISHED_FUTURE = "A published output's date can only be corrected to a past date or time."
+
+
+def _publish(output, when):
+    output.status = PlatformPost.Status.PUBLISHED
+    output.published_at = when
+    output.save(update_fields=["status", "published_at"])
+    ManualPublication.objects.create(platform_post=output, published_at=when)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("matching_schedule", [False, True])
+def test_client_header_links_only_to_an_editable_plan_matching_the_displayed_date(
+    client, workspace, user, outputs, matching_schedule
+):
+    post, published, scheduled = outputs
+    WorkspaceMembership.objects.filter(workspace=workspace, user=user).update(workspace_role="client")
+    client.force_login(user)
+    actual = timezone.now() - timedelta(days=1)
+    old_plan = actual - timedelta(hours=3)
+    _publish(published, actual)
+    published.scheduled_at = old_plan
+    published.save(update_fields=["scheduled_at"])
+    scheduled.status = PlatformPost.Status.SCHEDULED
+    scheduled.scheduled_at = old_plan if matching_schedule else timezone.now() + timedelta(days=3)
+    scheduled.save(update_fields=["status", "scheduled_at"])
+
+    detail = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
+    header = client.get(detail, {"tab": "publish", "output": published.pk})
+    assert header.status_code == 200
+    assert header.context["post"].publication_timing.at == old_plan
+    assert b"Correct publication date" in header.content
+    link = header.context["change_date_url"]
+    if matching_schedule:
+        assert f"output={scheduled.pk}&change_date=1#publication-date-{scheduled.pk}" in link
+        header = client.get(detail + link)
+        assert header.status_code == 200
+    else:
+        assert link == ""
+    rows = {item["variant"].pk: item for item in header.context["publish_channels"]}
+    assert rows[scheduled.pk]["date_open"] == matching_schedule
+    assert rows[published.pk]["published"] and not rows[published.pk]["date_open"]
+    assert rows[published.pk]["date_action"] == "change_output_date"
+
+
+@pytest.mark.django_db
+def test_automatic_publication_cannot_be_corrected_or_undone(client, workspace, user, outputs):
+    _, automatic, manual = outputs
+    client.force_login(user)
+    original = timezone.now() - timedelta(days=1)
+    automatic.status = PlatformPost.Status.PUBLISHED
+    automatic.published_at = automatic.scheduled_at = original
+    automatic.save(update_fields=["status", "published_at", "scheduled_at"])
+    _publish(manual, original)
+    calendar = reverse("calendar:calendar", args=[workspace.pk])
+    content = client.get(calendar, {"mode": "calendar", "view": "week", "date": original.date()}).content.decode()
+    assert f'data-calendar-output="{automatic.pk}" data-can-date=""' in content
+    assert f'data-platform-post-id="{automatic.pk}"' not in content
+    assert f'data-platform-post-id="{manual.pk}"' in content
+
+    url = reverse("calendar:reschedule", args=[workspace.pk])
+    date = {"date_only": "1", "with_undo": "1", "new_datetime": (original - timedelta(days=1)).isoformat()}
+    assert client.post(url, {**date, "platform_post_id": automatic.pk}).status_code == 400
+    token = client.post(url, {**date, "platform_post_id": manual.pk}).json()["undo"]
+    manual.jrc_publication.delete()
+    assert (
+        client.post(
+            url, {"date_only": "1", "action": "undo_date", "token": token, "platform_post_id": manual.pk}
+        ).status_code
+        == 400
+    )
+    automatic.refresh_from_db()
+    assert automatic.published_at == original
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        # A later day or a future hour of today would put the publication into the future.
+        ({"new_date": "2035-05-11"}, None),
+        ({"new_datetime": "2035-05-10T17:00"}, None),
+        ({"new_datetime": "2035-06-01T09:00"}, None),
+        # Today keeps the original time when it has passed, otherwise it becomes "now".
+        ({"new_date": "2035-05-10", "origin": (8, 10, 20)}, datetime(2035, 5, 10, 10, 20, tzinfo=ZoneInfo("UTC"))),
+        ({"new_date": "2035-05-10", "origin": (8, 18, 20)}, datetime(2035, 5, 10, 16, 34, tzinfo=ZoneInfo("UTC"))),
+        ({"new_datetime": "2035-05-10T15:00"}, datetime(2035, 5, 10, 15, tzinfo=ZoneInfo("UTC"))),
+        ({"new_date": "2035-05-09"}, datetime(2035, 5, 9, 18, 20, tzinfo=ZoneInfo("UTC"))),
+    ],
+)
+def test_published_output_date_is_only_corrected_into_the_past(client, workspace, user, outputs, fields, expected):
+    _, reel, _ = outputs
+    day, hour, minute = fields.pop("origin", (8, 18, 20))
+    original = datetime(2035, 5, day, hour, minute, tzinfo=ZoneInfo("UTC"))
+    _publish(reel, original)
+    now = datetime(2035, 5, 10, 16, 34, 45, tzinfo=ZoneInfo("UTC"))
+    with patch("django.utils.timezone.now", return_value=now):
+        client.force_login(user)
+        response = client.post(
+            reverse("calendar:reschedule", args=[workspace.pk]),
+            {"platform_post_id": reel.pk, "date_only": "1", "timezone": "UTC", **fields},
+        )
+    reel.refresh_from_db()
+    if expected is None:
+        assert response.status_code == 400
+        assert response.json()["error"] == PUBLISHED_FUTURE
+        assert reel.published_at == reel.jrc_publication.published_at == original
+    else:
+        assert response.status_code == 204, response.content
+        assert reel.published_at == reel.jrc_publication.published_at == expected
+        assert reel.published_at <= now
+    assert reel.status == PlatformPost.Status.PUBLISHED
+    assert reel.scheduled_at is None
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("target", ["2035-05-12T09:00", "2035-05-09T09:00"])
+def test_selection_with_published_and_planned_outputs_is_refused_as_a_whole(client, workspace, user, outputs, target):
+    """No target suits both: the planned output needs a future date, the published one a past date."""
+    post, reel, sibling = outputs
+    published = datetime(2035, 5, 8, 9, tzinfo=ZoneInfo("UTC"))
+    planned = datetime(2035, 5, 11, 9, tzinfo=ZoneInfo("UTC"))
+    _publish(reel, published)
+    sibling.proposed_publish_at = planned
+    sibling.save(update_fields=["proposed_publish_at"])
+    with patch("django.utils.timezone.now", return_value=datetime(2035, 5, 10, 12, tzinfo=ZoneInfo("UTC"))):
+        client.force_login(user)
+        response = client.post(
+            reverse("calendar:reschedule", args=[workspace.pk]),
+            {"platform_post_ids": [reel.pk, sibling.pk], "date_only": "1", "timezone": "UTC", "new_datetime": target},
+        )
+    assert response.status_code == 400
+    future = target > "2035-05-10"
+    assert response.json()["error"] == (
+        PUBLISHED_FUTURE if future else "Can't move to 2035-05-09 – the date is in the past."
+    )
+    reel.refresh_from_db()
+    sibling.refresh_from_db()
+    assert reel.published_at == reel.jrc_publication.published_at == published
+    assert reel.scheduled_at is None
+    assert sibling.proposed_publish_at == planned and sibling.scheduled_at is None
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("role", "status"), [("client", 200), ("manager", 200), ("editor", 403), ("viewer", 403)])
+def test_published_date_correction_follows_calendar_date_rights(
+    client, workspace, outputs, role, status, django_user_model
+):
+    _, reel, _ = outputs
+    original = timezone.now() - timedelta(days=1)
+    corrected = original - timedelta(days=1)
+    _publish(reel, original)
+    actor = django_user_model.objects.create_user(email=f"{role}-fix@example.invalid", tos_accepted_at=timezone.now())
+    WorkspaceMembership.objects.create(workspace=workspace, user=actor, workspace_role=role)
+    client.force_login(actor)
+    response = client.post(
+        reverse("calendar:reschedule", args=[workspace.pk]),
+        {"platform_post_id": reel.pk, "date_only": "1", "with_undo": "1", "new_datetime": corrected.isoformat()},
+    )
+    assert response.status_code == status, response.content
+    reel.refresh_from_db()
+    assert reel.published_at == (corrected if status == 200 else original)
+
+
+@pytest.mark.django_db
+def test_detail_date_change_cannot_move_a_published_output_into_the_future(client, workspace, user, outputs):
+    post, reel, _ = outputs
+    original = timezone.now() - timedelta(days=1)
+    _publish(reel, original)
+    client.force_login(user)
+    detail = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk]) + "?tab=publish"
+    future = (timezone.now() + timedelta(days=3)).astimezone(ZoneInfo(workspace.effective_timezone))
+    response = client.post(
+        detail,
+        {"action": "change_output_date", "platform_post": reel.pk, "scheduled_at": future.strftime("%Y-%m-%dT%H:%M")},
+    )
+    assert response.status_code == 200
+    channels = {item["variant"].pk: item for item in response.context["publish_channels"]}
+    assert channels[reel.pk]["date_error"] == PUBLISHED_FUTURE
+    reel.refresh_from_db()
+    assert reel.published_at == reel.jrc_publication.published_at == original
+    assert reel.scheduled_at is None
+
+
+@pytest.mark.django_db
+def test_planned_output_dropped_on_a_passed_hour_of_today_names_the_time(client, workspace, user, outputs):
+    _, reel, _ = outputs
+    with patch("django.utils.timezone.now", return_value=datetime(2035, 5, 10, 16, 34, tzinfo=ZoneInfo("UTC"))):
+        client.force_login(user)
+        response = client.post(
+            reverse("calendar:reschedule", args=[workspace.pk]),
+            {"platform_post_id": reel.pk, "date_only": "1", "timezone": "UTC", "new_datetime": "2035-05-10T09:00"},
+        )
+    assert response.status_code == 400
+    assert response.json()["error"] == "Can't move to 2035-05-10 09:00 – the time is in the past."
+
+
+@pytest.mark.django_db
+def test_past_calendar_cells_remain_drop_targets_in_month_week_and_day(client, workspace, user):
+    from zoneinfo import ZoneInfo
+
+    client.force_login(user)
+    past = timezone.now().astimezone(ZoneInfo(workspace.effective_timezone)).date() - timedelta(days=3)
+    calendar = reverse("calendar:calendar", args=[workspace.pk])
+    month = client.get(calendar, {"mode": "calendar", "view": "month", "date": past})
+    assert f'data-drop-date="{past.isoformat()}"'.encode() in month.content
+    week = client.get(calendar, {"mode": "calendar", "view": "week", "date": past})
+    assert f'data-drop-datetime="{past.isoformat()}T09:00"'.encode() in week.content
+    day = client.get(calendar, {"mode": "calendar", "view": "day", "date": past})
+    assert f'data-drop-datetime="{past.isoformat()}T09:00"'.encode() in day.content
+    assert f'data-agenda-date="{past.isoformat()}" data-drop-date="{past.isoformat()}"'.encode() in week.content
+
+
+@pytest.mark.django_db
 def test_calendar_dates_are_shared_with_the_board_and_detail_and_can_be_cleared(client, workspace, user, outputs):
     post, reel, sibling = outputs
     client.force_login(user)
@@ -699,3 +1059,39 @@ def test_undo_calendar_move_restores_the_inherited_date_and_rejects_a_stale_move
     response = client.post(url, {**undo, "token": stale})
     assert response.status_code == 409
     assert "changed since this move" in response.json()["error"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_undo_restores_the_date_of_an_output_in_trash(client, workspace, user, outputs, scheduled):
+    """P2-B45: moving every active output clears the proposals in Trash; Undo brings them back."""
+    _, reel, sibling = outputs
+    old = datetime(2035, 5, 8, 9, tzinfo=ZoneInfo("UTC"))
+    new = datetime(2035, 5, 10, 9, tzinfo=ZoneInfo("UTC"))
+    sibling.trashed_at = timezone.now()
+    sibling.proposed_publish_at = old
+    sibling.save(update_fields=["proposed_publish_at", "trashed_at"])
+    if scheduled:
+        reel.status = PlatformPost.Status.SCHEDULED
+        reel.scheduled_at = old
+        reel.save(update_fields=["status", "scheduled_at"])
+    else:
+        reel.proposed_publish_at = old
+        reel.save(update_fields=["proposed_publish_at"])
+    client.force_login(user)
+    url = reverse("calendar:reschedule", args=[workspace.pk])
+    common = {"platform_post_id": reel.pk, "date_only": "1"}
+    moved = client.post(url, {**common, "new_datetime": new.isoformat(), "with_undo": "1"})
+    assert moved.status_code == 200, moved.content
+    sibling.refresh_from_db()
+    reel.refresh_from_db()
+    assert reel.publication_timing.at == new
+    if scheduled:
+        assert sibling.proposed_publish_at is None
+
+    undone = client.post(url, {**common, "action": "undo_date", "token": moved.json()["undo"]})
+    assert undone.status_code == 200, undone.content
+    sibling.refresh_from_db()
+    reel.refresh_from_db()
+    assert sibling.proposed_publish_at == old and sibling.trashed_at is not None
+    assert reel.publication_timing.at == old

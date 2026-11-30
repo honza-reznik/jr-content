@@ -828,5 +828,6 @@ def test_continue_upload_compares_with_the_version_row_not_its_srt_section():
     assert template.index("data-video-transcripts") < template.index("data-video-versions>")
     # A drop beside the fields says where to drop instead of being ignored.
     controls = (static / "media-controls.js").read_text()
-    assert "handleDrop(zone ? zone.dataset.mediaDrop : null" in controls
+    # P2-B46 3rd review: a visible SRT section under the cursor wins over the overlay zone.
+    assert "handleDrop(target ? target.dataset.mediaDrop : zone?.dataset.mediaDrop, files, target)" in controls
     assert '"Drop the file into the Video or SRT field."' in upload

@@ -3,7 +3,7 @@
     <a class="board-link" href="?client={{ workspace.pk }}&amp;view=board"{% if not active_preset %} aria-current="page"{% endif %}{% if default_preset.is_builtin %} aria-description="Personal default" title="Board · Personal default"{% endif %}>Board{% if default_preset.is_builtin %}<span class="board-sr"> (default)</span>{% endif %}</a>
     {% for preset in board_presets %}
     {% with scope=preset.owner_id|yesno:"Personal,Shared" %}
-    <a class="board-link" href="?client={{ workspace.pk }}&amp;view={{ preset.pk }}"{% if active_preset.pk == preset.pk %} aria-current="page"{% endif %} aria-description="{{ scope }}{% if default_preset.pk == preset.pk %} default{% endif %}" title="{{ preset.name }} · {{ scope }}{% if default_preset.pk == preset.pk %} · Default{% endif %}">
+    <a class="board-link" href="?client={{ workspace.pk }}&amp;view={{ preset.pk }}"{% if active_preset.pk == preset.pk %} aria-current="page"{% endif %} aria-description="{{ scope }}{% if default_preset.pk == preset.pk %} default{% endif %}" data-preset-scope="{{ scope|lower }}" title="{{ preset.name }} · {{ scope }}{% if default_preset.pk == preset.pk %} · Default{% endif %}">
       <svg class="board-view-scope" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="{% if preset.owner_id %}12{% else %}9{% endif %}" cy="7" r="4"/>
         {% if preset.owner_id %}<path d="M4 21v-2a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v2"/>{% else %}<path d="M2 21v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2m6 0v-2a4 4 0 0 0-3-4m-2-12a4 4 0 0 1 0 8"/>{% endif %}
@@ -47,7 +47,12 @@
     <label class="board-check"><input type="checkbox" value="{{ key }}" data-property-toggle{% if visible %} checked{% endif %}>{{ label }}</label>
     {% endfor %}
   </div>
-  <footer><button type="button" class="board-secondary" data-close-board-panel>Done</button></footer>
+  <p class="board-view-error" data-property-error role="alert" hidden></p>
+  <footer class="board-property-actions">
+    <button type="button" class="board-property-save" data-property-save="me">Save for me</button>
+    {% if can_share_board_view %}<button type="button" class="board-property-save" data-property-save="all">Save for all</button>{% endif %}
+    <button type="button" class="board-property-save board-primary" data-property-save="new">Save as new view</button>
+  </footer>
 </dialog>
 <dialog id="board-save-view" class="board-panel board-save-view" aria-labelledby="board-save-view-title">
   <form data-board-view-form>

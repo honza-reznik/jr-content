@@ -4,6 +4,8 @@ One rule for the chip offered as draggable and for the drop endpoint (``reschedu
 calendar never offers a drag the server refuses.
 """
 
+from datetime import datetime
+
 from django.db.models import Case, F, Q, When
 from django.db.models.functions import Coalesce
 
@@ -30,12 +32,12 @@ def drop_refusal(pp, membership, *, date_only=False):
     """
     if date_only and not can_change_dates(membership, pp.post):
         return 403, "You do not have permission to change this output's publication date."
-    if not pp.is_reschedulable:
+    if not pp.is_reschedulable and not (date_only and manual_publication(pp)):
         return 400, "Post cannot be rescheduled in its current status."
     if date_only:
         if not getattr(getattr(pp.social_account, "jrc_channel", None), "is_enabled", False):
             return 400, "Choose an output on an enabled channel."
-        if is_client(membership) and not pp.publication_timing.at:
+        if is_client(membership) and not calendar_output_date(pp):
             return 400, "This output does not have a publication date yet."
         return None
     permissions = membership.effective_permissions if membership else {}
@@ -51,13 +53,70 @@ def drop_refusal(pp, membership, *, date_only=False):
     return None
 
 
+PUBLISHED_FUTURE_REFUSAL = "A published output's date can only be corrected to a past date or time."
+
+
+def manual_publication(output):
+    """Only an output recorded as manually published can have its actual date corrected.
+
+    Calendar rows include channel-less ideas (a stand-in without workflow fields), which are never published.
+    """
+    if getattr(output, "status", None) == PlatformPost.Status.PUBLISHED:
+        return getattr(output, "jrc_publication", None)
+    return None
+
+
+def calendar_output_date(output):
+    publication = manual_publication(output)
+    return publication.published_at if publication else output.publication_timing.at
+
+
+def save_publication_date(output, published_at, *, recorded_at):
+    publication = manual_publication(output)
+    publication.published_at = recorded_at
+    publication.save(update_fields=["published_at"])
+    output.published_at = published_at
+    output.save(update_fields=["published_at", "updated_at"])
+
+
+def date_target_refusal(outputs, target, now, tz):
+    """One time rule for every calendar or detail date change (P2-B45).
+
+    A planned output moves only into the future. A published output's date records when it went out,
+    so it can only be corrected to a moment that has already happened. A selection mixing both kinds
+    therefore has no valid time and is refused as a whole. A whole-day drop can rule out invalid
+    dates before resolving its inherited time.
+    """
+    local_time = target.astimezone(tz) if isinstance(target, datetime) else None
+    target_day = local_time.date() if local_time is not None else target
+    today = now.astimezone(tz).date()
+    if target_day > today or (local_time is not None and target > now):
+        if any(manual_publication(output) for output in outputs):
+            return PUBLISHED_FUTURE_REFUSAL
+        return None
+    if local_time is None and target_day == today:
+        return None  # The time within today still has to be resolved.
+    if all(manual_publication(output) for output in outputs):
+        return None
+    if target_day < today:
+        return f"Can't move to {target_day:%Y-%m-%d} – the date is in the past."
+    return f"Can't move to {local_time:%Y-%m-%d %H:%M} – the time is in the past."
+
+
 def output_date_expression():
-    """A chip shows its own date first, with the inherited dates as a fallback."""
+    """Use this output's planning date first, with inherited dates as a fallback."""
     return Coalesce(
         "scheduled_at",
         "proposed_publish_at",
         "post__scheduled_at",
         Case(When(~Q(status__in=PlatformPost.PROTECTED_STATUSES), then=F("post__proposed_publish_at"))),
+    )
+
+
+def calendar_output_date_expression():
+    return Coalesce(
+        Case(When(status=PlatformPost.Status.PUBLISHED, then=F("jrc_publication__published_at"))),
+        output_date_expression(),
     )
 
 
@@ -101,6 +160,8 @@ def can_bulk_publish(output, membership):
 
 def change_output_date(output, membership, new_dt, *, proposal_only=False):
     """Update an existing date from Publish, with the same rights as a drop."""
+    from zoneinfo import ZoneInfo
+
     from django.core.exceptions import PermissionDenied, ValidationError
     from django.db import transaction
     from django.utils import timezone
@@ -115,11 +176,15 @@ def change_output_date(output, membership, new_dt, *, proposal_only=False):
         if refusal := drop_refusal(locked, membership, date_only=True):
             status, message = refusal
             raise (PermissionDenied if status == 403 else ValidationError)(message)
-        timing = locked.publication_timing
-        if not timing.at or (proposal_only and not timing.proposed):
+        publication = manual_publication(locked)
+        if not calendar_output_date(locked) or (
+            proposal_only and (publication or not locked.publication_timing.proposed)
+        ):
             raise ValidationError("This output's publication date changed. Refresh and try again.")
-        if new_dt <= timezone.now():
-            raise ValidationError("Choose a future publication date and time.")
+        if refusal := date_target_refusal(
+            [locked], new_dt, timezone.now(), ZoneInfo(locked.post.workspace.effective_timezone)
+        ):
+            raise ValidationError(refusal)
         change_output_dates([locked], new_dt)
 
 
@@ -131,7 +196,10 @@ def change_output_dates(outputs, new_dt):
 
     by_parent = {}
     for output in outputs:
-        by_parent.setdefault(output.post_id, []).append(output)
+        if manual_publication(output):
+            save_publication_date(output, new_dt, recorded_at=new_dt)
+        else:
+            by_parent.setdefault(output.post_id, []).append(output)
     for siblings in by_parent.values():
         post = siblings[0].post
         committed = {pp.pk for pp in siblings if pp.scheduled_at or pp.status == PlatformPost.Status.SCHEDULED}

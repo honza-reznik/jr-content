@@ -9,7 +9,7 @@
     return "Cannot be done: " + reason;
   }
 
-  function bindDrop(root, handleDrop, {frames = [], enabled = () => true, prepare = () => {}} = {}) {
+  function bindDrop(root, handleDrop, {frames = [], enabled = () => true, prepare = () => {}, directTarget} = {}) {
     const overlay = root.querySelector("[data-media-overlay]");
     if (!overlay) return;
     const lifetime = new AbortController();
@@ -45,9 +45,11 @@
     function drop(event, zone) {
       if (!hasFiles(event)) return;
       event.preventDefault();
+      const files = [...event.dataTransfer.files];
+      const target = directTarget?.(event, files);
       reset();
       // A drop beside the fields reaches the handler without a kind, so it can say where to drop.
-      if (enabled()) handleDrop(zone ? zone.dataset.mediaDrop : null, [...event.dataTransfer.files]);
+      if (enabled()) handleDrop(target ? target.dataset.mediaDrop : zone?.dataset.mediaDrop, files, target);
     }
 
     for (const type of ["dragenter", "dragover"]) {

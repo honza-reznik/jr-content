@@ -121,7 +121,6 @@
         var srt = element("section", "", "space-y-3 rounded-lg border border-stone-200 bg-white p-3", "data-transcript");
         // Its own attribute: a row lookup by [data-version] must never find the SRT section first.
         srt.dataset.transcriptVersion = v.id;
-        srt.dataset.mediaDrop = "srt";
         srt.appendChild(element("h4", "SRT transcript", "text-sm font-semibold text-stone-900"));
         srt.appendChild(element("p", "", "break-words text-sm text-stone-600", "data-transcript-name"));
         var actions = element("div", "", "flex flex-wrap items-center gap-2");
@@ -130,6 +129,7 @@
         actions.appendChild(download);
         actions.appendChild(element("button", "Preview text", actionClasses, "data-transcript-preview"));
         if (c.can_upload) {
+          srt.dataset.mediaDrop = "srt";
           var label = element("label", "Upload, replace or drop SRT (max 1 MB)", "block w-full text-sm text-stone-700");
           var input = element("input", "", "sr-only", "data-transcript-file");
           input.type = "file"; input.accept = ".srt";
