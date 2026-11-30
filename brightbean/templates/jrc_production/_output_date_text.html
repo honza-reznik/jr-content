@@ -1,1 +1,1 @@
-{% load tz %}<span class="output-date-state output-date-state--{{ date.state }}">{% if date.at %}<time datetime="{{ date.at|date:'c' }}">{{ date.at|date:"M j, H:i" }}</time> · {{ date.label }}{% else %}No date{% endif %}</span>
+{% load tz %}<span class="output-date-state output-date-state--{{ date.state }}">{% if date.at %}<time datetime="{{ date.at|date:'c' }}">{{ date.at|date:"M j, H:i" }}</time>{% else %}<span class="output-date-missing">No date</span>{% endif %} · {{ date.label }}</span>

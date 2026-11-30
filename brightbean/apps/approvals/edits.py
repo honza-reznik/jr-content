@@ -122,7 +122,7 @@ def return_edited_to_review(post, before):
         # holds for a writer that did not lock): a copy the publisher claimed is never overwritten.
         changes = {"status": PlatformPost.Status.PENDING_REVIEW, "updated_at": timezone.now()}
         # P2-B48 (JRC-91): the dropped planned time stays visible as this output's own proposed date.
-        planned_at = (pp.scheduled_at or post.scheduled_at) if timed and is_planned(pp) else None
+        planned_at = pp.scheduled_at if timed and is_planned(pp) else None
         kept_at = planned_at if planned_at is not None and planned_at > timezone.now() else None
         if timed:
             changes["scheduled_at"] = None

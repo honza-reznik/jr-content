@@ -15,7 +15,7 @@ from sqlalchemy import text
 
 from .celery_app import celery_app
 from ..database import SessionLocal
-from ..models.asset import AssetVersion, MediaFile, ProcessingStatus, AssetType
+from ..models.asset import AssetVersion, FileType, MediaFile, ProcessingStatus, AssetType
 from ..models.asset import Asset
 from ..services.s3_service import get_s3_client
 from ..config import settings
@@ -360,9 +360,9 @@ def _publish_event(project_id: str, event_type: str, payload: dict):
     return event_service.publish_sync(project_id, event_type, payload)
 
 
-def _eligible_media_rows(db):
-    """Rows the #124 backfill still needs: (MediaFile, asset_type) pairs."""
-    return (
+def _eligible_media_rows(db, refresh_video_dimensions=False):
+    """Ready media that still needs metadata, or existing video dimensions to refresh."""
+    query = (
         db.query(MediaFile, Asset.asset_type)
         .join(AssetVersion, MediaFile.version_id == AssetVersion.id)
         .join(Asset, AssetVersion.asset_id == Asset.id)
@@ -370,21 +370,22 @@ def _eligible_media_rows(db):
             AssetVersion.processing_status == ProcessingStatus.ready,
             AssetVersion.deleted_at.is_(None),
             Asset.deleted_at.is_(None),
-            MediaFile.duration_seconds.is_(None),
-            Asset.asset_type.in_([AssetType.video, AssetType.audio]),
         )
-        .all()
     )
+    if refresh_video_dimensions:
+        return query.filter(Asset.asset_type == AssetType.video, MediaFile.file_type == FileType.video).all()
+    return query.filter(
+        MediaFile.duration_seconds.is_(None), Asset.asset_type.in_([AssetType.video, AssetType.audio])
+    ).all()
 
 
 @celery_app.task(bind=True)
-def backfill_media_metadata(self):
-    """One-off backfill for #124: probe raw S3 files to populate missing
-    duration/width/height/fps on already-processed media. Idempotent —
-    only touches rows where duration_seconds IS NULL."""
+def backfill_media_metadata(self, refresh_video_dimensions=False):
+    """Probe raw S3 files to fill missing metadata or to correct stored video dimensions."""
     import subprocess
     from packages.transcoder.ffmpeg_transcoder import (
         _PRIMARY_VIDEO_STREAM,
+        display_dimensions,
         parse_probe_metadata,
     )
     from packages.transcoder.redact import redact_presigned_urls
@@ -393,7 +394,7 @@ def backfill_media_metadata(self):
     db = SessionLocal()
     updated = skipped = 0
     try:
-        rows = _eligible_media_rows(db)
+        rows = _eligible_media_rows(db, refresh_video_dimensions)
         s3 = get_s3_client()
         for media_file, asset_type in rows:
             row_id = media_file.id
@@ -420,10 +421,18 @@ def backfill_media_metadata(self):
                     if meta is None:
                         skipped += 1
                         continue
-                    media_file.duration_seconds = meta.duration_seconds or None
-                    media_file.width = meta.width or None
-                    media_file.height = meta.height or None
-                    media_file.fps = meta.fps or None
+                    width, height = display_dimensions(data["streams"][0])
+                    if refresh_video_dimensions:
+                        if not width or not height:
+                            skipped += 1
+                            continue
+                        if (media_file.width, media_file.height) == (width, height):
+                            continue
+                    else:
+                        media_file.duration_seconds = meta.duration_seconds or None
+                        media_file.fps = meta.fps or None
+                    media_file.width = width or None
+                    media_file.height = height or None
                 else:
                     duration = float((data.get("format") or {}).get("duration") or 0)
                     media_file.duration_seconds = duration or None

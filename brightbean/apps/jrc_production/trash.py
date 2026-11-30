@@ -94,6 +94,13 @@ def trash_output(output, user):
     output.trashed_at = timezone.now()
     output.trashed_by = user
     output.save(update_fields=[*PlatformPost.TRANSITION_FIELDS, "trashed_at", "trashed_by", "updated_at"])
+    if not post.platform_posts.filter(social_account_id=output.social_account_id).exists():
+        QueueEntry.objects.filter(
+            post=post,
+            queue__social_account_id=output.social_account_id,
+            platform_post__isnull=True,
+            needs_output_resolution=False,
+        ).delete()
     sync_post_scheduled_at(post)
     post.save(update_fields=["updated_at"])
     return output

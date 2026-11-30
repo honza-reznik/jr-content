@@ -24,7 +24,23 @@ MENTION_REGEX = re.compile(r"(?:^|(?<=\s))@(\w[\w.]*)")
 MAX_ATTACHMENT_SIZE = 5 * 1024 * 1024  # 5MB
 
 
-def can_view_comment(comment, user):
+def _within_account_scope(comment, allowed_account_ids):
+    if allowed_account_ids is None:
+        return True
+    if comment.text_version_id:
+        output = comment.text_version.document.platform_post
+    elif comment.shotlist_version_id:
+        output = comment.shotlist_version.platform_post
+    elif comment.image_version_id:
+        output = comment.image_version.item.platform_post
+    elif comment.thumbnail_version_id:
+        output = comment.thumbnail_version.platform_post
+    else:
+        return True
+    return output is None or output.social_account_id in allowed_account_ids
+
+
+def can_view_comment(comment, user, *, allowed_account_ids=None):
     """Require access to both the comment and every enclosing thread."""
     if comment.post.trashed_at is not None:
         return False
@@ -41,6 +57,7 @@ def can_view_comment(comment, user):
             or current.post_id != comment.post_id
             or current.is_deleted
             or not version_belongs_to_post(current)
+            or not _within_account_scope(current, allowed_account_ids)
             or section_key(current) != section_key(comment)
         ):
             return False
@@ -67,6 +84,7 @@ def create_comment(
     shotlist_state=None,
     shotlist_format="",
     image_version_id=None,
+    allowed_account_ids=None,
 ):
     """Create a comment on a post and notify @mentioned users.
 
@@ -114,9 +132,9 @@ def create_comment(
             parent_comment__isnull=True,
             deleted_at__isnull=True,
         ).first()
-        if parent_comment is None:
-            raise ValueError("Comment thread not found.")
-        if is_client and parent_comment.visibility != PostComment.Visibility.EXTERNAL:
+        if parent_comment is None or not can_view_comment(
+            parent_comment, author, allowed_account_ids=allowed_account_ids
+        ):
             raise ValueError("Comment thread not found.")
         # Replies stay at the same privacy level as their parent.
         visibility = parent_comment.visibility
@@ -153,8 +171,6 @@ def create_comment(
             text_version = TextVersion.objects.select_related("document").get(
                 pk=text_version_id, document__post=post, state="final"
             )
-            if version_revision is not None and text_version.revision != int(version_revision):
-                raise ValueError("This version changed. Reload the text before commenting.")
         if shotlist_version_id:
             shotlist_version = ShotlistVersion.objects.get(pk=shotlist_version_id, post=post)
         if thumbnail_version_id:
@@ -172,23 +188,15 @@ def create_comment(
         raise ValueError("Text version not found.") from exc
     if sum(v is not None for v in (text_version, shotlist_version, image_version, thumbnail_version)) > 1:
         raise ValueError("Choose one version.")
-    if parent_comment:
-        # Replies cannot escape the document/format of their root. Legacy callers inherit its version.
-        if not text_version and not shotlist_version and not image_version and not thumbnail_version:
-            text_version, shotlist_version, image_version, thumbnail_version = (
-                parent_comment.text_version,
-                parent_comment.shotlist_version,
-                parent_comment.image_version,
-                parent_comment.thumbnail_version,
-            )
-        if not can_view_comment(parent_comment, author):
-            raise ValueError("Comment thread not found.")
-        if section_key(parent_comment) != version_section(
-            text_version, shotlist_version, image_version, thumbnail_version
-        ):
-            raise ValueError("Choose a version from this thread's section.")
-
-    comment = PostComment.objects.create(
+    # Replies cannot escape the document/format of their root. Legacy callers inherit its version.
+    if parent_comment and not any((text_version, shotlist_version, image_version, thumbnail_version)):
+        text_version, shotlist_version, image_version, thumbnail_version = (
+            parent_comment.text_version,
+            parent_comment.shotlist_version,
+            parent_comment.image_version,
+            parent_comment.thumbnail_version,
+        )
+    comment = PostComment(
         post=post,
         author=author,
         parent_comment=parent_comment,
@@ -200,6 +208,13 @@ def create_comment(
         image_version=image_version,
         thumbnail_version=thumbnail_version,
     )
+    if not _within_account_scope(comment, allowed_account_ids):
+        raise ValueError("Text version not found.")
+    if parent_comment and section_key(parent_comment) != section_key(comment):
+        raise ValueError("Choose a version from this thread's section.")
+    if text_version_id and version_revision is not None and text_version.revision != version_revision:
+        raise ValueError("This version changed. Reload the text before commenting.")
+    comment.save()
 
     if membership.workspace_role == WorkspaceMembership.WorkspaceRole.CLIENT:
         from apps.jrc_production.notifications import notify_client_comment
@@ -276,7 +291,7 @@ def delete_comment(comment_id, user, workspace, *, post):
     return comment
 
 
-def get_visible_comments(posts, user, workspace):
+def get_visible_comments(posts, user, workspace, *, allowed_account_ids=None):
     """Select visible roots and their full reply trees in one batch.
 
     Each node exposes only authorized children in ``visible_replies``. A hidden,
@@ -299,8 +314,8 @@ def get_visible_comments(posts, user, workspace):
         .select_related(
             "author",
             "post",
-            "text_version__document",
-            "shotlist_version",
+            "text_version__document__platform_post",
+            "shotlist_version__platform_post",
             "image_version__item__platform_post",
             "thumbnail_version__platform_post",
         )
@@ -316,7 +331,7 @@ def get_visible_comments(posts, user, workspace):
     children = defaultdict(list)
     roots = []
     for comment in qs:
-        if not version_belongs_to_post(comment):
+        if not version_belongs_to_post(comment) or not _within_account_scope(comment, allowed_account_ids):
             continue
         comment.visible_replies = []
         if comment.parent_comment_id is None:
@@ -336,9 +351,9 @@ def get_visible_comments(posts, user, workspace):
     return roots
 
 
-def get_comments_for_post(post, user):
+def get_comments_for_post(post, user, *, allowed_account_ids=None):
     """Single-post adapter for the shared visible comment tree selector."""
-    return get_visible_comments([post], user, post.workspace)
+    return get_visible_comments([post], user, post.workspace, allowed_account_ids=allowed_account_ids)
 
 
 def resolve_comment(comment_id, user, workspace, *, resolved=True):
@@ -413,7 +428,9 @@ def version_section(text_version, shotlist_version, image_version=None, thumbnai
     if text_version:
         return (text_version.document.kind, str(text_version.document_id))
     if shotlist_version:
-        return ("shotlist", str(shotlist_version.platform_post_id or shotlist_version.output_format))
+        from apps.jrc_production.shotlist import list_key
+
+        return ("shotlist", list_key(shotlist_version))
     if thumbnail_version:
         return ("thumbnails", str(thumbnail_version.pk))
     return ("discussion", "")
@@ -435,7 +452,7 @@ def comment_url(comment):
         if section == "caption":
             query["output"] = str(comment.text_version.document.platform_post_id)
     if comment.shotlist_version_id:
-        query["format"] = str(comment.shotlist_version.platform_post_id or comment.shotlist_version.output_format)
+        query["format"] = section_key(comment)[1]
     if comment.image_version_id:
         query["version"] = str(comment.image_version_id)
         query["item"] = str(comment.image_version.item_id)
@@ -445,15 +462,22 @@ def comment_url(comment):
     return content_path(comment.post).split("?", 1)[0] + "?" + urlencode(query) + "#comment-" + str(comment.pk)
 
 
-def read_comment_version(comment, user):
+def read_comment_version(comment, user, *, allowed_account_ids=None):
     """Read the immutable text through the same privacy boundary as its comment."""
     from apps.jrc_texts.content import content_to_plain_text
 
-    if not can_view_comment(comment, user):
+    if not can_view_comment(comment, user, allowed_account_ids=allowed_account_ids):
         raise PermissionError("Comment not found.")
     if comment.thumbnail_version_id:
+        from apps.jrc_thumbnails.services import preview_url
+
         version = comment.thumbnail_version
-        return {"number": version.number, "image": version.image.url, "text": f"Thumbnail V{version.number}"}
+        # The bounded preview: the original is served only by the download view, under its own rules.
+        return {
+            "number": version.number,
+            "image": preview_url(version, comment.post.workspace_id, large=True),
+            "text": f"Thumbnail V{version.number}",
+        }
     if comment.text_version_id:
         version = comment.text_version
         text = (

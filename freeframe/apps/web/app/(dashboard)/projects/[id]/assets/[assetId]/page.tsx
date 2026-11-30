@@ -84,7 +84,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
   // 390px screen left roughly 30px for the video (#331). The share screen has
   // always done this; the project page never did.
   const [sidebarOpen, setSidebarOpen] = useState(
-    () => typeof window === 'undefined' || window.matchMedia('(min-width: 768px)').matches,
+    () => isEmbed || typeof window === 'undefined' || window.matchMedia('(min-width: 768px)').matches,
   )
 
   // Below `md` the comment panel becomes a bottom sheet so the video stays in
@@ -93,11 +93,27 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
   // the little height there is.
   const isWide = useMediaQuery('(min-width: 768px)')
   const isLandscape = useMediaQuery('(orientation: landscape)')
-  const useSheet = !isWide && !isLandscape
+  const hostIsWide = useMediaQuery('(min-width: 640px)', isEmbed)
+  const embeddedVideo = isEmbed && asset?.asset_type === 'video'
+  const media = currentVersion?.files?.find(file => file.file_type === 'video')
+  const [playbackSize, setPlaybackSize] = useState<{ versionId: string; aspect: number }>()
+  const versionId = currentVersion?.id
+  const onMediaAspect = useCallback((aspect: number) => {
+    if (versionId) setPlaybackSize({ versionId, aspect })
+  }, [versionId])
+  // Older versions stored the encoded size of the source. The stream reports
+  // its displayed size when it loads, including the baked-in rotation.
+  const portrait = playbackSize && playbackSize.versionId === versionId
+    ? playbackSize.aspect < 1
+    : !!(media?.width && media.height && media.height > media.width)
+  const commentsBelow = embeddedVideo && (!hostIsWide || !portrait)
+  const useSheet = !embeddedVideo && !isWide && !isLandscape
+  const showComments = embeddedVideo ? sidebarOpen : shouldShowEmbedCommentsPanel(isEmbed, isLandscape, sidebarOpen, useSheet)
   const [sheetState, setSheetState] = useState<SheetState>(() => isEmbed ? 'half' : 'peek')
   const [sheetHeight, setSheetHeight] = useState(PEEK_PX)
   const { isPlaying, togglePlay } = useMediaTransport()
   const reviewRootRef = useRef<HTMLDivElement>(null)
+  const viewerColumnRef = useRef<HTMLDivElement>(null)
 
   // MUST be stable: MobileCommentSheet lists it as an effect dependency, so an
   // unstable reference would re-fire it on every render.
@@ -123,7 +139,11 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
   // Capping instead of shifting means the whole frame stays visible at every
   // sheet state and the picture scales rather than moves. The player reports
   // the measured height of its controls, comment markers included (P1-B26).
-  const { onControlsHeight } = useStageCap(reviewRootRef, useSheet, sheetHeight)
+  const { onControlsHeight } = useStageCap(
+    embeddedVideo ? viewerColumnRef : reviewRootRef,
+    embeddedVideo || useSheet,
+    embeddedVideo ? 0 : sheetHeight,
+  )
 
 
   const deepLinkApplied = useRef(false)
@@ -416,9 +436,11 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
       case 'video':
         return (
           <VideoPlayer
+            key={embeddedVideo ? versionId : undefined}
             assetId={asset.id}
             comments={comments}
             onControlsHeight={onControlsHeight}
+            onMediaAspect={embeddedVideo ? onMediaAspect : undefined}
             className="flex-1 min-h-0"
             overlay={
               <>
@@ -505,6 +527,7 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
   const commentPanelNode = (
     <CommentPanel
       canComment={canComment}
+      compactEmptyState={commentsBelow}
       comments={comments as any}
       currentUserId={user?.id}
       showInternalFilter={canPostInternal}
@@ -719,28 +742,31 @@ function ReviewScreenInner({ projectId }: { projectId: string }) {
         <CompareOverlay asset={asset} versions={versions} rightVersion={currentVersion} onClose={closeCompare} canComment={canComment} allowInternal={canPostInternal} />
       ) : (
       <>
-      {/* Embedded review starts with Comments open. Reserve its measured height
-          so the player's transport row remains tappable above the sheet, even
-          while dragging it. The normal review keeps its existing peek band. */}
+      {/* The review column has its own height when embedded comments are below the player. */}
       <div
         ref={reviewRootRef}
-        className={cn("relative flex flex-1 overflow-hidden min-h-0", useSheet && !isEmbed && "pb-14")}
+        className={cn("relative flex flex-1 overflow-hidden min-h-0", commentsBelow && "flex-col", useSheet && !isEmbed && "pb-14")}
+        data-comment-layout={embeddedVideo ? (commentsBelow ? "below" : "beside") : undefined}
         style={useSheet && isEmbed ? { paddingBottom: sheetHeight } : undefined}
       >
         {/* Left: viewer column */}
         <div
-          className="flex-1 flex flex-col bg-bg-primary overflow-hidden min-w-0"
+          ref={viewerColumnRef}
+          className="flex-1 flex flex-col bg-bg-primary overflow-hidden min-w-0 min-h-0"
         >
           {/* Media viewer */}
           {renderMediaViewer()}
         </div>
 
-        {/* Right: comments sidebar. Above `md`, and on a landscape phone where
-            the spare room is horizontal, this stays a column beside the media.
-            Below that the same nodes go into MobileCommentSheet instead, so the
-            panel keeps the video in view rather than covering it. */}
-        {shouldShowEmbedCommentsPanel(isEmbed, isLandscape, sidebarOpen, useSheet) && (
-          <div className="w-full md:w-[360px] absolute inset-y-0 right-0 z-20 md:static md:inset-auto max-md:landscape:static max-md:landscape:inset-auto max-md:landscape:w-[45%] max-md:landscape:max-w-[360px] flex flex-col border-l-0 md:border-l max-md:landscape:border-l border-border bg-bg-secondary shrink-0 animate-in slide-in-from-right-2 duration-150">
+        {/* Embedded video places the same comment controls beside portrait media
+            or below it. Other review pages use the responsive sidebar or sheet. */}
+        {showComments && (
+          <div data-review-comments className={cn(
+            "flex flex-col border-border bg-bg-secondary min-h-0 shrink-0",
+            commentsBelow ? "w-full h-[42%] border-t" : embeddedVideo
+              ? "w-[40%] max-w-[360px] border-l"
+              : "w-full md:w-[360px] absolute inset-y-0 right-0 z-20 md:static md:inset-auto max-md:landscape:static max-md:landscape:inset-auto max-md:landscape:w-[45%] max-md:landscape:max-w-[360px] border-l-0 md:border-l max-md:landscape:border-l animate-in slide-in-from-right-2 duration-150",
+          )}>
             {panelTabs}
             <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
               {activeTab === 'comments' ? (

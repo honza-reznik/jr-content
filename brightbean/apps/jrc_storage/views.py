@@ -35,7 +35,7 @@ RATE_WINDOW_SECONDS = 300
 MIN_BYTES_PER_SECOND = 64 * 1024
 
 
-def _authorized(user, key, workspace=None):
+def _authorized(user, key, workspace=None, *, allow_thumbnail_original=False):
     """Check current visibility and report whether the file is a known preview or icon."""
     # P2-B30: every active workspace the person may open (membership or organization owner/admin).
     workspace_ids = accessible_workspaces(user).values("pk")
@@ -56,22 +56,24 @@ def _authorized(user, key, workspace=None):
             return True
         raise Http404
     if key.startswith("jrc_thumbnails/"):
-        # P1-B10: a channel thumbnail is visible to every member of its workspace (viewer included).
+        # A preview is visible to every active member. The download view checks the original separately.
         from apps.jrc_thumbnails.models import ChannelThumbnail
 
-        filename = (
+        allowed = Q(small_image=key) | Q(preview_image=key)
+        if allow_thumbnail_original:
+            allowed |= Q(image=key)
+        filenames = (
             ChannelThumbnail.objects.filter(
-                Q(image=key) | Q(small_image=key),
+                allowed,
                 post__workspace_id__in=workspace_ids,
                 post__trashed_at__isnull=True,
                 platform_post__trashed_at__isnull=True,
             )
-            .values_list("small_image", flat=True)
+            .values_list("small_image", "preview_image")
             .first()
         )
-        if filename is not None:
-            # Older thumbnails had no smaller derivative and use the original in the calendar.
-            return not filename or filename == key
+        if filenames is not None:
+            return key in filenames
         raise Http404
     if key.startswith("jrc_content_images/"):
         # Only bounded previews use the generic gateway. Originals go through the download rule.
@@ -184,11 +186,11 @@ def _storage():
     ), bucket
 
 
-def stored_file(request, key, *, workspace=None):
+def stored_file(request, key, *, workspace=None, allow_thumbnail_original=False):
     """Every entry point checks current access before reserving or reading bytes."""
     if not request.user.is_authenticated or not request.user.is_active:
         return _headers(HttpResponse(status=403))
-    preview = _authorized(request.user, key, workspace)
+    preview = _authorized(request.user, key, workspace, allow_thumbnail_original=allow_thumbnail_original)
     try:
         release = acquire(request.user, preview=preview)
     except TransferUnavailableError as exc:

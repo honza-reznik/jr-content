@@ -4,12 +4,15 @@
 import logging
 import uuid
 import warnings
+from contextlib import contextmanager
 
+from botocore.exceptions import BotoCoreError, ClientError
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files import File
 from django.core.files.base import ContentFile
 from django.db import transaction
 from django.db.models import Max
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.text import slugify
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -33,7 +36,11 @@ EXTENSIONS = {"jpg", "jpeg", "png", "webp"}
 DECLARED_TYPES = {"image/jpeg", "image/jpg", "image/pjpeg", "image/png", "image/webp"}
 TYPE_ERROR = "Upload a JPG, PNG or WebP image."
 SMALL_IMAGE_MAX_SIDE = 480
+PREVIEW_IMAGE_MAX_SIDE = 1600
 SMALL_IMAGE_QUALITY = 82
+PREVIEW_SIZES = {"small_image": SMALL_IMAGE_MAX_SIDE, "preview_image": PREVIEW_IMAGE_MAX_SIDE}
+PREVIEW_SUFFIXES = {"small_image": "-small", "preview_image": "-preview"}
+PREVIEW_ERRORS = (OSError, BotoCoreError, ClientError, ValueError, Image.DecompressionBombError)
 
 
 def member(workspace, user):
@@ -114,15 +121,17 @@ def validate_image(upload):
     return {"content_type": content_type, "extension": canonical, "width": width, "height": height}
 
 
-def generate_small_image(image_file):
+def generate_small_image(image_file, *, max_side=SMALL_IMAGE_MAX_SIDE):
     """Return a bounded JPEG preview while leaving the source file unchanged."""
     from io import BytesIO
 
     image_file.seek(0)
     with Image.open(image_file) as opened:
+        if opened.width * opened.height > MAX_PIXELS:
+            raise ValueError("The image has too many pixels.")
         # Phones store rotation in EXIF; browsers apply it to the original, so the preview must too.
         source = ImageOps.exif_transpose(opened)
-        source.thumbnail((SMALL_IMAGE_MAX_SIDE, SMALL_IMAGE_MAX_SIDE), Image.Resampling.LANCZOS)
+        source.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
         if source.mode in ("RGBA", "LA") or (source.mode == "P" and "transparency" in source.info):
             rgba = source.convert("RGBA")
             preview = Image.new("RGB", rgba.size, "white")
@@ -135,14 +144,94 @@ def generate_small_image(image_file):
     return ContentFile(output.getvalue(), name="preview.jpg")
 
 
+def derivative_field(*, large=False):
+    """The stored preview: ``preview_image`` (up to 1600 px) for the open preview, else ``small_image``."""
+    return "preview_image" if large else "small_image"
+
+
+def preview_url(thumbnail, workspace_id=None, *, large=False):
+    """Address of a bounded preview; never the original, which only the download view serves.
+
+    A stored preview goes through the private file gateway. A row without one (an upload whose preview
+    failed, or rows from before the preview existed and not yet backfilled) points at the preview view,
+    which queues the missing preview.
+    """
+    derivative = getattr(thumbnail, derivative_field(large=large))
+    if derivative:
+        return derivative.url
+    path = reverse(
+        "jrc_thumbnails:preview",
+        kwargs={
+            "workspace_id": workspace_id or thumbnail.post.workspace_id,
+            "post_id": thumbnail.post_id,
+            "platform_post_id": thumbnail.platform_post_id,
+            "thumbnail_id": thumbnail.pk,
+        },
+    )
+    return f"{path}?size=large" if large else path
+
+
+@contextmanager
+def _thumbnail_write():
+    """Remove files already saved if the matching database write rolls back."""
+    from .signals import delete_file
+
+    saved_files = []
+
+    def store(field, name, content):
+        field.save(name, content, save=False)
+        saved_files.append((field.storage, field.name))
+
+    def discard():
+        for storage, name in saved_files:
+            delete_file(storage, name)
+        saved_files.clear()
+
+    try:
+        with transaction.atomic():
+            try:
+                yield store
+            except Exception:
+                # Keep the row locked until its partial writes have been removed.
+                discard()
+                raise
+    except Exception:
+        discard()
+        raise
+
+
+def _store_preview(store, thumbnail, field, source):
+    content = generate_small_image(source, max_side=PREVIEW_SIZES[field])
+    store(getattr(thumbnail, field), f"{thumbnail.pk}{PREVIEW_SUFFIXES[field]}.jpg", content)
+
+
+def prepare_missing_previews(thumbnail_id):
+    """Called by the worker and the backfill command. Only one writer processes a version."""
+    from io import BytesIO
+
+    with _thumbnail_write() as store:
+        thumbnail = ChannelThumbnail.all_objects.select_for_update().filter(pk=thumbnail_id).first()
+        if thumbnail is None:
+            return False
+        missing = [field for field in PREVIEW_SIZES if not getattr(thumbnail, field)]
+        if not missing:
+            return False
+        with thumbnail.image.open("rb") as original:
+            source = BytesIO(original.read(MAX_BYTES + 1))
+        if source.getbuffer().nbytes > MAX_BYTES:
+            raise ValueError("The image is larger than 20 MB.")
+        for field in missing:
+            _store_preview(store, thumbnail, field, source)
+        thumbnail.save(update_fields=missing)
+    return True
+
+
 def upload_thumbnail(post, platform_post, user, upload, membership):
     """Store a new version; the newest version is the channel's current thumbnail.
 
     Thumbnails do not require approval (JRC-23/73). The shared edit guard therefore leaves
     approval and scheduling intact; ``thumbnail.returned`` stays empty for this edit.
     """
-    from apps.approvals.edits import return_edited_to_review, reviewed_content
-
     if platform_post.post_id != post.pk:
         raise ValidationError("Choose a channel of this content.")
     if not can_upload(post, membership):
@@ -150,35 +239,41 @@ def upload_thumbnail(post, platform_post, user, upload, membership):
     found = validate_image(upload)
     from apps.composer.models import Post
 
-    with transaction.atomic():
+    with _thumbnail_write() as store:
         # Same lock order as channel removal: the parent first, then the copy's history.
         post = Post.objects.select_for_update().select_related("workspace").get(pk=post.pk)
         if not can_upload(post, member(post.workspace, user)):
             raise PermissionDenied("You cannot upload thumbnails for this content.")
         if not post.platform_posts.filter(pk=platform_post.pk).exists():
             raise ValidationError("Choose a channel of this content.")
-        before = reviewed_content(post)
-        last = ChannelThumbnail.all_objects.filter(platform_post=platform_post).aggregate(n=Max("number"))["n"] or 0
-        thumbnail = ChannelThumbnail(
-            id=uuid.uuid4(),
-            post=post,
-            platform_post=platform_post,
-            number=last + 1,
-            original_name=(upload.name or "")[-255:],
-            content_type=found["content_type"],
-            size=upload.size,
-            width=found["width"],
-            height=found["height"],
-            uploaded_by=user,
-        )
-        thumbnail.image.save(f"{thumbnail.id}.{found['extension']}", File(upload), save=False)
+        return _store_version(post, platform_post, user, upload, found, store)
+
+
+def _store_version(post, platform_post, user, upload, found, store):
+    from apps.approvals.edits import return_edited_to_review, reviewed_content
+
+    before = reviewed_content(post)
+    last = ChannelThumbnail.all_objects.filter(platform_post=platform_post).aggregate(n=Max("number"))["n"] or 0
+    thumbnail = ChannelThumbnail(
+        id=uuid.uuid4(),
+        post=post,
+        platform_post=platform_post,
+        number=last + 1,
+        original_name=(upload.name or "")[-255:],
+        content_type=found["content_type"],
+        size=upload.size,
+        width=found["width"],
+        height=found["height"],
+        uploaded_by=user,
+    )
+    store(thumbnail.image, f"{thumbnail.pk}.{found['extension']}", File(upload))
+    for field in PREVIEW_SIZES:
         try:
-            thumbnail.small_image.save(f"{thumbnail.id}-small.jpg", generate_small_image(upload), save=False)
-        except (OSError, ValueError, Image.DecompressionBombError):
-            # The original passed validation; without a preview the templates fall back to it.
-            logger.warning("Could not create a small preview for thumbnail %s", thumbnail.id, exc_info=True)
-        thumbnail.save()
-        thumbnail.returned = return_edited_to_review(post, before)
+            _store_preview(store, thumbnail, field, upload)
+        except PREVIEW_ERRORS:
+            logger.warning("Could not create %s for thumbnail %s", field, thumbnail.pk, exc_info=True)
+    thumbnail.save()
+    thumbnail.returned = return_edited_to_review(post, before)
     return thumbnail
 
 
@@ -195,22 +290,52 @@ def video_outputs(post):
     return [output for output in enabled_outputs(post) if output.pk in ids]
 
 
-@transaction.atomic
 def copy_thumbnail(thumbnail, target, user):
     """Copy bytes to a new independently owned version; comments stay with their source."""
     from apps.composer.models import Post
 
+    with _thumbnail_write() as store:
+        post = Post.objects.select_for_update().select_related("workspace").get(pk=thumbnail.post_id)
+        if not can_upload(post, member(post.workspace, user)):
+            raise PermissionDenied("You cannot upload thumbnails for this content.")
+        source = ChannelThumbnail.objects.get(pk=thumbnail.pk, post=post, platform_post__trashed_at__isnull=True)
+        targets = [output for output in video_outputs(post) if output.pk != source.platform_post_id]
+        if target not in targets:
+            raise ValidationError("Choose another video output of this content.")
+        with source.image.open("rb") as stored:
+            image = ContentFile(stored.read(MAX_BYTES + 1), name=source.image.name.rsplit("/", 1)[-1])
+        return _store_version(post, target, user, image, validate_image(image), store)
+
+
+def latest_versions(thumbnails):
+    from apps.jrc_video.version_actions import latest_first
+
+    return latest_first(thumbnails, "created_at")
+
+
+@transaction.atomic
+def make_latest(thumbnail, user):
+    """Choose the version that goes out; the same edit guard as a new upload (``upload_thumbnail``).
+
+    ``thumbnail.returned`` lists the copies sent back to review (see ``approvals.edits``).
+    """
+    from apps.approvals.edits import return_edited_to_review, reviewed_content
+    from apps.composer.models import Post
+
     post = Post.objects.select_for_update().select_related("workspace").get(pk=thumbnail.post_id)
-    membership = member(post.workspace, user)
-    if not can_upload(post, membership):
-        raise PermissionDenied("You cannot upload thumbnails for this content.")
-    source = ChannelThumbnail.objects.get(pk=thumbnail.pk, post=post, platform_post__trashed_at__isnull=True)
-    targets = [output for output in video_outputs(post) if output.pk != source.platform_post_id]
-    if target not in targets:
-        raise ValidationError("Choose another video output of this content.")
-    with source.image.open("rb") as stored:
-        image = ContentFile(stored.read(), name=source.image.name.rsplit("/", 1)[-1])
-    return upload_thumbnail(post, target, user, image, membership)
+    if not can_upload(post, member(post.workspace, user)):
+        raise PermissionDenied("You cannot change the latest thumbnail.")
+    versions = ChannelThumbnail.objects.filter(
+        post=post, platform_post_id=thumbnail.platform_post_id, platform_post__trashed_at__isnull=True
+    )
+    thumbnail = versions.get(pk=thumbnail.pk)
+    thumbnail.returned = []
+    if latest_versions(versions).first().pk != thumbnail.pk:
+        before = reviewed_content(post)
+        thumbnail.made_latest_at = timezone.now()
+        thumbnail.save(update_fields=["made_latest_at"])
+        thumbnail.returned = return_edited_to_review(post, before)
+    return thumbnail
 
 
 @transaction.atomic

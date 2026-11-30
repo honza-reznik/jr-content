@@ -26,7 +26,7 @@ export function stageCapPx(rootHeight: number, sheetHeight: number, controlsHeig
  * the measured height of its controls (`onControlsHeight`), and the root is
  * observed as well, so a toolbar or viewport that changes size re-caps it.
  */
-export function useStageCap(rootRef: RefObject<HTMLElement>, useSheet: boolean, sheetHeight: number) {
+export function useStageCap(rootRef: RefObject<HTMLElement>, enabled: boolean, sheetHeight: number) {
   const [controlsHeight, setControlsHeight] = useState(CONTROLS_FALLBACK_PX)
   // Stable, so the player's effect does not re-subscribe on every render.
   const onControlsHeight = useCallback((px: number) => {
@@ -36,7 +36,7 @@ export function useStageCap(rootRef: RefObject<HTMLElement>, useSheet: boolean, 
   useEffect(() => {
     const root = rootRef.current
     if (!root) return
-    if (!useSheet) {
+    if (!enabled) {
       root.style.removeProperty('--ff-stage-max')
       return
     }
@@ -44,11 +44,13 @@ export function useStageCap(rootRef: RefObject<HTMLElement>, useSheet: boolean, 
       root.style.setProperty('--ff-stage-max', `${stageCapPx(root.clientHeight, sheetHeight, controlsHeight)}px`)
     }
     apply()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(apply)
-    observer.observe(root)
-    return () => observer.disconnect()
-  }, [rootRef, useSheet, sheetHeight, controlsHeight])
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(apply)
+    observer?.observe(root)
+    return () => {
+      observer?.disconnect()
+      root.style.removeProperty('--ff-stage-max')
+    }
+  }, [rootRef, enabled, sheetHeight, controlsHeight])
 
   return { controlsHeight, onControlsHeight }
 }

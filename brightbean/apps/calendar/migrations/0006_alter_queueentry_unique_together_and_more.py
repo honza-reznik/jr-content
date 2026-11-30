@@ -10,12 +10,20 @@ def assign_entries_to_outputs(apps, schema_editor):
     outputs = apps.get_model("composer", "PlatformPost")._base_manager.using(db)
     for entry in entries.select_related("queue").iterator():
         choices = outputs.filter(post_id=entry.post_id, social_account_id=entry.queue.social_account_id)
-        active = choices.filter(trashed_at__isnull=True)
-        candidates = list(active.values_list("pk", flat=True)[:2])
+        # A trashed output can also be the original owner. Never infer identity
+        # solely from the current set of active siblings.
+        candidates = list(choices.values_list("pk", flat=True)[:2])
         if len(candidates) > 1 and entry.assigned_slot_datetime is not None:
-            candidates = list(active.filter(scheduled_at=entry.assigned_slot_datetime).values_list("pk", flat=True)[:2])
-        if len(candidates) == 1:
+            candidates = list(
+                choices.filter(scheduled_at=entry.assigned_slot_datetime).values_list("pk", flat=True)[:2]
+            )
+        if len(candidates) == 1 and choices.filter(pk=candidates[0], trashed_at__isnull=True).exists():
             entries.filter(pk=entry.pk).update(platform_post_id=candidates[0])
+        elif choices.exists():
+            entries.filter(pk=entry.pk).update(needs_output_resolution=True)
+
+    if schema_editor.connection.vendor == "postgresql":
+        schema_editor.execute("SET CONSTRAINTS ALL IMMEDIATE")
 
 
 class Migration(migrations.Migration):
@@ -51,6 +59,11 @@ class Migration(migrations.Migration):
                 fields=("queue", "post"),
                 name="queue_entry_legacy_post",
             ),
+        ),
+        migrations.AddField(
+            model_name="queueentry",
+            name="needs_output_resolution",
+            field=models.BooleanField(default=False),
         ),
         migrations.RunPython(assign_entries_to_outputs, migrations.RunPython.noop),
     ]

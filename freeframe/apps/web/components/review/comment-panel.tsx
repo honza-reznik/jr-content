@@ -83,6 +83,7 @@ interface CommentPanelProps {
   canExport?: boolean;
   /** Match the permission that controls the comment composer. */
   canComment?: boolean;
+  compactEmptyState?: boolean;
   className?: string;
 }
 
@@ -816,6 +817,7 @@ export function CommentPanel({
   exportAsset,
   canExport = true,
   canComment = true,
+  compactEmptyState = false,
   className,
 }: CommentPanelProps) {
   const focusedCommentId = useReviewStore((s) => s.focusedCommentId);
@@ -1354,14 +1356,16 @@ export function CommentPanel({
         )}
 
         {!isLoading && sorted.length === 0 && (
-          <div className="flex flex-col items-center justify-center py-16 text-center px-6">
-            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-bg-tertiary text-text-tertiary mb-3">
-              <MessageSquare className="h-6 w-6" />
-            </div>
+          <div className={cn("flex flex-col items-center justify-center text-center px-6", compactEmptyState ? "py-2" : "py-16")}>
+            {!compactEmptyState && (
+              <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-bg-tertiary text-text-tertiary mb-3">
+                <MessageSquare className="h-6 w-6" />
+              </div>
+            )}
             <p className="text-sm text-text-secondary font-medium">
               No comments yet
             </p>
-            {canComment && (
+            {canComment && !compactEmptyState && (
               <p className="text-xs text-text-tertiary mt-1">
                 Leave a comment below to start the review
               </p>

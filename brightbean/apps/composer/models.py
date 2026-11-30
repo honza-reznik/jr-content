@@ -12,6 +12,7 @@ Models:
 """
 
 import uuid
+from collections import Counter
 from datetime import datetime
 from typing import NamedTuple
 from urllib.parse import urlsplit
@@ -317,7 +318,10 @@ class Post(models.Model):
     @property
     def publication_timing(self):
         """The earliest dated active output; without one the content's own date (Target date, P2-B48)."""
-        timings = (output.publication_timing for output in self.platform_posts.all())
+        outputs = self.platform_posts.all()
+        if not outputs and self.scheduled_at:
+            return PublicationTiming(self.scheduled_at, False)  # Legacy channel-less plan.
+        timings = (output.publication_timing for output in outputs)
         return min(
             (timing for timing in timings if timing.at is not None),
             key=lambda timing: (timing.at, timing.proposed),
@@ -326,8 +330,8 @@ class Post(models.Model):
 
     @property
     def target_timing(self):
-        """The content's own date: its Target date, or the schedule cache of a channel-less post."""
-        return PublicationTiming(self.scheduled_at or self.proposed_publish_at, not self.scheduled_at)
+        """The content's optional Target date."""
+        return PublicationTiming(self.proposed_publish_at, True)
 
     @property
     def status_color(self):
@@ -634,17 +638,12 @@ class PlatformPost(models.Model):
 
     @property
     def publication_timing(self):
-        """The date shown for this output, including dates inherited from its content."""
+        """The publication date stored on this output."""
         # Keep the priority in step with calendar.drag.output_date_expression.
         if self.scheduled_at:
             return PublicationTiming(self.scheduled_at, False)
         if self.proposed_publish_at:
             return PublicationTiming(self.proposed_publish_at, True)
-        if self.post.scheduled_at:
-            has_schedule = self.status == self.Status.SCHEDULED or self.status in self.PROTECTED_STATUSES
-            return PublicationTiming(self.post.scheduled_at, not has_schedule)
-        # P2-B48 (JRC-91): the content's Target date is not an output date; an output without its own
-        # date has none (migration composer 0030 gave the outputs that followed it their own copy).
         return PublicationTiming(None, False)
 
     @property
@@ -744,10 +743,33 @@ class PlatformPost(models.Model):
 
     @property
     def display_name(self):
-        if self.output_name:
-            return self.output_name
-        name = self.format_name
-        return f"{name} {self.output_number}" if self.output_number else name
+        def base_name(output, counts):
+            if output["name"]:
+                return output["name"]
+            name = output_formats.channel_format_name(self.social_account, output["format"])
+            number = output["number"]
+            return f"{name} {number}" if number and counts[output["format"]] > 1 else name
+
+        if self._state.adding or not self.post_id or not self.social_account_id:
+            return self.output_name or self.format_name
+        siblings = getattr(self, "_output_siblings", None)
+        if siblings is None:
+            siblings = [
+                {"id": str(pk), "name": name, "format": fmt, "number": number}
+                for pk, name, fmt, number in PlatformPost.all_objects.filter(
+                    post_id=self.post_id, social_account_id=self.social_account_id
+                )
+                .exclude(pk=self.pk)
+                .values_list("pk", "output_name", "output_format", "output_number")
+            ]
+        current = {"name": self.output_name, "format": self.output_format, "number": self.output_number}
+        siblings = [sibling for sibling in siblings if sibling["id"] != str(self.pk)] + [current]
+        counts = Counter(sibling["format"] for sibling in siblings)
+        label = base_name(current, counts)
+        if sum(base_name(sibling, counts).casefold() == label.casefold() for sibling in siblings) > 1:
+            # The output's identity, not its account, distinguishes colliding names.
+            return f"{label} · {str(self.pk)[:8]}"
+        return label
 
     @property
     def is_manual_output(self):

@@ -14,7 +14,7 @@ from uuid import UUID
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import F, Max
+from django.db.models import Count, Max, Q
 
 from apps.composer.models import PlatformPost, Post
 
@@ -25,10 +25,27 @@ THUMBNAIL_TEXT = "Thumbnail photo"
 MAX_TEXT = 300
 MAX_NOTE = 1000
 MAX_ITEMS = 200
+GENERAL_KEY = "general"
+ARCHIVE_PREFIX = "legacy:"
 
 
 class ItemNotFoundError(Exception):
     """The item is not part of this content (or was deleted meanwhile)."""
+
+
+def active_items_filter(prefix=""):
+    # IS NULL also includes general items, which have no output.
+    return Q(**{f"{prefix}platform_post__trashed_at__isnull": True}) & ~Q(
+        **{f"{prefix}output_format__startswith": ARCHIVE_PREFIX}
+    )
+
+
+def with_shotlist_progress(posts):
+    active = active_items_filter("jrc_shotlist_items__")
+    return posts.annotate(
+        shotlist_total=Count("jrc_shotlist_items", filter=active, distinct=True),
+        shotlist_done=Count("jrc_shotlist_items", filter=active & Q(jrc_shotlist_items__is_done=True), distinct=True),
+    )
 
 
 def can_edit_shotlist(post, membership):
@@ -67,10 +84,18 @@ def shotlist_choices(post, *, include_trashed=True):
             .exclude(output_format="")
             .values_list("output_format", flat=True)
         )
-    choices.update((value, OutputFormat(value).label) for value in sorted(orphaned, key=format_sort_key))
-    if outputs and all(output.trashed_at for output in outputs):
-        choices = {"": "General", **choices}
-    return choices
+
+    def orphan_label(value):
+        if value.startswith(ARCHIVE_PREFIX):
+            key = value[len(ARCHIVE_PREFIX):]
+            label = OutputFormat(key).label if key in OutputFormat.values else key or "General"
+            return f"Legacy shared shotlist · {label} (archived)"
+        return OutputFormat(value).label if value in OutputFormat.values else value
+
+    choices.update((value, orphan_label(value)) for value in sorted(orphaned))
+    if not outputs or all(output.trashed_at for output in outputs):
+        return {GENERAL_KEY: "General", **choices}
+    return {**choices, GENERAL_KEY: "General"}
 
 
 def shotlist_formats(post):
@@ -78,7 +103,10 @@ def shotlist_formats(post):
     from apps.composer.output_formats import format_sort_key
 
     formats = set(post.platform_posts.values_list("output_format", flat=True))
-    formats.update(key for key in shotlist_choices(post) if key and not _is_output_key(key))
+    formats.update(
+        key for key in shotlist_choices(post)
+        if key != GENERAL_KEY and not key.startswith(ARCHIVE_PREFIX) and not _is_output_key(key)
+    )
     return sorted(formats, key=format_sort_key)
 
 
@@ -91,33 +119,35 @@ def _is_output_key(value):
 
 
 def list_key(item):
-    return str(item.platform_post_id or item.output_format)
+    return str(item.platform_post_id or item.output_format or GENERAL_KEY)
 
 
 def is_archived(post, key):
-    return _is_output_key(key) and PlatformPost.all_objects.filter(post=post, pk=key, trashed_at__isnull=False).exists()
+    return key.startswith(ARCHIVE_PREFIX) or (
+        _is_output_key(key) and PlatformPost.all_objects.filter(post=post, pk=key, trashed_at__isnull=False).exists()
+    )
 
 
 def _list_fields(post, key, *, active=False):
+    if active and key.startswith(ARCHIVE_PREFIX):
+        raise ValidationError("The legacy shotlist is read only.")
     if _is_output_key(key):
         manager = PlatformPost.objects if active else PlatformPost.all_objects
         output = manager.filter(post=post, pk=key).first()
         if output is None:
             raise ValidationError("Choose an active output of this content.")
         return {"platform_post_id": output.pk, "output_format": output.output_format}
-    return {"platform_post_id": None, "output_format": key}
+    return {"platform_post_id": None, "output_format": "" if key == GENERAL_KEY else key}
 
 
 def items_for(post, output_format=None, *, formats=None):
     """All current items for progress, or one list addressed by output ID."""
     queryset = ShotlistItem.objects.filter(post_id=post.pk).select_related("updated_by")
     if output_format is None:
-        return list(queryset.filter(platform_post__trashed_at__isnull=True))
+        return list(queryset.filter(active_items_filter()))
     choices = shotlist_choices(post) if formats is None else formats
     key = clean_format(post, output_format, choices)
-    # The content-level thumbnail reminder stays in the first active list.
-    first = next(iter(choices), "")
-    return [item for item in queryset if (list_key(item) or first) == key]
+    return [item for item in queryset if list_key(item) == key]
 
 
 def clean_format(post, output_format, formats=None):
@@ -173,7 +203,7 @@ def _item(post, item_id):
     try:
         return (
             ShotlistItem.objects.select_for_update(of=("self",))
-            .filter(platform_post__trashed_at__isnull=True)
+            .filter(active_items_filter())
             .get(pk=item_id, post_id=post.pk)
         )
     except (ShotlistItem.DoesNotExist, ValueError, TypeError, ValidationError):
@@ -192,7 +222,7 @@ def add_item(post, user, text, note="", *, membership=None, output_format=""):
     output_format = clean_format(post, output_format)
     ensure_thumbnail_item(post)
     existing = ShotlistItem.objects.filter(post_id=post.pk)
-    if existing.count() >= MAX_ITEMS:
+    if existing.filter(active_items_filter()).count() >= MAX_ITEMS:
         raise ValidationError(f"A shotlist can have at most {MAX_ITEMS} items.")
     last = existing.aggregate(last=Max("position"))["last"]
     item = ShotlistItem.objects.create(
@@ -221,7 +251,7 @@ def add_initial_items(post, user, lines):
     output_format = clean_format(post, "")
     ensure_thumbnail_item(post)
     existing = ShotlistItem.objects.filter(post_id=post.pk)
-    if existing.count() + len(texts) > MAX_ITEMS:
+    if existing.filter(active_items_filter()).count() + len(texts) > MAX_ITEMS:
         raise ValidationError(f"A shotlist can have at most {MAX_ITEMS} items.")
     last = existing.aggregate(last=Max("position"))["last"]
     position = 0 if last is None else last + 1
@@ -279,11 +309,10 @@ def move_item(post, item_id, user, *, index=None, offset=None, membership=None):
     post = _lock(post, user, membership)
     item = _item(post, item_id)
     key = clean_format(post, list_key(item))
-    first = clean_format(post, "")
     ordered = [
         other
         for other in ShotlistItem.objects.select_for_update().filter(post_id=post.pk)
-        if (list_key(other) or first) == key
+        if list_key(other) == key
     ]
     current = next(i for i, other in enumerate(ordered) if other.pk == item.pk)
     try:
@@ -350,8 +379,8 @@ def adopt_unformatted_shotlist(post, output):
     """Keep item, version and comment identities when the first active output adopts the general list."""
     fields = {"platform_post": output, "output_format": output.output_format}
     unformatted = {"post": post, "platform_post__isnull": True, "output_format": ""}
-    offset = ShotlistVersion.objects.filter(platform_post=output).aggregate(last=Max("number"))["last"] or 0
-    ShotlistVersion.objects.filter(**unformatted).update(**fields, number=F("number") + offset)
+    # General snapshots include the global thumbnail reminder and stay with the post.
+    # Only current, ordinary items are adopted by the first output.
     ShotlistItem.objects.filter(**unformatted, kind=ShotlistItem.Kind.ITEM).update(**fields)
 
 
@@ -364,6 +393,10 @@ def snapshot(post, output_format=""):
     content = snapshot_content(post, output_format)
     fields = _list_fields(post, output_format)
     latest = ShotlistVersion.objects.filter(post=post, **fields).last()
+    if output_format.startswith(ARCHIVE_PREFIX):
+        if latest is None:
+            raise ValidationError("The legacy shotlist is read only.")
+        return latest
     if latest and latest.content == content:
         return latest
     return ShotlistVersion.objects.create(

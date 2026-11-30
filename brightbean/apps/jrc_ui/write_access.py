@@ -61,7 +61,11 @@ _rules("composer", "unsplash_import", "create_posts", "upload_media")
 _rules("composer", "remove_pending_media", "create_posts", owned_object="pending_upload")
 _rules("composer", "transition_platform_post", "create_posts", domain="transition")
 _rules("calendar", "reschedule bulk_platform_action", domain="service")
-_rules("calendar", "queue_create queue_delete queue_reorder queue_entry_remove queue_entry_reslot", "publish_directly")
+_rules(
+    "calendar",
+    "queue_create queue_delete queue_reorder queue_entry_remove queue_entry_reslot queue_entry_resolve",
+    "publish_directly",
+)
 _rules(
     "calendar",
     "save_posting_slot delete_posting_slot toggle_posting_slot_day update_posting_slot",
@@ -116,7 +120,7 @@ _rules(
     domain="service",
 )
 _rules("jrc_video", "image_comment", domain="service", comment=True)
-_rules("jrc_thumbnails", "upload copy trash", domain="service")
+_rules("jrc_thumbnails", "upload copy trash latest", domain="service")
 
 # Organization-scoped writes on global URLs (no workspace in the path). The target
 # organization is the one the submitted page names (``organization_id`` field or
@@ -250,6 +254,8 @@ READ_VIEWS = {
     "jrc_video:image_file",
     "jrc_video:items_zip",
     "jrc_thumbnails:download",
+    # Stores a missing bounded preview once (incidental write); access as the file gateway.
+    "jrc_thumbnails:preview",
     "apps.media_library.file_views.private_media",
     "jrc_private_file",
     "health_check",

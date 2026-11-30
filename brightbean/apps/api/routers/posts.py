@@ -39,9 +39,9 @@ from apps.api.schemas import (
     ScheduleRequest,
     UpdatePostRequest,
 )
-from apps.composer.models import Post
+from apps.composer.managers import prefetch_labeled_outputs
+from apps.composer.models import PlatformPost, Post
 from apps.composer.services import (
-    can_change_proposal,
     copies_to_schedule,
     create_post,
     media_change_blocker,
@@ -146,7 +146,7 @@ def _get_workspace_post(request: HttpRequest, post_id: uuid.UUID, *, for_write=F
     IDs to a partial-scope bearer.
     """
     post = get_object_or_404(
-        Post.objects.prefetch_related("platform_posts__social_account"),
+        Post.objects.prefetch_related(prefetch_labeled_outputs()),
         id=post_id,
         workspace_id=request.api_key.workspace_id,  # type: ignore[attr-defined]
     )
@@ -296,7 +296,7 @@ def create(request, payload: CreatePostRequest):
             scheduled_at=payload.scheduled_at,
             # A scheduled post carries a real time, not a proposal — ignore any
             # proposed_publish_at when scheduling so the two never coexist.
-            proposed_publish_at=None if payload.action == "schedule" else payload.proposed_publish_at,
+            proposed_publish_at=payload.proposed_publish_at,
             author=request.user if not request.user.is_anonymous else None,
             status="scheduled" if payload.action == "schedule" else "draft",
             platform_overrides=platform_overrides,
@@ -420,15 +420,7 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
         if payload.internal_notes is not None:
             post.internal_notes = payload.internal_notes
             update_fields.append("internal_notes")
-        if payload.proposed_publish_at is not None:
-            # reviewed_content has locked the parent. Re-read its dates before
-            # deciding whether the PATCH can change the proposal.
-            post.refresh_from_db(fields=["scheduled_at", "proposed_publish_at"])
-            if not can_change_proposal(post):
-                # Same rule and message as the content detail header: a
-                # proposal cannot replace a committed publication schedule.
-                raise HttpError(409, "This content already has a publication schedule. Change it in Publish.")
-            # P2-B48 (JRC-91): this is the content's Target date; the outputs keep their own dates.
+        if "proposed_publish_at" in payload.model_fields_set:
             set_post_proposal(post, payload.proposed_publish_at)
             update_fields.append("proposed_publish_at")
         if payload.scheduled_at is not None:

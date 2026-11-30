@@ -55,6 +55,24 @@ class BoardPreset(models.Model):
         ]
 
 
+class BoardPropertyPreference(models.Model):
+    """A member's property selection for the built-in board or a shared view."""
+
+    workspace = models.ForeignKey("workspaces.Workspace", on_delete=models.CASCADE)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    preset = models.ForeignKey(BoardPreset, on_delete=models.CASCADE, null=True, blank=True)
+    properties = models.JSONField(default=list)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["workspace", "owner", "preset"],
+                nulls_distinct=False,
+                name="jrc_board_property_preference",
+            ),
+        ]
+
+
 class PostProduction(models.Model):
     """Only production is stored here; editorial status belongs to Brightbean."""
 

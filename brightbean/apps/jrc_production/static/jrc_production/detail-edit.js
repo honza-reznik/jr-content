@@ -122,30 +122,55 @@ if (stageField && window.jrcStageMove) {
         if (stageSelect.value !== item.stage) mover.move([item], stageSelect.value);
     });
 }
-const proposal = document.querySelector("[data-proposal-form]");
-if (proposal) {
-    proposal.addEventListener("submit", async event => {
-        event.preventDefault();
-        if (proposal.dataset.saving) return;
-        proposal.dataset.saving = "true";
-        const request = submit(proposal);
-        const controls = proposal.querySelectorAll("input, button");
-        controls.forEach(control => { control.disabled = true; });
-        try {
-            const data = await request;
-            proposal.elements.proposed_publish_at.value = data.proposed_publish_at;
-            setStatus(data.proposed_publish_at ? "Target date saved." : "Target date cleared.");
-        } catch (error) { setStatus(error.message, true); }
-        finally {
-            delete proposal.dataset.saving;
-            controls.forEach(control => { control.disabled = false; });
-        }
-    });
-    proposal.querySelector("[data-clear-proposal]")?.addEventListener("click", () => {
-        proposal.elements.proposed_publish_at.value = "";
-        proposal.requestSubmit();
-    });
+function updateTargetDateLayout(editor) {
+    document.querySelector("[data-content-outputs]")?.classList.toggle("content-outputs-wide", editor.hidden);
+    const start = document.querySelector("[data-set-target-date]");
+    if (start) start.hidden = !editor.hidden;
 }
+
+document.addEventListener("jrc:target-date", event => {
+    const editor = document.querySelector("[data-target-date]");
+    if (editor && event.detail) {
+        editor.outerHTML = event.detail;
+        updateTargetDateLayout(document.querySelector("[data-target-date]"));
+    }
+});
+
+document.addEventListener("click", event => {
+    const editor = document.querySelector("[data-target-date]");
+    if (event.target.closest("[data-set-target-date]") && editor) {
+        editor.hidden = false;
+        updateTargetDateLayout(editor);
+        editor.querySelector("input[type=datetime-local]")?.focus();
+    }
+    const button = event.target.closest("[data-clear-proposal]");
+    if (button) {
+        button.form.elements.proposed_publish_at.value = "";
+        button.form.requestSubmit();
+    }
+});
+
+document.addEventListener("submit", async event => {
+    const proposal = event.target.closest("[data-proposal-form]");
+    if (!proposal) return;
+    event.preventDefault();
+    if (proposal.dataset.saving) return;
+    proposal.dataset.saving = "true";
+    const request = submit(proposal);
+    const controls = proposal.querySelectorAll("input, button");
+    controls.forEach(control => { control.disabled = true; });
+    try {
+        const data = await request;
+        document.dispatchEvent(new CustomEvent("jrc:target-date", { detail: data.target_date_html }));
+        const next = document.querySelector("[data-target-date]:not([hidden]) input[type=datetime-local], [data-set-target-date]:not([hidden])");
+        next?.focus();
+        setStatus(data.proposed_publish_at ? "Target date saved." : "Target date cleared.");
+    } catch (error) { setStatus(error.message, true); }
+    finally {
+        delete proposal.dataset.saving;
+        controls.forEach(control => { control.disabled = false; });
+    }
+});
 document.addEventListener("click", event => {
     const button = event.target.closest("[data-copy-target], [data-copy-shotlist]");
     if (!button) return;

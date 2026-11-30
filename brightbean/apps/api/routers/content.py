@@ -48,7 +48,7 @@ from apps.jrc_production.services import (
     rename_output,
 )
 from apps.jrc_texts import services as text_services
-from apps.jrc_texts.content import MAX_CONTENT_BYTES
+from apps.jrc_texts.content import MAX_CONTENT_BYTES, normalize_content, output_heading_ids
 from apps.jrc_texts.models import TextDocument, TextVersion
 from apps.members.permissions import content_delete_blocker
 
@@ -174,10 +174,18 @@ class ScriptResponse(Schema):
     output_sections: list[ScriptOutputSection] = Field(
         default_factory=list, description="Script headings for active outputs, identified by output UUID."
     )
+    output_headings: dict[int, uuid.UUID] = Field(
+        default_factory=dict, description="Saved script: zero-based index among top-level headings to output UUID."
+    )
 
 
 class ScriptWrite(Schema):
     markdown: str = Field(description="The whole new script as Markdown.", max_length=MAX_CONTENT_BYTES)
+    output_headings: dict[int, uuid.UUID] | None = Field(
+        None,
+        description="Map top-level heading indices (starting at 0) to output UUIDs when editing a script "
+        "with output sections. Move the UUID with its section when reordering headings.",
+    )
     base_version: uuid.UUID | None = Field(
         None,
         description=(
@@ -197,16 +205,23 @@ def _script_response(post, membership, selected_id=None, *, kind=TextDocument.Ki
             raise Http404()
     elif versions:
         shown = versions[0]
+    content = shown.content if shown else None
+    markdown = shown.text if shown else None
+    if kind == TextDocument.Kind.SCRIPT and selected_id is None:
+        projected = text_services.project_script(post, content)
+        if shown or output_heading_ids(projected):
+            content, markdown = normalize_content(content=projected)
     return ScriptResponse(
         post_id=post.pk,
         can_edit=text_services.can_edit_text(post, membership),
         version=_version_info(shown) if shown else None,
-        markdown=shown.text if shown else None,
+        markdown=markdown,
         versions=[_version_info(v) for v in versions],
+        output_headings=output_heading_ids(content) if content and kind == TextDocument.Kind.SCRIPT else {},
         output_sections=[
             ScriptOutputSection(id=row["id"], label=row["label"]) for row in text_services.script_output_sections(post)
         ]
-        if kind == TextDocument.Kind.SCRIPT
+        if kind == TextDocument.Kind.SCRIPT and selected_id is None
         else [],
     )
 
@@ -258,7 +273,14 @@ def _save_rich_text(request, post_id: uuid.UUID, payload: ScriptWrite, kind: str
         if document is None:
             if payload.base_version is not None:
                 raise text_services.ConflictError(f"The {kind} has no saved version yet. Reload the text.")
-            text_services.create_document(post.pk, request.user, kind=kind, markdown=payload.markdown, source="api")
+            text_services.create_document(
+                post.pk,
+                request.user,
+                kind=kind,
+                markdown=payload.markdown,
+                source="api",
+                output_headings=payload.output_headings,
+            )
         else:
             base = (
                 document.versions.filter(pk=payload.base_version, state=TextVersion.State.FINAL).first()
@@ -271,7 +293,13 @@ def _save_rich_text(request, post_id: uuid.UUID, payload: ScriptWrite, kind: str
                 draft = text_services.start_draft(document.pk, request.user, source="api")
             else:
                 draft = text_services.edit(base.pk, request.user, source="api")
-            saved = text_services.save(draft.pk, request.user, expected_revision=0, markdown=payload.markdown)
+            saved = text_services.save(
+                draft.pk,
+                request.user,
+                expected_revision=0,
+                markdown=payload.markdown,
+                output_headings=payload.output_headings,
+            )
             if base is not None and saved.pk == base.pk:
                 status = 200
     result = _script_response(post, membership, kind=kind)
@@ -654,7 +682,10 @@ def comments_list(request, post_id: uuid.UUID):
     """Threads with replies. Clients and viewers never receive internal comments or replies to them."""
     enforce_http_rate_limits(request, is_write=False)
     post = _post(request, post_id)
-    result = [_comment_info(c) for c in comment_services.get_comments_for_post(post, request.user)]
+    comments = comment_services.get_comments_for_post(
+        post, request.user, allowed_account_ids=set(request.api_key.social_accounts.values_list("pk", flat=True))
+    )
+    result = [_comment_info(comment) for comment in comments]
     log_audit_entry(request, action="comment.read", target_id=post.id, status_code=200)
     return result
 
@@ -684,6 +715,7 @@ def comment_add(request, post_id: uuid.UUID, payload: CommentWrite):
             text_version_id=payload.text_version_id,
             shotlist_version_id=payload.shotlist_version_id,
             version_revision=payload.version_revision,
+            allowed_account_ids=set(request.api_key.social_accounts.values_list("pk", flat=True)),
         )
     except PermissionError as exc:
         raise HttpError(403, str(exc)) from exc
@@ -707,7 +739,9 @@ def comment_version_get(request, post_id: uuid.UUID, comment_id: uuid.UUID):
     post = _post(request, post_id)
     comment = get_object_or_404(post.comments, pk=comment_id)
     try:
-        return comment_services.read_comment_version(comment, request.user)
+        return comment_services.read_comment_version(
+            comment, request.user, allowed_account_ids=set(request.api_key.social_accounts.values_list("pk", flat=True))
+        )
     except (PermissionError, ValueError) as exc:
         raise HttpError(404, str(exc)) from exc
 

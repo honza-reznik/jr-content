@@ -56,6 +56,7 @@
         }
         close();
         box.innerHTML = result.html;
+        document.dispatchEvent(new CustomEvent("jrc:target-date", { detail: result.target_date_html }));
         window.htmx?.process(box);
         updateTrashCount(result.trash_count);
         if (result.undo) {
@@ -71,6 +72,10 @@
         }
         if (response.ok && panel && CHANNEL_TABS.has(panel.dataset.tab) && window.jrcTabs) window.jrcTabs.reload();
         if (response.ok && removing) box.querySelector("[data-channel-input], .channel-tag-remove button")?.focus();
+        if (response.ok && data.get("action") === "rename_output") {
+            const outputId = CSS.escape(data.get("platform_post"));
+            box.querySelector(`[data-rename-output="${outputId}"]`)?.focus({preventScroll: true});
+        }
         return response.ok;
     }
 
@@ -180,6 +185,26 @@
         if (event.target.closest("#channel-options, .channel-tag-remove, .channel-tag-rename, .channel-tag-date")) return;
         if (event.target.closest("[data-channel-field].is-editable")) open();
     });
+    box.addEventListener("toggle", event => {
+        const picker = event.target;
+        if (!picker.matches(".channel-tag-date[open]")) return;
+        box.querySelectorAll(".channel-tag-date[open]").forEach(other => {
+            if (other !== picker) other.open = false;
+        });
+        picker.querySelector("input[type=datetime-local]")?.focus();
+    }, true);
+    box.addEventListener("keydown", event => {
+        const picker = event.target.closest(".channel-tag-date[open]");
+        if (event.key === "Escape" && picker) {
+            picker.open = false;
+            picker.querySelector("summary").focus();
+        }
+    });
+    document.addEventListener("click", event => {
+        box.querySelectorAll(".channel-tag-date[open]").forEach(picker => {
+            if (!picker.contains(event.target)) picker.open = false;
+        });
+    });
     box.addEventListener("pointerover", event => {
         const option = event.target.closest("#channel-options [role=option]");
         if (option && event.pointerType === "mouse") activate(option, false);
@@ -250,6 +275,7 @@
             if (!response.ok || response.redirected) return;
             const result = await response.json();
             box.innerHTML = result.html;
+            document.dispatchEvent(new CustomEvent("jrc:target-date", { detail: result.target_date_html }));
             window.htmx?.process(box);
             updateTrashCount(result.trash_count);
             // A text version changes the Trash count, but its editor already has the fresh

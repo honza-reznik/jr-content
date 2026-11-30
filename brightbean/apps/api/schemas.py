@@ -239,10 +239,8 @@ class CreatePostRequest(Schema):
     proposed_publish_at: dt.datetime | None = Field(
         None,
         description=(
-            "Optional draft-stage suggested publish time (UTC), independent of "
-            "``scheduled_at``: the content's Target date. Each output created with the post "
-            "starts at it as its own proposed date. Stored as-is — not validated against the "
-            "future and never queued for publishing; cleared automatically if the post is scheduled."
+            "Optional content Target date (UTC). New draft outputs use it as their initial "
+            "proposed date. The target stays independent of publication schedules."
         ),
     )
     idempotency_key: str | None = Field(
@@ -269,9 +267,7 @@ class UpdatePostRequest(Schema):
     proposed_publish_at: dt.datetime | None = Field(
         None,
         description=(
-            "Set a draft's suggested publish time (UTC), the content's Target date; the outputs keep "
-            "their own dates. Sending null is a no-op (cannot clear via PATCH). "
-            "409 once the post has a publication schedule."
+            "Set the content's Target date (UTC), or clear it with null. Outputs keep their own dates."
         ),
     )
 
@@ -371,7 +367,9 @@ class PostResponse(Schema):
         if "platform_posts" in getattr(post, "_prefetched_objects_cache", {}):
             children = post.platform_posts.all()
         else:
-            children = post.platform_posts.select_related("social_account")
+            from apps.composer.managers import with_output_siblings
+
+            children = with_output_siblings(post.platform_posts.select_related("social_account__jrc_channel"))
         platform_posts = [PlatformPostSummary.from_platform_post(pp) for pp in children]
         return cls(
             id=post.id,

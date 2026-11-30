@@ -1,17 +1,22 @@
 """Restore calendar dates without changing the publication workflow or its permissions."""
 
+from datetime import UTC
+
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from apps.composer.models import PlatformPost, Post
+from apps.composer.models import PlatformPost
+from apps.composer.services import sync_post_scheduled_at
 from apps.jrc_ui.undo import read_undo_token
 
+from .drag import manual_publication, save_publication_date
 from .services import queue_entries_of
 
 
 def _stamp(value):
-    return value.isoformat() if value is not None else None
+    # A fresh change can carry the calendar's time zone while a reloaded row uses UTC.
+    return value.astimezone(UTC).isoformat() if value is not None else None
 
 
 def _datetime(value):
@@ -19,13 +24,21 @@ def _datetime(value):
 
 
 def date_snapshot(outputs):
-    """A move can update the inherited date for siblings, and the queue entry of a selected output."""
-    parents = {output.post_id for output in outputs}
+    """Snapshot the selected outputs' dates and queue entries."""
+    if all(manual_publication(output) for output in outputs):
+        return {
+            "publications": {
+                str(output.pk): [
+                    output.jrc_publication.pk,
+                    _stamp(output.jrc_publication.published_at),
+                    _stamp(output.published_at),
+                    _stamp(output.updated_at),
+                ]
+                for output in outputs
+            },
+        }
+
     return {
-        "posts": {
-            str(post.pk): [_stamp(post.scheduled_at), _stamp(post.proposed_publish_at)]
-            for post in Post.objects.filter(pk__in=parents)
-        },
         "outputs": {
             str(output.pk): [
                 _stamp(output.scheduled_at),
@@ -33,7 +46,7 @@ def date_snapshot(outputs):
                 output.status,
                 _stamp(output.updated_at),
             ]
-            for output in PlatformPost.objects.filter(post_id__in=parents)
+            for output in PlatformPost.objects.filter(pk__in=[item.pk for item in outputs])
         },
         "queue": {
             str(output.pk): {
@@ -55,24 +68,27 @@ def restore_dates(workspace, user, outputs, token):
         raise ValidationError("The calendar changed since this move. Refresh it and check the publication dates.")
 
     before, after = undo["before"], undo["after"]
+    if "publications" in before:
+        for output in outputs:
+            pk = str(output.pk)
+            _, recorded_at, published_at, _ = before["publications"][pk]
+            if before["publications"][pk][1:3] != after["publications"][pk][1:3]:
+                save_publication_date(output, _datetime(published_at), recorded_at=_datetime(recorded_at))
+        return
+
     now = timezone.now()
     for output in outputs:
         previous = before["outputs"][str(output.pk)][0]
-        if not previous and output.status == PlatformPost.Status.SCHEDULED:
-            previous = before["posts"][str(output.post_id)][0]
         if previous and _datetime(previous) <= now:
             raise ValidationError("The previous publication time has passed. Choose a future time in the calendar.")
 
     for pk, dates in before["outputs"].items():
         if dates[:2] != after["outputs"][pk][:2]:
-            PlatformPost.objects.filter(pk=pk).update(
+            PlatformPost.all_objects.filter(pk=pk).update(
                 scheduled_at=_datetime(dates[0]), proposed_publish_at=_datetime(dates[1]), updated_at=now
             )
-    for pk, dates in before["posts"].items():
-        if dates != after["posts"][pk]:
-            Post.objects.filter(pk=pk).update(
-                scheduled_at=_datetime(dates[0]), proposed_publish_at=_datetime(dates[1]), updated_at=now
-            )
+    for post in {output.post_id: output.post for output in outputs}.values():
+        sync_post_scheduled_at(post)
     for output in outputs:
         pk = str(output.pk)
         entries = queue_entries_of(output)

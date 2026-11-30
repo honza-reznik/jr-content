@@ -70,7 +70,6 @@ from .models import (
 from .services import (
     ChannelRemovalError,
     account_copy,
-    can_change_proposal,
     channel_removal_blocker,
     children_are_locked,
     lock_copies,
@@ -1179,10 +1178,7 @@ def _capture_proposed_publish_at(post, workspace, form, *, clear_when_blank=True
     approval) so a proposed time entered in the panel is persisted and shown in
     the drafts/approval lists. Mutates ``post`` in place; the caller persists it.
 
-    A no-op once the post is committed to publishing — ``post.scheduled_at`` is
-    set or any child is scheduled/publishing/published — because then the
-    date/time inputs reflect the live schedule (pre-filled from ``scheduled_at``)
-    and must not be reinterpreted as a proposal.
+    Skip a panel prefilled with a live schedule so it does not overwrite the target.
 
     ``clear_when_blank`` (default True, for Save Draft where the panel *is* the
     proposed-time editor) clears the proposal when the panel is empty. The
@@ -1196,7 +1192,7 @@ def _capture_proposed_publish_at(post, workspace, form, *, clear_when_blank=True
     ``post.proposed_publish_at`` is the stored value. The panel is pre-filled
     to the minute: a stored value with seconds counts as unchanged.
     """
-    if not can_change_proposal(post):
+    if post.scheduled_at is not None:
         return
     proposed = _combine_schedule_dt(
         workspace,
@@ -1334,8 +1330,6 @@ def save_post(request, workspace_id, post_id=None):
                     status=400,
                 )
             post.scheduled_at = aware_dt
-            # A committed schedule supersedes any draft-stage proposal.
-            post.proposed_publish_at = None
             # Propagate the manually chosen time to every PlatformPost so all
             # selected platforms publish at the same moment.
             post._schedule_propagate_dt = aware_dt  # handled after post.save()
@@ -1348,7 +1342,6 @@ def save_post(request, workspace_id, post_id=None):
         # (``_validate_approval_release``, P1-B32).
         now_dt = timezone.now()
         post.scheduled_at = now_dt
-        post.proposed_publish_at = None
         post._schedule_propagate_dt = now_dt  # handled after post.save()
         pending_target = "scheduled"
         initial_status = "scheduled"
@@ -1363,8 +1356,6 @@ def save_post(request, workspace_id, post_id=None):
             return JsonResponse({"errors": {"queue": "No active queue found for the selected channel."}}, status=400)
         if _ambiguous_queue(post, post_id, queues):
             return JsonResponse({"errors": {"queue": AMBIGUOUS_QUEUE_MESSAGE}}, status=400)
-        # Queueing assigns real per-platform slots below — drop any proposal.
-        post.proposed_publish_at = None
         post.save()
         # Ensure PlatformPost rows exist for every selected account before the
         # queue service writes per-platform scheduled_at values. Copies this
@@ -1405,8 +1396,6 @@ def save_post(request, workspace_id, post_id=None):
             return JsonResponse({"errors": {"queue": "No active queue found for the selected channel."}}, status=400)
         if _ambiguous_queue(post, post_id, queues):
             return JsonResponse({"errors": {"queue": AMBIGUOUS_QUEUE_MESSAGE}}, status=400)
-        # Queueing assigns real per-platform slots below — drop any proposal.
-        post.proposed_publish_at = None
         post.save()
         _sync_platform_posts(request, post, workspace, initial_status="draft")
         returned = return_edited_to_review(post, _orig_content)
@@ -1623,19 +1612,17 @@ def transition_platform_post(request, workspace_id, post_id, platform_post_id):
         except ValueError as exc:
             return JsonResponse({"error": str(exc)}, status=400)
 
+    scheduled_at = pp.scheduled_at or pp.proposed_publish_at
     try:
         pp.transition_to(target)
     except ValueError as exc:
         return JsonResponse({"error": str(exc)}, status=400)
-    pp.save(update_fields=[*PlatformPost.TRANSITION_FIELDS, "updated_at"])
-    # Committing a child to publishing obsoletes any draft-stage proposal.
-    # Clear it directly rather than via sync_post_scheduled_at: this view sets
-    # ``scheduled`` WITHOUT a ``scheduled_at``, and the publisher relies on the
-    # ``Coalesce(scheduled_at, post__scheduled_at)`` fallback — recomputing the
-    # Post.scheduled_at aggregate here could strand a post that depends on it.
-    if target in ("scheduled", "publishing", "published") and pp.post.proposed_publish_at is not None:
-        pp.post.proposed_publish_at = None
-        pp.post.save(update_fields=["proposed_publish_at", "updated_at"])
+    if target == PlatformPost.Status.SCHEDULED:
+        pp.scheduled_at = scheduled_at
+    elif target == PlatformPost.Status.DRAFT:
+        pp.scheduled_at = None
+    pp.save(update_fields=[*PlatformPost.TRANSITION_FIELDS, "scheduled_at", "updated_at"])
+    sync_post_scheduled_at(pp.post)
     return JsonResponse({"ok": True, "status": pp.status, "platform_post_id": str(pp.id)})
 
 

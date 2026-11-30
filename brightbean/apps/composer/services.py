@@ -16,6 +16,7 @@ import copy
 import datetime as dt
 import uuid
 from collections.abc import Iterable
+from itertools import groupby
 from typing import Any
 
 from django.apps import apps
@@ -105,59 +106,13 @@ def remove_platform_posts(variants):
 
 
 def sync_post_scheduled_at(post):
-    """Keep ``Post.scheduled_at`` in sync with the earliest child time.
+    """Cache the earliest scheduled time stored on an active output."""
+    from django.db.models import Min
 
-    Three cases:
-
-    * Some children have a ``scheduled_at`` → set parent to the min.
-    * No children have a ``scheduled_at`` AND parent has one cached →
-      clear the parent so listings, calendars, and Coalesce fallbacks
-      don't keep showing the post as scheduled. This branch covers the
-      "agent cancels the last scheduled child" flow — without it,
-      ``Post.scheduled_at`` lingered at the old value and the post
-      kept appearing as scheduled in the UI.
-    * No children, parent already null → no-op.
-
-    A post that gains a committed schedule also drops any draft-stage
-    ``proposed_publish_at``: this is the chokepoint the scheduling paths flow
-    through (``create_post``, ``transition_platform_post`` for the REST
-    ``/schedule`` route and the MCP ``schedule_draft`` tool, and the PATCH
-    re-time which calls this after saving), so the suggestion and a real
-    schedule never coexist. The ``scheduled_at`` aggregate logic is unchanged —
-    the publisher's ``Coalesce(scheduled_at, post__scheduled_at)`` fallback
-    depends on it — so only the proposal clear is added here. The one path that
-    commits a child WITHOUT a ``scheduled_at`` (the composer's per-account chip
-    endpoint) clears the proposal itself rather than routing through here, to
-    avoid disturbing that aggregate.
-    """
-    times = list(post.platform_posts.exclude(scheduled_at__isnull=True).values_list("scheduled_at", flat=True))
-    if not times:
-        if post.scheduled_at is not None:
-            post.scheduled_at = None
-            post.save(update_fields=["scheduled_at", "updated_at"])
-        return
-    earliest = min(times)
-    update_fields = []
+    earliest = post.platform_posts.aggregate(earliest=Min("scheduled_at"))["earliest"]
     if post.scheduled_at != earliest:
         post.scheduled_at = earliest
-        update_fields.append("scheduled_at")
-    if post.proposed_publish_at is not None:
-        post.proposed_publish_at = None
-        update_fields.append("proposed_publish_at")
-    if update_fields:
-        post.save(update_fields=[*update_fields, "updated_at"])
-
-
-def can_change_proposal(post):
-    """A shared proposal cannot replace a committed publication schedule."""
-    from .models import PlatformPost
-
-    return post.scheduled_at is None and (
-        post._state.adding
-        or not post.platform_posts.filter(
-            status__in=(PlatformPost.Status.SCHEDULED, *PlatformPost.PROTECTED_STATUSES)
-        ).exists()
-    )
+        post.save(update_fields=["scheduled_at", "updated_at"])
 
 
 def set_post_proposal(post, proposed_at):
@@ -228,7 +183,7 @@ def create_post(
       ``scheduled_at`` is accepted and will fire on the very next tick,
       but the caller almost certainly meant "now-ish" so we leave the
       decision to them.
-    * ``proposed_publish_at`` is an optional draft-stage suggestion. It is
+    * ``proposed_publish_at`` is the optional content Target date. It is
       stored as-is regardless of ``status`` and carries no future-time
       requirement — it never reaches the publisher.
     * ``social_account.workspace_id`` must equal ``workspace.id``. The
@@ -516,6 +471,21 @@ def copies_to_schedule(post):
     ]
 
 
+def number_copied_outputs(outputs):
+    """Number each group anew in source creation order, after excluding non-copied outputs."""
+
+    def group(output):
+        return output.social_account_id, output.output_format
+
+    ordered = sorted(outputs, key=lambda output: (*group(output), output.created_at, output.pk))
+    for _, group_outputs in groupby(ordered, key=group):
+        copies = list(group_outputs)
+        if len(copies) == 1:
+            yield copies[0], 0
+        else:
+            yield from ((output, number) for number, output in enumerate(copies, 1))
+
+
 def clone_post(post, *, author=None):
     """Create a fresh DRAFT duplicate of *post* (Clone / Repost).
 
@@ -549,7 +519,7 @@ def clone_post(post, *, author=None):
                         post=new_post,
                         social_account=pp.social_account,
                         output_format=pp.output_format,  # JR Content (P2-B14): the copy keeps its format
-                        output_number=pp.output_number,
+                        output_number=number,
                         output_name=pp.output_name,
                         status="draft",
                         platform_specific_title=pp.platform_specific_title,
@@ -562,7 +532,7 @@ def clone_post(post, *, author=None):
                             else pp.platform_extra or {}
                         ),
                     )
-                    for pp in children
+                    for pp, number in number_copied_outputs(children)
                 ]
             )
         media = list(post.media_attachments.all())

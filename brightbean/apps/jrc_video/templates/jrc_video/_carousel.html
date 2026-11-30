@@ -1,49 +1,10 @@
 {% if media_strip %}
 <div class="jrc-media-strip">
-    <ol class="jrc-media-items" aria-label="Content items">
-        {% for row in media_group.items %}
-        <li class="jrc-media-item" data-item="{{ row.item.pk }}"{% if media_group.can_edit %} draggable="true"{% endif %}>
-            <a href="{{ row.url }}" data-content-item-link{% if media_item.item.pk == row.item.pk %} aria-current="page"{% endif %}>
-                <span class="jrc-media-thumb"{% if row.item.kind == 'video' %} data-video-poster{% endif %}>
-                    {% if row.item.kind == 'video' %}
-                    <img{% if row.preview_url %} src="{{ row.preview_url }}"{% else %} hidden{% endif %} alt="" loading="lazy">
-                    <span data-video-play-icon aria-hidden="true"{% if not row.preview_url %} hidden{% endif %}>▶</span>
-                    <span data-video-poster-label{% if row.preview_url %} hidden{% endif %}>Video</span>
-                    {% elif row.preview_url %}<img src="{{ row.preview_url }}" alt="" loading="lazy">{% else %}{{ row.item.get_kind_display }}{% endif %}
-                </span>
-                <span><span data-item-position>{{ row.position }}</span> · {{ row.item.get_kind_display }}</span>
-            </a>
-            {% if media_group.can_edit or media_group.can_trash %}
-            <details class="jrc-media-menu">
-                <summary aria-label="Actions for {{ row.item.get_kind_display }} {{ row.position }}">⋯</summary>
-                <div>
-                    {% if media_group.can_edit %}
-                    <button type="button" data-item-up{% if forloop.first %} disabled{% endif %}>Move earlier</button>
-                    <button type="button" data-item-down{% if forloop.last %} disabled{% endif %}>Move later</button>
-                    {% endif %}
-                    {% if media_group.can_trash %}<button type="button" data-item-trash="{{ row.item.pk }}">Move item to Trash</button>{% endif %}
-                </div>
-            </details>
-            {% endif %}
-        </li>
-        {% endfor %}
-    </ol>
     {% if media_group.can_edit and media_group.allows_images or media_group.zip_url %}
     <div class="jrc-media-strip-actions">
         {% if media_group.can_edit and media_group.allows_images %}
-        <details class="jrc-media-menu jrc-media-add">
-            <summary aria-label="Add content item">+ Add</summary>
-            <div>
-                {% if video_add %}
-                <button type="button" data-open-video="{{ video_add.key }}">Add video</button>
-                {% endif %}
-                <form method="post" enctype="multipart/form-data" action="{{ media_action }}">
-                    {% csrf_token %}<input type="hidden" name="action" value="image">
-                    <label class="jrc-media-file-label">Add image <input type="file" name="image" accept="image/jpeg,image/png,image/webp" required></label>
-                    <button type="submit">Upload image</button>
-                </form>
-            </div>
-        </details>
+        <button type="button" class="jrc-media-primary" data-item-add>+ Add</button>
+        <input type="file" accept="{{ video_accept }},image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple data-item-files hidden>
         {% endif %}
         {% if media_group.zip_url %}
         <details class="jrc-media-menu">
@@ -53,6 +14,37 @@
         {% endif %}
     </div>
     {% endif %}
+    <ol class="jrc-media-items" aria-label="Content items">
+        {% for row in media_group.items %}
+        <li class="jrc-media-item" data-item="{{ row.item.pk }}">
+            <a href="{{ row.url }}" draggable="false" data-content-item-link{% if media_item.item.pk == row.item.pk %} aria-current="page"{% endif %}>
+                <span class="jrc-media-thumb"{% if row.item.kind == 'video' %} data-video-poster{% endif %}>
+                    {% if row.item.kind == 'video' %}
+                    <img draggable="false"{% if row.preview_url %} src="{{ row.preview_url }}"{% else %} hidden{% endif %} alt="" loading="lazy">
+                    <span data-video-play-icon aria-hidden="true"{% if not row.preview_url %} hidden{% endif %}>▶</span>
+                    <span data-video-poster-label{% if row.preview_url %} hidden{% endif %}>Video</span>
+                    {% elif row.preview_url %}<img draggable="false" src="{{ row.preview_url }}" alt="" loading="lazy">{% else %}{{ row.item.get_kind_display }}{% endif %}
+                </span>
+                <strong class="jrc-media-item-name" data-item-name>{% if row.item.name %}{{ row.item.name }}{% else %}Item {{ row.position }}{% endif %}</strong>
+                <span>{{ row.item.get_kind_display }}<span data-item-version>{% if row.number %} · v{{ row.number }}{% endif %}</span></span>
+            </a>
+            {% if media_group.can_edit and media_group.items|length > 1 %}<button type="button" class="jrc-media-grip" data-item-grip aria-label="Drag to change the order of item {{ row.position }}" title="Drag to reorder" tabindex="-1">⠿</button>{% endif %}
+            {% if media_group.can_edit or media_group.can_trash %}
+            <details class="jrc-media-menu">
+                <summary aria-label="Actions for {{ row.item.get_kind_display }} {{ row.position }}">⋯</summary>
+                <div>
+                    {% if media_group.can_edit %}
+                    <button type="button" data-item-rename data-name="{{ row.item.name }}">Rename</button>
+                    <button type="button" data-item-up{% if forloop.first %} disabled{% endif %}>Move left</button>
+                    <button type="button" data-item-down{% if forloop.last %} disabled{% endif %}>Move right</button>
+                    {% endif %}
+                    {% if media_group.can_trash %}<button type="button" data-item-trash="{{ row.item.pk }}">Move item to Trash</button>{% endif %}
+                </div>
+            </details>
+            {% endif %}
+        </li>
+        {% endfor %}
+    </ol>
 </div>
 {% elif media_item and media_group.can_trash %}
 <div class="jrc-media-strip-actions jrc-media-single-actions">

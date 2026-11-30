@@ -12,11 +12,11 @@ Without JavaScript the same forms post to the detail page (action add_channel / 
         {% timezone workspace.effective_timezone %}
         {% if tag.action %}
         <details class="channel-tag-date">
-            <summary aria-label="{% if date.at %}Change the publication date of {{ platform_post.output_title }}{% else %}Set a publication date for {{ platform_post.output_title }}{% endif %}" title="{% if date.at %}Change date{% else %}Set date{% endif %}">{% include "jrc_production/_output_date_text.html" %}</summary>
+            <summary title="{% if date.at %}Change date{% else %}Set date{% endif %}">{% include "jrc_production/_output_date_text.html" %}</summary>
             <form method="post" action="{{ detail_url }}{{ detail_tab_query }}" data-output-date-form>
-                {% csrf_token %}<input type="hidden" name="action" value="{{ tag.action }}"><input type="hidden" name="platform_post" value="{{ platform_post.id }}"><input type="hidden" name="from_header" value="1">
+                {% csrf_token %}<input type="hidden" name="action" value="{{ tag.action }}"><input type="hidden" name="platform_post" value="{{ platform_post.id }}"><input type="hidden" name="from_header" value="1"><input type="hidden" name="date_revision" value="{{ tag.revision }}">
                 <label>{{ platform_post.output_title }} <input type="datetime-local" name="scheduled_at" required value="{{ date.at|date:'Y-m-d\TH:i' }}"></label>
-                <p class="channel-tag-date-hint">{{ workspace.effective_timezone }}{% if tag.action == "change_output_date" %} · Planned publication{% else %} · Proposal only{% endif %}</p>
+                <p class="channel-tag-date-hint">{{ workspace.effective_timezone }}{% if date.published %} · Actual publication{% elif tag.action == "change_output_date" %} · Scheduled publication{% else %} · Proposal only{% endif %}</p>
                 <button type="submit">Save date</button>
             </form>
         </details>
@@ -26,7 +26,7 @@ Without JavaScript the same forms post to the detail page (action add_channel / 
         {% endtimezone %}
         {% if can_manage_channels %}
         <details class="channel-tag-rename">
-            <summary aria-label="Rename output {{ platform_post.output_title }}" title="Rename output">✎</summary>
+            <summary data-rename-output="{{ platform_post.pk }}" aria-label="Rename output {{ platform_post.output_title }}" title="Rename output">✎</summary>
             <form method="post" action="{{ detail_url }}{{ detail_tab_query }}">
                 {% csrf_token %}<input type="hidden" name="action" value="rename_output"><input type="hidden" name="platform_post" value="{{ platform_post.id }}">
                 <label>Output name <input name="output_name" value="{{ platform_post.output_name }}" maxlength="100" placeholder="{{ platform_post.display_name }}"></label>

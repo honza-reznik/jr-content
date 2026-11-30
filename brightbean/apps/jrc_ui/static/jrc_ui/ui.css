@@ -17,7 +17,8 @@
 .jrc-select-trigger:focus-visible, .jrc-select-trigger[aria-expanded=true] { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 1px; }
 .jrc-select-trigger:disabled { opacity: .55; cursor: not-allowed; }
 .jrc-select-value { flex: 1 1 auto; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.jrc-select-arrow { flex: none; margin-left: auto; padding-left: .5rem; font-size: 1rem; line-height: 1; color: #78716c; }
+.jrc-select-arrow { display: grid; place-items: center; flex: none; width: 1rem; height: 1.25rem; margin-left: auto; color: #78716c; }
+.jrc-select-arrow svg { display: block; width: 1rem; height: 1rem; }
 .jrc-select-list { box-sizing: border-box; position: fixed; margin: 0; padding: .3rem; border: 1px solid #e7e5e4; border-radius: .75rem; background: white; color: #292524; box-shadow: 0 10px 30px #17141226; overflow: auto; overscroll-behavior: contain; z-index: 1000; font: 14px/1.4 var(--font-body, system-ui); }
 .jrc-select-list:focus-within { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: -1px; }
 .jrc-select-option { display: flex; align-items: center; gap: .7rem; padding: .55rem .65rem; border-radius: .4rem; cursor: pointer; overflow-wrap: anywhere; }
@@ -40,16 +41,26 @@
 .jrc-dialog button:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
 .jrc-notices { position: sticky; top: 0; z-index: 20; display: grid; flex: 0 0 auto; gap: .5rem; width: 100%; max-height: 32dvh; overflow: auto; }
 .jrc-notices:has(> :not([hidden])) { margin-bottom: .75rem; }
-.jrc-toast { position: relative; padding: .625rem 2.8rem .625rem .85rem; border: 1px solid #d6d3d1; border-inline-start-width: 4px; border-radius: .5rem; background: #fff; color: #292524; font-size: .875rem; overflow-wrap: anywhere; }
-.jrc-toast[data-jrc-notice=success] { border-inline-start-color: #15803d; background: #f0fdf4; }
-.jrc-toast[data-jrc-notice=error] { border-inline-start-color: #b91c1c; background: #fef2f2; }
-.jrc-toast p { margin: .2rem 0 0; white-space: pre-line; }
+/* P2-B45: inside the desktop scrolling area the stack sticks flush to its top edge (ui.js sets top
+   to minus the padding) and carries its spacing as white padding, so no scrolled content shows
+   above, below or between the notices. Its height is then exactly what it adds to the page flow,
+   which is also the offset ui.js gives sticky page headers below it (--jrc-notices-offset). */
+main[data-jrc-app-main] > .jrc-notices:has(> :not([hidden])) { margin-bottom: 0; padding-block: .5rem .75rem; background: white; box-shadow: -1.5rem 0 white, 1.5rem 0 white; }
+.jrc-toast { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; padding: .625rem 2.8rem .625rem .85rem; border: 1px solid #d6d3d1; border-inline-start-width: 4px; border-inline-start-color: var(--jrc-notice-tone, #d6d3d1); border-radius: .5rem; background: #fff; color: #292524; font-size: .875rem; overflow-wrap: anywhere; }
+.jrc-toast[data-jrc-notice=success] { --jrc-notice-tone: #15803d; background: #f0fdf4; }
+.jrc-toast[data-jrc-notice=error] { --jrc-notice-tone: #b91c1c; background: #fef2f2; }
+/* P2-B45: Undo stays on the line after the text and wraps below it, right aligned, only when the
+   text column would get narrower than 10rem. */
+.jrc-toast-content { display: flex; align-items: center; flex: 1 1 10rem; flex-wrap: wrap; gap: .2rem .45rem; min-width: 0; }
+.jrc-toast-content p { flex: 1 1 100%; min-width: 0; margin: 0; white-space: pre-line; }
+.jrc-toast-actions { display: inline-flex; align-items: center; flex: none; margin-inline-start: auto; }
+.jrc-toast-actions:empty { display: none; }
 .jrc-notice-close { position: absolute; right: .2rem; top: .1rem; display: grid; place-items: center; min-width: 36px; min-height: 36px; border: 0; border-radius: .35rem; background: transparent; color: inherit; font: 22px/1 system-ui; cursor: pointer; }
 .jrc-notice-close:hover, .jrc-toast-action:hover { background: #0000000a; }
 .jrc-toast strong + a { margin-inline-start: .3rem; }
 .jrc-toast a { display: inline-block; margin-right: .75rem; color: var(--accent-link); text-decoration: underline; }
-.jrc-toast-action { display: inline-flex; align-items: center; gap: .3rem; min-height: 36px; margin: .2rem 0 .2rem .65rem; padding: .25rem .65rem; border: 1px solid currentColor; border-radius: .4rem; color: inherit; font-weight: 600; cursor: pointer; }
-.jrc-undo-icon { font-size: 1.25rem; line-height: 1; }
+.jrc-toast-action { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; min-height: 36px; margin: 0; padding: .25rem .65rem; border: 1px solid currentColor; border-radius: .4rem; color: inherit; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.jrc-undo-icon { flex: none; width: 1rem; height: 1rem; color: var(--jrc-notice-tone, currentColor); }
 .sidebar-workspace-option:hover { background: var(--accent-soft); }
 .sidebar-workspace-option[aria-current=true] { background: var(--accent); color: var(--accent-text); font-weight: 600; }
 .sidebar-workspace-option[aria-current=true] :is(.sidebar-workspace-icon, .sidebar-workspace-swatch) { outline: 1px solid var(--accent-text); }

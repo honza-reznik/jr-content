@@ -19,7 +19,10 @@ export function validateContent(json) {
     node.check()
     const normalized = node.toJSON()
     const sanitize = value => {
-      if (value.type === 'heading' && !validOutputID(value.attrs?.outputId)) delete value.attrs.outputId
+      if (value.type === 'heading' && value.attrs?.outputId != null && !validOutputID(value.attrs.outputId)) {
+        throw new ContentError('Invalid output heading ID.')
+      }
+      if (value.type === 'heading' && value.attrs?.outputId == null) delete value.attrs.outputId
       if (value.marks) value.marks = value.marks.filter(mark =>
         mark.type === 'textColor' ? TEXT_COLORS.includes(mark.attrs?.color)
           : mark.type === 'highlightColor' ? HIGHLIGHT_COLORS.includes(mark.attrs?.color) : true)

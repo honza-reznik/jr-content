@@ -45,6 +45,7 @@ interface VideoPlayerProps {
    * when they cap the stage above the mobile comment sheet (P1-B26).
    */
   onControlsHeight?: (px: number) => void;
+  onMediaAspect?: (aspect: number) => void;
 }
 
 // ─── Video frame constraint ──────────────────────────────────────────────────
@@ -139,6 +140,7 @@ export function VideoPlayer({
   className,
   initialStreamUrl,
   onControlsHeight,
+  onMediaAspect,
 }: VideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const progressRowRef = useRef<HTMLDivElement>(null);
@@ -312,7 +314,9 @@ export function VideoPlayer({
     if (!video) return;
     const read = () => {
       if (video.videoWidth && video.videoHeight) {
-        setMediaAspect(video.videoWidth / video.videoHeight);
+        const aspect = video.videoWidth / video.videoHeight;
+        setMediaAspect(aspect);
+        onMediaAspect?.(aspect);
       }
     };
     read();
@@ -322,7 +326,7 @@ export function VideoPlayer({
       video.removeEventListener("loadedmetadata", read);
       video.removeEventListener("resize", read);
     };
-  }, [videoRef, streamUrl]);
+  }, [videoRef, streamUrl, onMediaAspect]);
 
   // Register pause handler with review provider
   useEffect(() => {

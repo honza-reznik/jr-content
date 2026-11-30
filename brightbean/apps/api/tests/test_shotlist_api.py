@@ -71,7 +71,7 @@ def test_read_add_update_move_delete(key, content):
     done = api(key, "patch", f"{content.pk}/shotlist/{item['id']}", {"is_done": True, "position": 0})
     assert done.status_code == 200
     assert done.json()["item"]["is_done"] is True and done.json()["item"]["position"] == 0
-    assert [i["kind"] for i in done.json()["items"]] == ["item", "thumbnail"]
+    assert {i["kind"]: i["position"] for i in done.json()["items"]} == {"item": 0, "thumbnail": 0}
     assert done.json()["done"] == 1
 
     note = api(key, "patch", f"{content.pk}/shotlist/{thumbnail['id']}", {"note": "Golden hour", "is_done": True})

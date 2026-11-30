@@ -203,7 +203,7 @@ def batch(request):
                         copies = lock_copies([post.pk])
                         previous_revision = stage_revision(post)
                         dates = (
-                            {copy.scheduled_at or post.scheduled_at for copy in copies}
+                            {copy.scheduled_at for copy in copies}
                             if previous == PipelineStage.READY
                             else set()
                         )

@@ -121,7 +121,13 @@ def _occupied_datetimes(social_account, *, exclude_pp_ids=()):
         .exclude(status__in=PlatformPost.PROTECTED_STATUSES)
         .exclude(id__in=list(exclude_pp_ids))
     )
-    return set(qs.values_list("scheduled_at", flat=True))
+    unresolved = QueueEntry.objects.filter(
+        queue__social_account=social_account,
+        platform_post__isnull=True,
+        needs_output_resolution=True,
+        assigned_slot_datetime__gt=timezone.now(),
+    ).values_list("assigned_slot_datetime", flat=True)
+    return set(qs.values_list("scheduled_at", flat=True)) | set(unresolved)
 
 
 def _next_available_slot(social_account, *, exclude_pp_ids=(), after=None):
@@ -159,22 +165,26 @@ def has_several_outputs(post, social_account_id):
 
 
 def queue_entries_of(platform_post):
-    """Match the output directly, with an unambiguous fallback for legacy entries."""
+    """An unresolved historic entry must never be treated as an output's entry."""
     from django.db.models import Q
 
     from apps.composer.models import PlatformPost
 
-    siblings = PlatformPost.objects.filter(
-        post_id=platform_post.post_id, social_account_id=platform_post.social_account_id
-    ).exclude(pk=platform_post.pk)
     match = Q(platform_post=platform_post)
-    if not siblings.exists():
-        legacy = QueueEntry.objects.filter(
+    if (
+        not PlatformPost.all_objects.filter(
+            post_id=platform_post.post_id,
+            social_account_id=platform_post.social_account_id,
+        )
+        .exclude(pk=platform_post.pk)
+        .exists()
+    ):
+        match |= Q(
             platform_post__isnull=True,
+            needs_output_resolution=False,
             post_id=platform_post.post_id,
             queue__social_account_id=platform_post.social_account_id,
-        ).exclude(queue_id__in=QueueEntry.objects.filter(platform_post=platform_post).values("queue_id"))
-        match |= Q(pk__in=legacy.values("pk"))
+        ) & ~Q(queue_id__in=QueueEntry.objects.filter(platform_post=platform_post).values("queue_id"))
     return QueueEntry.objects.filter(match)
 
 
@@ -193,6 +203,8 @@ def _platform_post_for(post, social_account):
 def entry_output(entry):
     if entry.platform_post_id:
         return entry.platform_post
+    if entry.needs_output_resolution:
+        raise AmbiguousOutputError("This queue entry has no confirmed output. Resolve it before changing its slot.")
     return _platform_post_for(entry.post, entry.queue.social_account)
 
 
@@ -230,7 +242,7 @@ def _lock_channel(queue):
 
 def _entries_for(queue, post, output):
     if output is None:
-        return queue.entries.filter(post=post, platform_post__isnull=True)
+        return queue.entries.filter(post=post, platform_post__isnull=True, needs_output_resolution=False)
     return queue_entries_of(output).filter(queue=queue)
 
 
@@ -238,6 +250,8 @@ def _ensure_entry(post, queue, output):
     """Return the output's queue entry, creating it (appended) if absent."""
     from django.db.models import Max
 
+    if queue.entries.filter(post=post, platform_post__isnull=True, needs_output_resolution=True).exists():
+        raise AmbiguousOutputError("Resolve the unassigned queue entry before planning this content.")
     entry = _entries_for(queue, post, output).first()
     if entry is None:
         max_pos = queue.entries.aggregate(m=Max("position"))["m"]
@@ -246,6 +260,42 @@ def _ensure_entry(post, queue, output):
         entry.platform_post = output
         entry.save(update_fields=["platform_post"])
     return entry
+
+
+def resolve_legacy_entry(entry, output, user):
+    """Bind a legacy row after an authorized user explicitly confirms its output.
+
+    The caller must obtain explicit confirmation. Recheck scheduling permission
+    on the entry's workspace and content inside the transaction.
+    The historical slot is preserved; no child's publication date is changed.
+    """
+    from django.db import transaction
+
+    with transaction.atomic():
+        queue = entry.queue
+        _lock_channel(queue)
+        if output is None:
+            raise AmbiguousOutputError("Choose a specific output to resolve this entry.")
+        if entry.post.workspace_id != queue.workspace_id:
+            raise AmbiguousOutputError("Choose an output of this queue's client.")
+        from django.core.exceptions import PermissionDenied
+
+        from apps.jrc_production.services import content_membership
+        from apps.members.permissions import can_schedule
+
+        membership = content_membership(entry.post.workspace, user)
+        if not can_schedule(membership):
+            raise PermissionDenied("You cannot plan content for this client.")
+        pp = _queue_output(entry.post, queue, output)
+        entry = QueueEntry.objects.select_for_update().filter(pk=entry.pk, queue=queue).first()
+        if entry is None or entry.platform_post_id is not None or not entry.needs_output_resolution:
+            raise AmbiguousOutputError("This queue entry does not need resolution.")
+        if pp is None or queue.entries.filter(platform_post=pp).exists():
+            raise AmbiguousOutputError("Choose an output without an entry in this queue.")
+        entry.platform_post = pp
+        entry.needs_output_resolution = False
+        entry.save(update_fields=["platform_post", "needs_output_resolution"])
+        return entry
 
 
 def _write_slot(entry, pp, slot_dt):
@@ -379,10 +429,7 @@ def remove_from_queue(entry):
     """Remove a single entry, leaving a gap; neighbours are untouched.
 
     Comment §3: delete the QueueEntry and clear the matching PlatformPost's
-    schedule. The child is transitioned ``scheduled→draft`` (which nulls
-    ``scheduled_at``) rather than nulled directly, so it can't become instantly
-    due via the publisher's ``Coalesce(scheduled_at, post__scheduled_at)``
-    fallback while the parent aggregate still points at a past time.
+    schedule by transitioning it from scheduled to draft.
     """
     from django.db import transaction
 
@@ -395,7 +442,7 @@ def remove_from_queue(entry):
         entry = QueueEntry.objects.filter(pk=entry.pk).first()
         if entry is None:
             return
-        pp = _queue_output(post, queue, entry.platform_post)
+        pp = _queue_output(post, queue, entry_output(entry))
         # Clear the schedule for any non-protected child (scheduled OR failed),
         # not just 'scheduled', so a removed failed post stops rendering on the
         # calendar at its past attempt time. Published/publishing stay (history).
@@ -471,12 +518,9 @@ def repair_future_published_scheduled_at(*, workspace_id=None, apply=True):
     calendar places chips by ``scheduled_at``, those posts then showed as
     "published" up to a week ahead.
 
-    A correctly-published post always has ``scheduled_at <= published_at`` (you
-    schedule, then it fires at or after that instant). ``scheduled_at >
-    published_at`` is therefore an unambiguous signature of this corruption, so
-    the repair targets exactly those rows and resets ``scheduled_at`` to the true
-    ``published_at``. Idempotent and safe to re-run: once reset, a row no longer
-    matches the filter.
+    An automatically published post fires at or after its scheduled time.
+    The repair resets a later ``scheduled_at`` to the true ``published_at``.
+    A manually published post may legitimately go out before its planned date.
 
     The same bad future slot was also written to the matching
     ``QueueEntry.assigned_slot_datetime`` (the queue the bug walked, where
@@ -490,6 +534,7 @@ def repair_future_published_scheduled_at(*, workspace_id=None, apply=True):
     row is a plain dict describing one affected ``PlatformPost`` (for dry-run
     reporting).
     """
+    from django.apps import apps
     from django.db.models import F
 
     from apps.composer.models import PlatformPost, Post
@@ -505,6 +550,8 @@ def repair_future_published_scheduled_at(*, workspace_id=None, apply=True):
         .select_related("social_account", "post")
         .order_by("scheduled_at")
     )
+    if apps.is_installed("apps.jrc_production"):
+        affected = affected.filter(jrc_publication__isnull=True)
     if workspace_id is not None:
         affected = affected.filter(post__workspace_id=workspace_id)
 
@@ -534,24 +581,7 @@ def repair_future_published_scheduled_at(*, workspace_id=None, apply=True):
 
         with transaction.atomic():
             posts = list(Post.objects.filter(id__in=post_ids))
-            # Snapping a published child back to its past ``published_at`` lowers
-            # the parent ``Post.scheduled_at`` aggregate (min-of-children) into
-            # the past. A SCHEDULED sibling with ``scheduled_at=NULL`` resolves
-            # its due time through the publisher's
-            # ``Coalesce(scheduled_at, post__scheduled_at)`` fallback, so a
-            # backward parent move would make that sibling instantly due and
-            # publish it early. Pin such siblings to their current effective time
-            # *before* lowering the parent, so the repair never drags a pending
-            # post's schedule into the past.
-            for post in posts:
-                if post.scheduled_at is not None:
-                    post.platform_posts.filter(
-                        status=PlatformPost.Status.SCHEDULED,
-                        scheduled_at__isnull=True,
-                    ).update(scheduled_at=post.scheduled_at)
-            # Snap each corrupt published child back to its real publish instant,
-            # then recompute the parent aggregate so listings and Coalesce
-            # fallbacks line up again.
+            # Repair the recorded slot of the published output before refreshing the aggregate.
             affected.update(scheduled_at=F("published_at"))
             for published_at, stale_entries in queue_entry_targets:
                 queue_entry_count += stale_entries.update(assigned_slot_datetime=published_at)

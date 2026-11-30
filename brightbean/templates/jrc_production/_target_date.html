@@ -1,0 +1,12 @@
+<div data-target-date{% if not show_target_date %} hidden{% endif %}>{% with timing=post.target_timing %}{% timezone workspace.effective_timezone %}
+                {% if can_edit_proposal %}
+                <form method="post" data-proposal-form action="{% url 'jrc_production:proposed_date' workspace_id=workspace.id post_id=post.id %}">{% csrf_token %}
+                    <label for="content-proposed-date" class="block text-xs text-stone-500">Target date</label>
+                    <input id="content-proposed-date" name="proposed_publish_at" type="datetime-local" value="{{ timing.at|date:'Y-m-d\TH:i' }}" class="content-field">
+                    <p class="mt-1 text-xs text-stone-500">{{ workspace.effective_timezone }} · Optional{% if post.platform_posts.all %} · each output has its own date{% endif %}</p>
+                    <div class="proposal-actions"><button class="detail-button" type="submit">Save date</button>{% if can_clear_proposal %}<button class="detail-button" type="button" data-clear-proposal>Clear</button>{% endif %}</div>
+                </form>
+                {% elif show_target_date %}
+                <p class="text-xs text-stone-400">Target date</p><p class="mt-1 text-sm font-medium text-stone-700">{% if timing.at %}{{ timing.at|date:"M j, Y · g:i A" }}{% else %}Not set{% endif %}</p>
+                {% endif %}
+            {% endtimezone %}{% endwith %}</div>
