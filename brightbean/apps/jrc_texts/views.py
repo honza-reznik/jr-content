@@ -53,6 +53,7 @@ def _snapshot(
         "versions": [],
         "latest": None,
         "shown": None,
+        "custom_colors": services.workspace_text_colors(post.workspace_id),
     }
     document = TextDocument.objects.filter(post=post, kind=kind, platform_post=platform_post).first()
     if document is None:
@@ -139,6 +140,10 @@ def _text_editor(request, workspace_id, post_id, kind):
             raise ValidationError("Send a valid JSON object.")
         # P2-B08: the editor saves automatically (no Edit, Save or drafts); the service applies the
         # version rule (same person, same device, 15 minutes) and never writes over another version.
+        if data.get("action") == "custom_color":
+            # P2-B50: custom text colors belong to the whole workspace, saved by whoever may edit texts.
+            colors = services.add_workspace_text_color(post.workspace_id, data.get("color"))
+            return JsonResponse({"custom_colors": colors})
         if data.get("action") != "autosave":
             raise ValidationError(f"Choose a valid {kind} action.")
         base = _uuid(data["base"]) if data.get("base") is not None else None

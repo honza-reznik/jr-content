@@ -144,3 +144,19 @@ class TextVersionEvent(models.Model):
     action = models.CharField(max_length=20)
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class WorkspaceTextColors(models.Model):
+    """P2-B50: custom text colors shared by everyone working in one workspace (client).
+
+    ``colors`` holds up to ``SLOTS`` lowercase ``#rrggbb`` values by slot position. A new color takes the
+    first free slot; once all are used it replaces the oldest one (``cursor`` walks the slots in turn),
+    so the other colors keep their positions.
+    """
+
+    SLOTS = 6
+
+    workspace = models.OneToOneField("workspaces.Workspace", on_delete=models.CASCADE, related_name="jrc_text_colors")
+    colors = models.JSONField(default=list)
+    cursor = models.PositiveSmallIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
