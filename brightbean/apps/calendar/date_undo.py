@@ -1,5 +1,7 @@
 """Restore calendar dates without changing the publication workflow or its permissions."""
 
+from datetime import UTC
+
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -12,7 +14,8 @@ from .services import queue_entries_of
 
 
 def _stamp(value):
-    return value.isoformat() if value is not None else None
+    # A fresh change can carry the calendar's time zone while a reloaded row uses UTC.
+    return value.astimezone(UTC).isoformat() if value is not None else None
 
 
 def _datetime(value):

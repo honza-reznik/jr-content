@@ -569,7 +569,8 @@ def test_past_month_drop_reports_past_day_before_resolving_missing_dst_time(clie
 def test_published_output_can_correct_its_past_publication_date_and_undo(client, workspace, user, outputs):
     post, reel, _ = outputs
     client.force_login(user)
-    initial = timezone.now().replace(second=0, microsecond=0) - timedelta(days=2)
+    zone = ZoneInfo("Europe/Prague")
+    initial = timezone.now().astimezone(zone).replace(hour=10, minute=30, second=0, microsecond=0) - timedelta(days=2)
     corrected = initial - timedelta(days=1)
     reel.status = PlatformPost.Status.APPROVED
     reel.platform_specific_caption = "A saved caption"
@@ -586,7 +587,7 @@ def test_published_output_can_correct_its_past_publication_date_and_undo(client,
     calendar = reverse("calendar:calendar", args=[workspace.pk])
 
     def day_page(day):
-        return client.get(calendar, {"mode": "calendar", "view": "day", "date": day, "tz": "UTC"}).content.decode()
+        return client.get(calendar, {"mode": "calendar", "view": "day", "date": day, "tz": zone.key}).content.decode()
 
     assert f'data-platform-post-id="{reel.pk}"' in day_page(initial.date())
     assert f'data-output-date="{initial:%Y-%m-%dT%H:%M}"' in day_page(initial.date())
@@ -599,7 +600,7 @@ def test_published_output_can_correct_its_past_publication_date_and_undo(client,
             "with_undo": "1",
             "platform_post_id": reel.pk,
             "new_date": corrected.date().isoformat(),
-            "timezone": "UTC",
+            "timezone": zone.key,
         },
     )
     assert moved.status_code == 200
@@ -620,7 +621,7 @@ def test_published_output_can_correct_its_past_publication_date_and_undo(client,
             "token": moved.json()["undo"],
         },
     )
-    assert undone.status_code == 200
+    assert undone.status_code == 200, undone.json()
     reel.refresh_from_db()
     assert reel.published_at == initial
     assert reel.jrc_publication.published_at == initial
@@ -717,20 +718,21 @@ def test_client_header_links_only_to_an_editable_plan_matching_the_displayed_dat
     scheduled.save(update_fields=["status", "scheduled_at"])
 
     detail = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
-    header = client.get(detail, {"tab": "publish"})
+    header = client.get(detail, {"tab": "publish", "output": published.pk})
     assert header.status_code == 200
     assert header.context["post"].publication_timing.at == old_plan
+    assert b"Correct publication date" in header.content
     link = header.context["change_date_url"]
     if matching_schedule:
         assert f"output={scheduled.pk}&change_date=1#publication-date-{scheduled.pk}" in link
         header = client.get(detail + link)
+        assert header.status_code == 200
     else:
         assert link == ""
     rows = {item["variant"].pk: item for item in header.context["publish_channels"]}
     assert rows[scheduled.pk]["date_open"] == matching_schedule
     assert rows[published.pk]["published"] and not rows[published.pk]["date_open"]
     assert rows[published.pk]["date_action"] == "change_output_date"
-    assert b"Correct publication date" in header.content
 
 
 @pytest.mark.django_db
