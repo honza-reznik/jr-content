@@ -140,6 +140,18 @@ def test_a_display_matrix_is_what_ffmpeg_turns_the_frames_for(stream, expected):
     assert is_display_transformed(stream) is expected
 
 
+@pytest.mark.parametrize("matrix, dimensions", [
+    (ROTATED_90, (1080, 1920)),
+    (ROTATED_270, (1080, 1920)),
+    (ROTATED_180, (1920, 1080)),
+    (VFLIP, (1920, 1080)),
+])
+def test_result_reports_the_dimensions_as_displayed(matrix, dimensions):
+    result, _ = _transcode(matrix)
+    assert result.success
+    assert (result.width, result.height) == dimensions
+
+
 @pytest.mark.parametrize("primary, encode, stream, expected", [
     # NVENC keeps its GPU-decode tier: it decodes into memory for these.
     ("nvenc", "nvenc", {**H264, **ROTATED_90},
