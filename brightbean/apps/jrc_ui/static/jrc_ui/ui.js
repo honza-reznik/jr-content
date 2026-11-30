@@ -62,12 +62,31 @@
     return host;
   }
 
+  // One layout for script and server notices: text on the left, actions after it, then the close button.
+  function toastParts(box) {
+    let content = box.querySelector(':scope > .jrc-toast-content');
+    let actions = box.querySelector(':scope > .jrc-toast-actions');
+    if (!content) {
+      content = create('div', 'jrc-toast-content');
+      actions = create('span', 'jrc-toast-actions');
+      const controls = [...box.querySelectorAll(':scope > .jrc-toast-action')];
+      content.append(...[...box.childNodes].filter(node => !controls.includes(node)));
+      actions.append(...controls);
+      box.append(content, actions);
+    }
+    return { content, actions };
+  }
+
   function addAction(box, action, control = create('button', 'jrc-toast-action')) {
     control.type = 'button';
-    if (!control.isConnected) box.append(control);
-    const icon = action.label === 'Undo' ? create('span', 'jrc-undo-icon', '↶') : null;
-    if (icon) icon.setAttribute('aria-hidden', 'true');
-    control.replaceChildren(...(icon ? [icon, ' Undo'] : [action.label]));
+    const { actions } = toastParts(box);
+    if (control.parentElement !== actions) actions.append(control);
+    if (action.label === 'Undo') {
+      // The icon comes from the shared partial (jrc_ui/partials/undo_icon.html) next to the notices.
+      const icon = control.querySelector('.jrc-undo-icon')
+        || document.getElementById('jrc-undo-icon')?.content.firstElementChild?.cloneNode(true);
+      control.replaceChildren(...(icon ? [icon] : []), document.createTextNode('Undo'));
+    } else control.textContent = action.label;
     control.addEventListener('click', async () => {
       control.disabled = true;
       try { if (await action.run() !== false) dismiss(box); }
@@ -108,15 +127,18 @@
     if (typeof detail === 'string') detail = { title: detail };
     const host = noticeHost();
     const box = create('div', 'jrc-toast');
-    if (detail.title) box.append(create('strong', '', detail.title));
-    if (detail.body) box.append(create('p', '', detail.body));
+    const content = create('div', 'jrc-toast-content');
+    if (detail.title) content.append(create('strong', '', detail.title));
+    if (detail.body) content.append(create('p', '', detail.body));
     for (const item of detail.links || []) {
       try {
         const url = new URL(item.url, location.href);
         if (url.origin !== location.origin) continue;
-        const link = create('a', '', item.label); link.href = url.href; box.append(link);
+        const link = create('a', '', item.label); link.href = url.href; content.append(link);
       } catch { /* Invalid links are omitted. */ }
     }
+    const actions = create('span', 'jrc-toast-actions');
+    box.append(content, actions);
     for (const action of detail.actions || []) addAction(box, action);
     if (detail.trashUndo) addAction(box, trashUndo(detail.trashUndo, title => {
       flash({ title, tone: 'success' });
@@ -190,7 +212,18 @@
     const wrapper = create('span', `${select.className} jrc-select`);
     const trigger = create('button', 'jrc-select-trigger'); trigger.type = 'button';
     const label = create('span', 'jrc-select-value');
-    const arrow = create('span', 'jrc-select-arrow', '⌄'); arrow.setAttribute('aria-hidden', 'true');
+    const arrow = create('span', 'jrc-select-arrow'); arrow.setAttribute('aria-hidden', 'true');
+    const chevron = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    chevron.setAttribute('viewBox', '0 0 20 20');
+    chevron.setAttribute('fill', 'none');
+    chevron.setAttribute('stroke', 'currentColor');
+    chevron.setAttribute('stroke-width', '1.6');
+    chevron.setAttribute('stroke-linecap', 'round');
+    chevron.setAttribute('stroke-linejoin', 'round');
+    const chevronPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    chevronPath.setAttribute('d', 'm5 7.5 5 5 5-5');
+    chevron.append(chevronPath);
+    arrow.append(chevron);
     const leading = select.parentElement.querySelector('[data-jrc-select-leading]');
     if (leading) trigger.append(...[...leading.childNodes].map(node => node.cloneNode(true)));
     trigger.append(label, arrow);
@@ -413,8 +446,13 @@
     if (scrollArea) {
       const desktop = matchMedia('(min-width: 1024px)');
       const offset = () => {
+        // Sticky offsets count from the scrolling area's padding edge. The stack sticks at its outer
+        // edge, and a sticky header below it starts where the stack ends, so the header moves by
+        // the same height the stack adds to the page flow.
+        const edge = desktop.matches ? parseFloat(getComputedStyle(scrollArea).paddingTop) || 0 : 0;
+        host.style.top = desktop.matches ? `${-edge}px` : '';
         if (desktop.matches && host.offsetHeight) {
-          scrollArea.style.setProperty('--jrc-notices-offset', `${host.offsetHeight + 6}px`);
+          scrollArea.style.setProperty('--jrc-notices-offset', `${host.offsetHeight - edge}px`);
         } else scrollArea.style.removeProperty('--jrc-notices-offset');
       };
       const place = () => {

@@ -333,6 +333,7 @@ def start_upload(user, workspace, post, membership, *, channel, filename, size, 
     return {
         "version": str(version.pk),
         "number": version.number,
+        "item": str(video.content_item.pk),
         "state": "resumable",
         "upload_id": upload_id,
         "s3_key": s3_key,
@@ -645,6 +646,7 @@ def _version_row(version, user, percent=None):
         "status_label": _label(version, percent),
         "progress": percent if version.status == VideoVersion.Status.PROCESSING else None,
         "filename": version.original_filename,
+        "name": version.name,
         "transcript_filename": version.transcript_filename if version.transcript else "",
         "size_bytes": version.size_bytes,
         "uploaded_at": timezone.localtime(version.uploaded_at).strftime("%b %-d, %Y · %H:%M"),
@@ -699,9 +701,7 @@ def channel_cards(user, post, membership):
             )
     for variant, video, key, label in targets:
         rows = list(latest_first(video.versions.all(), "uploaded_at")) if video else []
-        can_trash = (
-            can_move_to_trash(post, membership) and sum(row.status != VideoVersion.Status.UPLOADING for row in rows) > 1
-        )
+        can_trash = can_move_to_trash(post, membership)
         percents = _progress(rows)
         versions = [_version_row(v, user, percents.get(v.pk)) for v in rows]
         for row, version in zip(rows, versions, strict=True):

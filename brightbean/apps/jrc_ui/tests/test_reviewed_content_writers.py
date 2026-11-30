@@ -175,7 +175,7 @@ def test_the_guard_sees_the_known_edit_paths():
         "api/routers/posts.py:update",
         "jrc_texts/services.py:_save_caption_version",
         "jrc_video/player.py:set_final",
-        "jrc_thumbnails/services.py:upload_thumbnail",
+        "jrc_thumbnails/services.py:_store_version",  # upload and copy of a thumbnail version
     ):
         assert key in writers, key
 

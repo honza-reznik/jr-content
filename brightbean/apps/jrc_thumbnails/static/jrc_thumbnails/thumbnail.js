@@ -48,33 +48,151 @@ document.querySelectorAll("[data-thumbnail-form]").forEach((form) => {
     });
 });
 
-// P2-B29: local drop target. The server revalidates every file.
-document.querySelectorAll("[data-thumbnail-drop]").forEach((form) => {
-    const input = form.querySelector("[data-thumbnail-input]");
-    const status = form.querySelector("[data-thumbnail-status]");
-    ["dragenter", "dragover"].forEach((type) => form.addEventListener(type, (event) => {
-        if (!event.dataTransfer?.types.includes("Files")) return;
-        event.preventDefault();
-        form.classList.add("is-dragging");
-    }));
-    form.addEventListener("dragleave", (event) => {
-        if (!form.contains(event.relatedTarget)) form.classList.remove("is-dragging");
-    });
-    form.addEventListener("drop", (event) => {
-        event.preventDefault();
-        form.classList.remove("is-dragging");
-        if (event.dataTransfer.files.length !== 1) {
-            window.jrcUI.message(status, "Drop exactly one JPG, PNG or WebP image.", "error");
-            return;
-        }
-        input.files = event.dataTransfer.files;
-        input.dispatchEvent(new Event("change", {bubbles: true}));
-    });
-});
-
 document.querySelectorAll("[data-thumbnail-trash]").forEach((form) => {
     form.addEventListener("submit", async (event) => {
         event.preventDefault();
         if (await window.jrcUI.confirm("Move this thumbnail version to Trash? You can restore it later.")) form.submit();
     });
 });
+
+(function () {
+    const root = document.querySelector("[data-thumbnail-tab]");
+    if (!root) return;
+    window.jrcMedia.bindMenus(root);
+    const dialog = root.querySelector("[data-thumbnail-lightbox]");
+    const previewStatus = dialog?.querySelector("[data-thumbnail-preview-status]");
+    let stopPreviewRetry;
+
+    function loadPreview(image, url, status, fallback) {
+        const request = new AbortController();
+        let timer;
+        let objectUrl;
+        image.removeAttribute("src");
+        if (fallback) image.src = fallback;
+        const stop = () => {
+            request.abort();
+            clearTimeout(timer);
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+        };
+        function say(message) {
+            if (status) status.textContent = message;
+        }
+        async function load() {
+            try {
+                const response = await fetch(url, {signal: request.signal});
+                const retryAfter = response.headers.get("Retry-After");
+                if (response.status === 503 && retryAfter) {
+                    say("Preparing preview…");
+                    timer = setTimeout(load, Math.max(1, Number(retryAfter) || 5) * 1000);
+                    return;
+                }
+                if (!response.ok || !response.headers.get("Content-Type")?.startsWith("image/")) {
+                    throw new Error("Preview unavailable");
+                }
+                const preview = await response.blob();
+                if (request.signal.aborted) return;
+                objectUrl = URL.createObjectURL(preview);
+                image.src = objectUrl;
+                say("");
+            } catch {
+                if (!request.signal.aborted) say("Preview unavailable.");
+            }
+        }
+        load();
+        return stop;
+    }
+
+    const smallImage = root.querySelector("[data-thumbnail-image][data-preview-src]");
+    const stopSmallPreview = smallImage && loadPreview(smallImage, smallImage.dataset.previewSrc);
+    function cleanupPreviews(event) {
+        if (event.detail?.panel && !event.detail.panel.contains(root)) return;
+        stopSmallPreview?.();
+        stopPreviewRetry?.();
+        document.removeEventListener("jrc:panel-unload", cleanupPreviews);
+    }
+    document.addEventListener("jrc:panel-unload", cleanupPreviews);
+    dialog?.addEventListener("close", () => stopPreviewRetry?.());
+    root.addEventListener("click", event => {
+        const trigger = event.target.closest("[data-thumbnail-preview]");
+        // Without the dialog (no active version) a link still opens the preview on its own.
+        if (!trigger || !dialog) return;
+        event.preventDefault();
+        const menu = trigger.closest(":popover-open");
+        if (menu) menu.hidePopover();
+        const image = dialog.querySelector("img");
+        stopPreviewRetry?.();
+        previewStatus.textContent = "";
+        stopPreviewRetry = loadPreview(image, trigger.dataset.src, previewStatus, trigger.dataset.fallback);
+        image.alt = trigger.dataset.alt || trigger.querySelector("img")?.alt || "";
+        dialog.showModal();
+    });
+
+    const form = root.querySelector("[data-thumbnail-add-form]");
+    if (!form) return;
+    const picker = form.querySelector("[data-thumbnail-add-input]");
+    const add = form.querySelector("[data-thumbnail-add]");
+    const status = form.querySelector("[data-thumbnail-add-status]");
+    const lifetime = new AbortController();
+    let uploading = false;
+    const guard = () => !uploading;
+    window.jrcAutosave?.guards.add(guard);
+    window.addEventListener("beforeunload", event => {
+        if (!uploading) return;
+        event.preventDefault();
+        event.returnValue = "";
+    }, {signal: lifetime.signal});
+    document.addEventListener("jrc:panel-unload", event => {
+        if (event.detail?.panel && !event.detail.panel.contains(root)) return;
+        window.jrcAutosave?.guards.delete(guard);
+        lifetime.abort();
+    }, {signal: lifetime.signal});
+
+    async function upload(files) {
+        if (!files.length || uploading || (window.jrcAutosave && !(await window.jrcAutosave.canLeave()))) return;
+        if (uploading) return;
+        uploading = add.disabled = true;
+        const errors = [];
+        let count = 0;
+        try {
+            for (const [index, file] of files.entries()) {
+                status.textContent = `Uploading ${index + 1} of ${files.length} · ${file.name}`;
+                const body = new FormData(form);
+                body.set("image", file);
+                try {
+                    const response = await fetch(form.action, {
+                        method: "POST", body, credentials: "same-origin",
+                        headers: {Accept: "application/json"},
+                    });
+                    if (!response.ok || response.redirected) {
+                        const data = response.headers.get("Content-Type")?.includes("application/json") ? await response.json() : null;
+                        throw new Error(data?.error || "The thumbnail could not be uploaded.");
+                    }
+                    count += 1;
+                } catch (error) {
+                    errors.push("Cannot be done: " + file.name + " · " + error.message.replace(/^Cannot be done: /, ""));
+                }
+            }
+        } finally {
+            uploading = add.disabled = false;
+        }
+        if (count) {
+            if (errors.length) window.jrcUI.flash({title: errors.join("\n"), tone: "error"});
+            const url = new URL(location.href);
+            url.searchParams.delete("thumbnail_version");
+            location.replace(url);
+        } else if (errors.length) {
+            window.jrcUI.message(status, errors.join("\n"), "error");
+        }
+    }
+
+    add.addEventListener("click", () => picker.click());
+    picker.addEventListener("change", () => {
+        const files = [...picker.files];
+        picker.value = "";
+        upload(files);
+    });
+    window.jrcMedia.bindDrop(root, (kind, files) => {
+        if (kind) upload(files);
+        else window.jrcUI.message(status, window.jrcMedia.errorText("Drop the image into the Thumbnail field."), "error");
+    }, {enabled: () => !uploading});
+})();

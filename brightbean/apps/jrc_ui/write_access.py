@@ -116,7 +116,7 @@ _rules(
     domain="service",
 )
 _rules("jrc_video", "image_comment", domain="service", comment=True)
-_rules("jrc_thumbnails", "upload copy trash", domain="service")
+_rules("jrc_thumbnails", "upload copy trash latest", domain="service")
 
 # Organization-scoped writes on global URLs (no workspace in the path). The target
 # organization is the one the submitted page names (``organization_id`` field or
@@ -250,6 +250,8 @@ READ_VIEWS = {
     "jrc_video:image_file",
     "jrc_video:items_zip",
     "jrc_thumbnails:download",
+    # Stores a missing bounded preview once (incidental write); access as the file gateway.
+    "jrc_thumbnails:preview",
     "apps.media_library.file_views.private_media",
     "jrc_private_file",
     "health_check",

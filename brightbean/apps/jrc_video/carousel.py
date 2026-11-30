@@ -4,6 +4,7 @@ import uuid
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files import File
+from django.core.files.base import ContentFile
 from django.db import transaction
 from django.db.models import Max, Prefetch
 from django.utils import timezone
@@ -14,12 +15,12 @@ from apps.composer.output_formats import channel_allows_images
 from apps.jrc_channels.models import ChannelProfile
 from apps.jrc_production.models import CarouselOrderChange
 from apps.jrc_production.services import content_membership
-from apps.jrc_thumbnails.services import generate_small_image, validate_image
+from apps.jrc_thumbnails.services import MAX_BYTES, generate_small_image, validate_image
 from apps.members.permissions import can_manage_trash, can_move_to_trash
 
 from .models import ContentItem, ImageVersion, VideoAsset, VideoVersion
 from .uploads import can_upload
-from .version_actions import latest_first
+from .version_actions import latest_first, save_name
 
 
 def active_items(*, with_image_versions=False):
@@ -118,6 +119,30 @@ def upload_image(post, output, user, upload, *, item_id=None):
             delete_file(storage, name)
         raise
     return version
+
+
+@transaction.atomic
+def rename_item(post, output, user, item_id, name):
+    post = Post.objects.select_for_update().select_related("workspace").get(pk=post.pk)
+    require_editor(post, user)
+    item = ContentItem.objects.get(pk=item_id, platform_post=output, trashed_at__isnull=True)
+    save_name(item, name)
+
+
+@transaction.atomic
+def copy_image(post, output, user, version_id, target_id):
+    from .uploads import _channel_enabled
+
+    post = Post.objects.select_for_update().select_related("workspace").get(pk=post.pk)
+    require_editor(post, user)
+    source = ImageVersion.objects.get(pk=version_id, item__platform_post=output, item__trashed_at__isnull=True)
+    target = post.platform_posts.exclude(pk=output.pk).get(pk=target_id)
+    if not _channel_enabled(post, target) or not allows_carousel(target):
+        raise ValidationError("Choose another output that allows images.")
+    with source.image.open("rb") as stored:
+        image = ContentFile(stored.read(MAX_BYTES + 1), name=source.original_name)
+        image.content_type = source.content_type
+    return upload_image(post, target, user, image)
 
 
 @transaction.atomic

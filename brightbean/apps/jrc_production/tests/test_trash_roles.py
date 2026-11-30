@@ -101,7 +101,9 @@ def test_trash_role_matrix_on_http(client, draft, user, django_user_model, role,
         assert response.status_code in {200, 204, 302}
         assert item.trashed_at is not None
     else:
-        assert response.status_code in {403, 404}
+        # P2-B46 (JRC-72): the Thumbnails tab returns with "Cannot be done: <reason>" instead of a bare 403.
+        refused = {403, 404, 302} if kind == "thumbnail" else {403, 404}
+        assert response.status_code in refused
         assert item.trashed_at is None
         move_as_owner()
         item.refresh_from_db()
