@@ -129,7 +129,13 @@ def sidebar_context(request):
         "can_manage_organization": can_create_workspace,
         "can_manage_workspace": bool(
             getattr(request, "workspace_membership", None)
-            and request.workspace_membership.workspace_role in ("owner", "manager")
+            and (
+                request.workspace_membership.workspace_role in ("owner", "manager")
+                or any(
+                    request.workspace_membership.effective_permissions.get(key)
+                    for key in ("manage_workspace_settings", "manage_social_accounts", "manage_formats")
+                )
+            )
         ),
         "organization_memberships": getattr(request, "organization_memberships", []),
         "sidebar_channels": sidebar_channels,

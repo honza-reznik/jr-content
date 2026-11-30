@@ -298,10 +298,13 @@ def resolve_legacy_entry(entry, output, user):
         return entry
 
 
-def _write_slot(entry, pp, slot_dt):
+def _write_slot(entry, pp, slot_dt, *, membership=None):
     """Persist one slot assignment to the QueueEntry and its PlatformPost."""
     from apps.composer.services import sync_post_scheduled_at
+    from apps.members.permissions import require_output_date_change
 
+    if pp is not None and membership is not None:
+        require_output_date_change(membership, pp, slot_dt)
     entry.assigned_slot_datetime = slot_dt
     entry.save(update_fields=["assigned_slot_datetime"])
     if pp is not None:
@@ -310,7 +313,7 @@ def _write_slot(entry, pp, slot_dt):
         sync_post_scheduled_at(pp.post)
 
 
-def add_post_next_available(post, queue, *, output=None):
+def add_post_next_available(post, queue, *, output=None, membership=None):
     """Place ``post`` into this queue's first open slot (upsert-aware).
 
     Comment §1 (Create · Next Available) and §4 (Edit · Next Available): if the
@@ -334,11 +337,11 @@ def add_post_next_available(post, queue, *, output=None):
             raise QueueFullError(f"Queue {queue.id} has no open slot within the scheduling horizon.")
 
         entry = _ensure_entry(post, queue, pp)
-        _write_slot(entry, pp, slot_dt)
+        _write_slot(entry, pp, slot_dt, membership=membership)
         return entry
 
 
-def prioritize(post, queue, *, output=None):
+def prioritize(post, queue, *, output=None, membership=None):
     """Place ``post`` at the queue's earliest slot, laddering others up by one.
 
     Comment §2: if the earliest upcoming slot is free, ``post`` takes it and
@@ -388,9 +391,9 @@ def prioritize(post, queue, *, output=None):
                 free = _next_available_slot(queue.social_account, exclude_pp_ids=[pp.id] if pp else [])
                 if free is None:
                     raise QueueFullError(f"Queue {queue.id} has no open slot within the scheduling horizon.")
-                _write_slot(entry, pp, free)
+                _write_slot(entry, pp, free, membership=membership)
                 return entry
-            _write_slot(entry, pp, target)
+            _write_slot(entry, pp, target, membership=membership)
             return entry
 
         # Slot 0 taken by a queue entry: ladder every movable entry up to its
@@ -420,8 +423,8 @@ def prioritize(post, queue, *, output=None):
                     break
                 j += 1
             assigned_idx.add(j)
-            _write_slot(e, p, candidates[j])
-        _write_slot(entry, pp, candidates[0])
+            _write_slot(e, p, candidates[j], membership=membership)
+        _write_slot(entry, pp, candidates[0], membership=membership)
         return entry
 
 
@@ -452,12 +455,12 @@ def remove_from_queue(entry):
         sync_post_scheduled_at(post)
 
 
-def reslot_to_next_available(entry):
+def reslot_to_next_available(entry, *, membership=None):
     """Free this entry's slot and move it to the queue's next gap."""
-    return add_post_next_available(entry.post, entry.queue, output=entry_output(entry))
+    return add_post_next_available(entry.post, entry.queue, output=entry_output(entry), membership=membership)
 
 
-def add_to_queue(post, queue, priority=False, *, output=None):
+def add_to_queue(post, queue, priority=False, *, output=None, membership=None):
     """Add a post to a queue (back-compat dispatcher).
 
     Routes to the stable-slot ops: ``prioritize`` (top of queue) or
@@ -466,11 +469,11 @@ def add_to_queue(post, queue, priority=False, *, output=None):
     need their resolved service swapped, not their wiring.
     """
     if priority:
-        return prioritize(post, queue, output=output)
-    return add_post_next_available(post, queue, output=output)
+        return prioritize(post, queue, output=output, membership=membership)
+    return add_post_next_available(post, queue, output=output, membership=membership)
 
 
-def reorder_queue(queue, ordered_entry_ids):
+def reorder_queue(queue, ordered_entry_ids, *, membership=None):
     """Reassign the queue's occupied slot times to entries in a new order.
 
     Drag-reorder under the slot model: the SET of occupied datetimes is
@@ -501,7 +504,7 @@ def reorder_queue(queue, ordered_entry_ids):
         slotted = [(e, p) for e, p in ordered if p is not None and p.scheduled_at is not None]
         slots = sorted(p.scheduled_at for _, p in slotted)
         for idx, (e, p) in enumerate(slotted):
-            _write_slot(e, p, slots[idx])
+            _write_slot(e, p, slots[idx], membership=membership)
 
         # Keep ``position`` as a stable visual tie-break in the dragged order.
         for idx, (e, _p) in enumerate(ordered):

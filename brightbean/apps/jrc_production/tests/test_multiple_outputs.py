@@ -357,8 +357,9 @@ def test_unresolved_slot_never_follows_the_remaining_output(workspace, user, cli
     first = post.platform_posts.get()
     second = add_content_channel(post, account.pk, user, "story")
     date = timezone.now() + timedelta(days=2)
-    entry = QueueEntry.objects.create(queue=queue, post=post, assigned_slot_datetime=date,
-                                     needs_output_resolution=True, position=5)
+    entry = QueueEntry.objects.create(
+        queue=queue, post=post, assigned_slot_datetime=date, needs_output_resolution=True, position=5
+    )
     trash_output(first, user)
     assert not queue_entries_of(second).filter(pk=entry.pk).exists()
     for operation in (entry_output, remove_from_queue, reslot_to_next_available):
@@ -373,6 +374,11 @@ def test_unresolved_slot_never_follows_the_remaining_output(workspace, user, cli
     second.refresh_from_db()
     assert second.scheduled_at is None
     client.force_login(user)
+    detail_url = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
+    blocked = client.post(detail_url, {"action": "queue_output", "platform_post": second.pk, "queue": queue.pk})
+    assert blocked.status_code == 200
+    assert b"Resolve the unassigned queue entry before planning this content." in blocked.content
+    assert list(queue.entries.values_list("pk", flat=True)) == [entry.pk]
     queue_url = reverse("calendar:queue_detail", args=[workspace.pk, queue.pk])
     response = client.get(queue_url)
     assert b"Choose which output this reserved slot belongs to." in response.content
@@ -409,8 +415,11 @@ def test_general_thumbnail_does_not_change_output_snapshots(workspace, user):
 
 
 def _script_heading(output):
-    return {"type": "heading", "attrs": {"level": 2, "outputId": str(output.pk)},
-            "content": [{"type": "text", "text": "Section"}]}
+    return {
+        "type": "heading",
+        "attrs": {"level": 2, "outputId": str(output.pk)},
+        "content": [{"type": "text", "text": "Section"}],
+    }
 
 
 def _script_doc(*blocks):
@@ -435,8 +444,15 @@ def test_script_section_deletion_rejected_in_draft_and_autosave(workspace, user)
             writer(draft.pk, user, expected_revision=0, content=bad)
     texts.discard(draft.pk, user, expected_revision=0)
     with pytest.raises(ValidationError, match="cannot be removed"):
-        texts.autosave_text(post.pk, user, kind="script", content=bad, base_version_id=base.pk,
-                            revision=base.revision, device="test-device")
+        texts.autosave_text(
+            post.pk,
+            user,
+            kind="script",
+            content=bad,
+            base_version_id=base.pk,
+            revision=base.revision,
+            device="test-device",
+        )
     base.refresh_from_db()
     assert len(base.content["content"]) == 4
 
@@ -448,14 +464,17 @@ def test_script_rejects_foreign_duplicate_nested_and_concept_ids(workspace, user
     post = create_content(workspace, "Script", user, social_account_ids=[account.pk])
     output = post.platform_posts.get()
     other = create_content(workspace, "Other", user, social_account_ids=[account.pk]).platform_posts.get()
-    for invalid in (_script_doc(_script_heading(other)),
-                    _script_doc(_script_heading(output), _script_heading(output)),
-                    _script_doc({"type": "blockquote", "content": [_script_heading(output)]})):
+    for invalid in (
+        _script_doc(_script_heading(other)),
+        _script_doc(_script_heading(output), _script_heading(output)),
+        _script_doc({"type": "blockquote", "content": [_script_heading(output)]}),
+    ):
         with pytest.raises(ValidationError):
             texts.create_document(post.pk, user, content=invalid)
         with pytest.raises(ValidationError):
-            texts.autosave_text(post.pk, user, kind="script", content=invalid,
-                                base_version_id=None, revision=0, device="test-device")
+            texts.autosave_text(
+                post.pk, user, kind="script", content=invalid, base_version_id=None, revision=0, device="test-device"
+            )
     with pytest.raises(ValidationError):
         texts.create_document(post.pk, user, kind="concept", content=_script_doc(_script_heading(output)))
 
@@ -490,7 +509,9 @@ def test_current_script_projection_and_historical_version(workspace, user):
 @pytest.mark.parametrize("connected", [True, False])
 def test_custom_format_recurrence_keeps_manual_schedule(workspace, user, connected):
     account = SocialAccount.objects.create(
-        workspace=workspace, platform="linkedin_personal", account_name="LinkedIn",
+        workspace=workspace,
+        platform="linkedin_personal",
+        account_name="LinkedIn",
         connection_status="connected" if connected else "disconnected",
     )
     # The format ID is sufficient to classify a manual output even on an OAuth channel.
@@ -498,6 +519,7 @@ def test_custom_format_recurrence_keeps_manual_schedule(workspace, user, connect
     output = add_platform_post(source, account)
     # Use the actual prefix from the format registry rather than assuming it.
     from apps.composer.output_formats import CUSTOM_FORMAT_PREFIX
+
     output.output_format = CUSTOM_FORMAT_PREFIX + "a" * 32
     date = timezone.now() + timedelta(days=2)
     output.status = "scheduled"

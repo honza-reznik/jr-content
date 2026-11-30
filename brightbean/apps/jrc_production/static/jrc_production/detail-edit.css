@@ -114,7 +114,16 @@
 .channel-tag-date-hint { margin:0; color:#78716c; }
 .channel-tag-date button { justify-self:start; }
 @media (max-width:600px) {
-    .channel-tag { flex-wrap:wrap; }
+    .channel-tag { display:grid; grid-template-columns:minmax(0, 1fr) auto auto; flex-basis:100%; }
+    .channel-tag-name { grid-area:1 / 1; }
+    .channel-tag-rename { grid-area:1 / 2; }
+    .channel-tag-remove { grid-area:1 / 3; }
+    .channel-tag-date, .channel-tag-date-text { grid-area:2 / 1 / 3 / -1; }
+    .channel-tag-date summary, .channel-tag-date-text {
+        border-left:0;
+        border-top:1px solid color-mix(in srgb, currentColor 25%, transparent);
+        white-space:normal;
+    }
     .channel-tag-date summary { min-height:44px; }
     .channel-tag-date form { inset:auto 1rem 1rem; width:auto; }
 }

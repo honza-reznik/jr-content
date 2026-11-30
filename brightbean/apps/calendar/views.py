@@ -12,7 +12,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q, QuerySet
-from django.http import HttpResponse, JsonResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
@@ -274,9 +274,8 @@ def _get_filtered_platform_posts(workspace, request):
 
 
 def _channel_less_calendar_rows(workspace, request, first_date, last_date):
-    from django.db.models.functions import Coalesce
-
     """Render a dated idea without inventing a persisted channel copy or a publication slot."""
+    from django.db.models.functions import Coalesce
 
     posts = (
         _get_filtered_posts(workspace, request)
@@ -796,6 +795,7 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
     membership = getattr(request, "workspace_membership", None)
     perms = membership.effective_permissions if membership else {}
     can_approve = perms.get("approve_posts", False)
+    can_request_changes = perms.get("request_changes", False)
     comments_by_post = defaultdict(list)
     for comment in get_visible_comments(posts, request.user, workspace):
         comments_by_post[comment.post_id].append(comment)
@@ -831,6 +831,8 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
         "posts": posts,
         "status_filter": status_filter,
         "can_approve": can_approve,
+        "can_request_changes": can_request_changes,
+        "can_review": can_approve or can_request_changes,
         "approval_filter_qs": filter_qs,
         "all_count": counts["all"],
         "pending_review_count": counts["pending_review"],
@@ -1361,9 +1363,10 @@ def publish_tab_sent(request, workspace_id):
 
 @login_required
 @require_POST
+@transaction.atomic
 def reschedule_post(request, workspace_id):
     """Save calendar dates or handle the legacy schedule/retry request for one output."""
-    from apps.composer.services import require_publishable, sync_post_scheduled_at
+    from apps.composer.services import lock_copies, require_publishable, sync_post_scheduled_at
 
     workspace = _get_workspace(request, workspace_id)
     if request.POST.get("date_only") == "1":
@@ -1386,6 +1389,9 @@ def reschedule_post(request, workspace_id):
         id=platform_post_id,
         post__workspace=workspace,
     )
+    if not lock_copies([pp.post_id], [pp.pk]):
+        raise Http404
+    pp.refresh_from_db()
     post = pp.post
 
     # The legacy endpoint can schedule and retry, so it needs the planning and approval rights.
@@ -2124,7 +2130,7 @@ def queue_reorder(request, workspace_id, queue_id):
     from .services import AmbiguousOutputError, reorder_queue
 
     try:
-        reorder_queue(queue, entry_ids)
+        reorder_queue(queue, entry_ids, membership=request.workspace_membership)
     except AmbiguousOutputError as exc:
         return JsonResponse({"error": str(exc)}, status=400)
 
@@ -2207,7 +2213,7 @@ def queue_entry_reslot(request, workspace_id, queue_id, entry_id):
     from .services import AmbiguousOutputError, QueueFullError, reslot_to_next_available
 
     try:
-        reslot_to_next_available(entry)
+        reslot_to_next_available(entry, membership=request.workspace_membership)
     except QueueFullError:
         return JsonResponse({"error": "No open slot within the scheduling horizon."}, status=409)
     except AmbiguousOutputError as exc:  # JR Content (P2-B14)

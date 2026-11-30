@@ -28,7 +28,7 @@ from apps.api.pagination import decode_offset_cursor, encode_offset_cursor
 from apps.api.schemas import PostResponse
 from apps.composer.managers import prefetch_labeled_outputs
 from apps.composer.models import PlatformPost, Post
-from apps.composer.services import copies_to_schedule, create_post, transition_platform_post
+from apps.composer.services import copies_to_schedule, create_post, lock_copies, transition_platform_post
 from apps.inbox.models import InboxMessage, InboxReply
 from apps.inbox.services import (
     ReplyStateError,
@@ -1129,7 +1129,11 @@ def _schedule_draft(args: dict, context: dict[str, Any]) -> dict:
     later" via pure MCP forced clients to recreate the post or fall back
     to REST for the one transition.
     """
+    from django.core.exceptions import PermissionDenied
     from django.db import transaction
+
+    from apps.members.access import effective_workspace_membership
+    from apps.members.permissions import require_output_date_change
 
     _require_perm(context, "create_posts")
     # Same permission contract as the REST route: pushing a post into
@@ -1144,28 +1148,30 @@ def _schedule_draft(args: dict, context: dict[str, Any]) -> dict:
     api_key = context["api_key"]
     post = _get_post_for_key(api_key, args["post_id"])
     _require_post_edit(context, post)
-    # Drafts and approved copies, as REST and the composer (P1-B32).
-    drafts = copies_to_schedule(post)
-    if not drafts:
-        raise JsonRpcError(INVALID_PARAMS, "No draft or approved platform posts to schedule")
-
-    # Per-platform 24h quota check, one per child, BEFORE we mutate
-    # anything — over-quota fails the whole call with no partial commit.
-    for pp in drafts:
-        try:
-            check_platform_quota(pp.social_account)
-        except HttpError as exc:
-            raise JsonRpcError(
-                INVALID_PARAMS,
-                f"Per-platform daily quota reached for {pp.social_account.platform}: {exc.message}",
-            ) from exc
-
     # Wrap the per-child loop in a single outer atomic — same reasoning
     # as ``cancel_post``: a mid-loop ValueError (concurrent admin
     # transition, state-machine rejection on a later child, workspace
     # approval-mode rejection from ``transition_platform_post``) rolls
     # back any earlier ``scheduled`` commits.
     with transaction.atomic():
+        lock_copies([post.pk])
+        post = _get_post_for_key(api_key, args["post_id"])
+        _require_post_edit(context, post)
+        drafts = copies_to_schedule(post)
+        if not drafts:
+            raise JsonRpcError(INVALID_PARAMS, "No draft or approved platform posts to schedule")
+        membership = effective_workspace_membership(api_key.issued_by, post.workspace)
+        for pp in drafts:
+            try:
+                require_output_date_change(membership, pp, scheduled_at)
+                check_platform_quota(pp.social_account)
+            except PermissionDenied as exc:
+                raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+            except HttpError as exc:
+                raise JsonRpcError(
+                    INVALID_PARAMS,
+                    f"Per-platform daily quota reached for {pp.social_account.platform}: {exc.message}",
+                ) from exc
         for pp in drafts:
             try:
                 transition_platform_post(pp, "scheduled", scheduled_at=scheduled_at)

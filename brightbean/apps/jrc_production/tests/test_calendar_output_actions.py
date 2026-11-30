@@ -306,6 +306,11 @@ def test_custom_client_dates_follow_its_grants(client, workspace, user, outputs,
     header = reverse("jrc_production:proposed_date", args=[workspace.pk, post.pk])
     assert client.post(header, {"proposed_publish_at": ""}).status_code == 403
     custom.permissions["create_posts"] = True
+    custom.permissions["change_dates"] = False
+    custom.save(update_fields=["permissions"])
+    assert b"data-clear-proposal" not in client.get(detail).content
+    assert client.post(header, {"proposed_publish_at": ""}).status_code == 403
+    custom.permissions["change_dates"] = True
     custom.save(update_fields=["permissions"])
     assert b"data-clear-proposal" in client.get(detail).content
     assert client.post(header, {"proposed_publish_at": ""}).status_code == 200
@@ -358,6 +363,14 @@ def test_team_with_schedule_rights_can_schedule_output_with_fixed_proposal(
     assert channel["date_action"] == "set_date"
     assert b'value="set_date"' in page.content
     assert b'value="change_proposed_output_date"' not in page.content
+    original_date = reel.proposed_publish_at
+    assert f'name="scheduled_at" value="{original_date.isoformat()}"'.encode() in page.content
+    data = {"action": "set_date", "platform_post": reel.pk, "scheduled_at": original_date.isoformat()}
+    new_date = original_date + timedelta(days=1)
+    assert client.post(detail, {**data, "scheduled_at": new_date.isoformat()}).status_code == 403
+    assert client.post(detail, data).status_code == 302
+    reel.refresh_from_db()
+    assert reel.status == "scheduled" and reel.scheduled_at == original_date
 
 
 @pytest.mark.django_db
@@ -876,6 +889,16 @@ def test_detail_date_change_cannot_move_a_published_output_into_the_future(clien
     assert channels[reel.pk]["date_error"] == PUBLISHED_FUTURE
     reel.refresh_from_db()
     assert reel.published_at == reel.jrc_publication.published_at == original
+    assert reel.scheduled_at is None
+
+    corrected = original.replace(second=0, microsecond=0) - timedelta(days=1)
+    local_date = corrected.astimezone(ZoneInfo(workspace.effective_timezone)).strftime("%Y-%m-%dT%H:%M")
+    response = client.post(
+        detail, {"action": "change_output_date", "platform_post": reel.pk, "scheduled_at": local_date}
+    )
+    assert response.status_code == 302
+    reel.refresh_from_db()
+    assert reel.published_at == reel.jrc_publication.published_at == corrected
     assert reel.scheduled_at is None
 
 

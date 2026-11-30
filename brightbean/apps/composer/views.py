@@ -20,7 +20,6 @@ from django.contrib.auth.decorators import login_required
 from django.core.cache import cache, caches
 from django.core.exceptions import PermissionDenied, SuspiciousOperation, ValidationError
 from django.db import models, transaction
-from django.db.models.deletion import RestrictedError
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
@@ -41,11 +40,13 @@ from apps.media_library.models import MediaAsset
 from apps.members.access import effective_workspace_membership
 from apps.members.decorators import require_permission
 from apps.members.permissions import (
+    can_change_dates,
     can_schedule,
     can_unschedule,
     content_delete_blocker,
     edit_returns_to_review,
     is_planned,
+    require_output_date_change,
     review_available,
 )
 from apps.social_accounts.models import SocialAccount
@@ -53,6 +54,7 @@ from apps.workspaces.models import Workspace
 from providers import is_video_only, requires_media
 from providers.tiktok import VALID_PRIVACY_LEVELS as TIKTOK_PRIVACY_LEVELS
 
+from . import output_formats
 from .forms import ContentCategoryForm, PostForm
 from .models import (
     ContentCategory,
@@ -68,7 +70,6 @@ from .models import (
     Tag,
 )
 from .services import (
-    ChannelRemovalError,
     account_copy,
     channel_removal_blocker,
     children_are_locked,
@@ -78,7 +79,6 @@ from .services import (
     post_media_types,
     publish_blocker,
     record_title_change,
-    remove_platform_posts,
     require_publishable,
     require_release_allowed,
     set_post_proposal,
@@ -145,8 +145,7 @@ def _deselected_platform_posts(request, post, selected_ids):
     (``?account=`` → hidden ``account_scope`` input), the form only renders
     that account, so ``selected_ids`` is NOT the complete desired set —
     restrict deletion to the scoped account to keep siblings intact.
-    Published/publishing rows are never deleted by deselection (explicit
-    post deletion remains the user's call — see PlatformPost.PROTECTED_STATUSES).
+    Published/publishing rows are excluded.
     """
     qs = post.platform_posts.exclude(social_account_id__in=selected_ids)
     scope = _get_account_scope(request)
@@ -158,8 +157,8 @@ def _deselected_platform_posts(request, post, selected_ids):
 def _caption_selection_error(request, post):
     """Reject stale selections before any writes, while holding the Post lock.
 
-    Deselecting a channel deletes its copy, so the one deletion rule applies too (P1-B37,
-    ``content_delete_blocker``): a planned copy only by someone who may take it out of the plan.
+    Deselecting a channel moves the copy to Trash, including the planning
+    check when it is still scheduled.
     """
     selected_ids = _parse_selected_account_ids(request.POST.get("selected_accounts", ""))
     deselected = list(_deselected_platform_posts(request, post, selected_ids).select_for_update(of=("self",)))
@@ -170,14 +169,38 @@ def _caption_selection_error(request, post):
             "Your saved captions, videos, thumbnails and their history are unchanged."
         )
     if deselected:
-        blocker = content_delete_blocker(getattr(request, "workspace_membership", None), post, deselected)
+        blocker = content_delete_blocker(
+            getattr(request, "workspace_membership", None), post, deselected, move_to_trash=True, require_edit=True
+        )
         if blocker:
-            return f"Not saved: removing a channel deletes it. {blocker}"
+            return f"Not saved: removing a channel moves it to Trash. {blocker}"
+    active_accounts = post.platform_posts.values("social_account_id")
+    reserved = (
+        PlatformPost.all_objects.filter(post=post, social_account_id__in=selected_ids, trashed_at__isnull=False)
+        .exclude(social_account_id__in=active_accounts)
+        .select_related("social_account")
+    )
+    if any(copy.output_format == output_formats.channel_default(copy.social_account) for copy in reserved):
+        return "Not saved: this output is in Trash. Restore it before adding it again."
     return None
 
 
 def _remove_deselected_platform_posts(request, post, selected_ids):
-    remove_platform_posts(_deselected_platform_posts(request, post, selected_ids))
+    from apps.jrc_production.trash import trash_output
+
+    for copy in _deselected_platform_posts(request, post, selected_ids).order_by("pk"):
+        trash_output(copy, request.user)
+
+
+def _check_composer_output_dates(request, post, date):
+    if post._state.adding:
+        return
+    selected_ids = _parse_selected_account_ids(request.POST.get("selected_accounts", ""))
+    outputs = post.platform_posts.filter(social_account_id__in=selected_ids).exclude(
+        status__in=PlatformPost.PROTECTED_STATUSES
+    )
+    for output in outputs:
+        require_output_date_change(request.workspace_membership, output, date)
 
 
 def _scoped_platform_post_ids(request, post):
@@ -1075,6 +1098,7 @@ def compose(request, workspace_id, post_id=None):
         "default_hashtags": json.dumps(default_hashtags),
         "can_publish": can_publish,
         "can_approve": can_approve,
+        "can_request_changes": perms.get("request_changes", False),
         "can_view_internal_notes": can_view_internal_notes,
         "is_edit": post is not None,
         "schedule_prefill_is_proposed": schedule_prefill_is_proposed,
@@ -1171,7 +1195,7 @@ def _combine_schedule_dt(workspace, sched_date, sched_time):
     return datetime.combine(sched_date, sched_time).replace(tzinfo=tz)
 
 
-def _capture_proposed_publish_at(post, workspace, form, *, clear_when_blank=True):
+def _capture_proposed_publish_at(post, workspace, form, membership, *, clear_when_blank=True):
     """Set ``post.proposed_publish_at`` from the composer's Schedule Post panel.
 
     Used by the draft-stage save actions (save draft, submit/resubmit for
@@ -1216,6 +1240,8 @@ def _capture_proposed_publish_at(post, workspace, form, *, clear_when_blank=True
             return
     elif proposed is None and stored is None:
         return
+    if not post._state.adding and not can_change_dates(membership, post):
+        raise PermissionDenied("You cannot change this publication date.")
     set_post_proposal(post, proposed)
 
 
@@ -1329,6 +1355,7 @@ def save_post(request, workspace_id, post_id=None):
                     {"errors": {"schedule": "Scheduled time must be in the future."}},
                     status=400,
                 )
+            _check_composer_output_dates(request, post, aware_dt)
             post.scheduled_at = aware_dt
             # Propagate the manually chosen time to every PlatformPost so all
             # selected platforms publish at the same moment.
@@ -1341,6 +1368,7 @@ def save_post(request, workspace_id, post_id=None):
         # The planning right was checked with every other releasing action
         # (``_validate_approval_release``, P1-B32).
         now_dt = timezone.now()
+        _check_composer_output_dates(request, post, now_dt)
         post.scheduled_at = now_dt
         post._schedule_propagate_dt = now_dt  # handled after post.save()
         pending_target = "scheduled"
@@ -1356,6 +1384,7 @@ def save_post(request, workspace_id, post_id=None):
             return JsonResponse({"errors": {"queue": "No active queue found for the selected channel."}}, status=400)
         if _ambiguous_queue(post, post_id, queues):
             return JsonResponse({"errors": {"queue": AMBIGUOUS_QUEUE_MESSAGE}}, status=400)
+        _check_composer_output_dates(request, post, None)
         post.save()
         # Ensure PlatformPost rows exist for every selected account before the
         # queue service writes per-platform scheduled_at values. Copies this
@@ -1376,7 +1405,7 @@ def save_post(request, workspace_id, post_id=None):
             # half-queued.
             with transaction.atomic():
                 for q in queues:
-                    add_to_queue(post, q)
+                    add_to_queue(post, q, membership=request.workspace_membership)
                 # Transition every child whose scheduled_at was filled in.
                 _transition_post_children(
                     post, "scheduled", only=_without_returned(post, _scoped_platform_post_ids(request, post), returned)
@@ -1396,6 +1425,7 @@ def save_post(request, workspace_id, post_id=None):
             return JsonResponse({"errors": {"queue": "No active queue found for the selected channel."}}, status=400)
         if _ambiguous_queue(post, post_id, queues):
             return JsonResponse({"errors": {"queue": AMBIGUOUS_QUEUE_MESSAGE}}, status=400)
+        _check_composer_output_dates(request, post, None)
         post.save()
         _sync_platform_posts(request, post, workspace, initial_status="draft")
         returned = return_edited_to_review(post, _orig_content)
@@ -1406,7 +1436,7 @@ def save_post(request, workspace_id, post_id=None):
             # One transaction across every queue (see add_to_queue above).
             with transaction.atomic():
                 for q in queues:
-                    add_to_queue(post, q, priority=True)
+                    add_to_queue(post, q, priority=True, membership=request.workspace_membership)
                 _transition_post_children(
                     post, "scheduled", only=_without_returned(post, _scoped_platform_post_ids(request, post), returned)
                 )
@@ -1416,7 +1446,7 @@ def save_post(request, workspace_id, post_id=None):
         return _post_saved_response(request, post, workspace, returned)
     elif action == "submit_for_approval":
         # Save post first so it has a PK, then delegate to approval service
-        _capture_proposed_publish_at(post, workspace, form, clear_when_blank=False)
+        _capture_proposed_publish_at(post, workspace, form, request.workspace_membership, clear_when_blank=False)
         post.save()
         # Sync platform posts before submitting
         _sync_platform_posts(request, post, workspace, initial_status="draft")
@@ -1429,7 +1459,7 @@ def save_post(request, workspace_id, post_id=None):
         return _post_saved_response(request, post, workspace, returned)
     elif action == "resubmit_for_approval":
         # Resubmit after changes requested or rejection
-        _capture_proposed_publish_at(post, workspace, form, clear_when_blank=False)
+        _capture_proposed_publish_at(post, workspace, form, request.workspace_membership, clear_when_blank=False)
         post.save()
         _sync_platform_posts(request, post, workspace, initial_status="draft")
         returned = return_edited_to_review(post, _orig_content)
@@ -1442,7 +1472,7 @@ def save_post(request, workspace_id, post_id=None):
     elif action == "save_draft":
         # The Schedule Post panel doubles as the proposed-time picker for a
         # draft; capture it (or clear it when blank) before the save below.
-        _capture_proposed_publish_at(post, workspace, form)
+        _capture_proposed_publish_at(post, workspace, form, request.workspace_membership)
     # Fall through (save_draft / unknown action): persist below; existing
     # children are left as-is, new children default to draft via initial_status.
 
@@ -1564,16 +1594,11 @@ def transition_platform_post(request, workspace_id, post_id, platform_post_id):
         return JsonResponse({"error": "target_status required"}, status=400)
 
     membership = request.workspace_membership
-    perms = membership.effective_permissions if membership else {}
-    approval_states = {"approved", "pending_review", "pending_client", "changes_requested", "rejected"}
     if target in ("scheduled", "publishing") and not can_schedule(membership):
         raise PermissionDenied("You do not have permission to schedule this post.")
     if target == "draft" and is_planned(pp) and not can_unschedule(membership, pp.post):
         # P1-B36: back to Draft drops the planned time; only a planner may take content out of the plan.
         raise PermissionDenied("You do not have permission to take this post out of the plan.")
-    if target in approval_states and not perms.get("approve_posts", False) and target != "pending_review":
-        raise PermissionDenied("You do not have permission to make approval decisions.")
-
     if target in {"pending_review", "approved", "pending_client", "changes_requested", "rejected"}:
         from apps.approvals import services as approvals
         from apps.members.permissions import client_approval_required
@@ -1614,7 +1639,9 @@ def transition_platform_post(request, workspace_id, post_id, platform_post_id):
 
     scheduled_at = pp.scheduled_at or pp.proposed_publish_at
     if target == PlatformPost.Status.SCHEDULED and scheduled_at is None:
-        return JsonResponse({"error": "Set a publication date for this output before scheduling it."}, status=400)
+        if pp.status != PlatformPost.Status.FAILED:
+            return JsonResponse({"error": "Set a publication date for this output before scheduling it."}, status=400)
+        scheduled_at = timezone.now()
     try:
         pp.transition_to(target)
     except ValueError as exc:
@@ -2861,19 +2888,16 @@ def post_delete(request, workspace_id, post_id):
         copies = list(post.platform_posts.filter(social_account_id=account_id))
         if not copies:
             raise Http404
-        # This legacy path removes an unused channel without putting it in Trash.
-        blocker = content_delete_blocker(request.workspace_membership, post, copies)
+        blocker = content_delete_blocker(
+            request.workspace_membership, post, copies, move_to_trash=True, require_edit=True
+        )
         if blocker:
             return _deletion_forbidden(request, blocker)
-        try:
-            with transaction.atomic():
-                remove_platform_posts(PlatformPost.objects.filter(pk__in=[pp.pk for pp in copies], post=post))
-        except (ChannelRemovalError, RestrictedError) as exc:
+        blocked = [copy for copy in copies if channel_removal_blocker(copy)]
+        if blocked:
             from apps.jrc_production.detail_navigation import detail_return_to, tab_query
 
-            output = min(
-                exc.variants if isinstance(exc, ChannelRemovalError) else copies, key=lambda pp: pp.output_sort_key
-            )
+            output = min(blocked, key=lambda pp: pp.output_sort_key)
             caption_url = reverse(
                 "jrc_production:content_detail",
                 kwargs={"workspace_id": workspace.id, "post_id": post.id},
@@ -2886,7 +2910,17 @@ def post_delete(request, workspace_id, post_id):
                 },
                 status=409,
             )
-        message = "Channel removed."
+        from apps.jrc_production.trash import trash_output
+
+        try:
+            with transaction.atomic():
+                for copy in sorted(copies, key=lambda copy: copy.pk):
+                    trash_output(copy, request.user)
+        except PermissionDenied as exc:
+            return _deletion_forbidden(request, str(exc))
+        except ValidationError as exc:
+            return JsonResponse({"error": " ".join(exc.messages)}, status=409)
+        message = "Channel moved to Trash."
     else:
         from apps.jrc_production.trash import trash_content
         from apps.jrc_production.trash_views import trash_message, trash_ticket

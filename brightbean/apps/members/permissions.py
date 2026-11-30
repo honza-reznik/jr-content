@@ -33,17 +33,25 @@ def can_schedule(membership):
     return bool(membership.effective_permissions.get("publish_directly", False))
 
 
-def can_change_dates(membership, post):
-    """Allow date-only edits by the client or a team member who can plan this content."""
+def can_change_dates(membership, post, *, output=False):
+    """Check the date grant and authorship. Team output edits also need planning rights."""
     if not _active_workspace_member(membership) or membership.workspace.pk != post.workspace_id:
         return False
     if membership.workspace_role == "viewer":
         return False
     permissions = membership.effective_permissions
-    return is_client(membership) or (
-        permissions.get("publish_directly", False)
-        and (membership.user_id == post.author_id or permissions.get("edit_others_posts", False))
+    if output and membership.workspace_role != "client" and not can_schedule(membership):
+        return False
+    return permissions.get("change_dates", False) and (
+        is_client(membership) or membership.user_id == post.author_id or permissions.get("edit_others_posts", False)
     )
+
+
+def require_output_date_change(membership, output, new_date):
+    """A scheduling action may set the first date. Re-timing an output also needs the date grant."""
+    current = output.publication_timing.at
+    if current is not None and current != new_date and not can_change_dates(membership, output.post, output=True):
+        raise PermissionDenied("You cannot change this output's publication date.")
 
 
 def is_planned(platform_post):
@@ -82,31 +90,31 @@ def can_view_trash(membership):
     return bool(membership and membership.user.is_active and not membership.workspace.is_archived)
 
 
-def _can_change_trash(membership, post, *, moving=False):
+def _can_change_trash(membership, post, permission):
     if not can_view_trash(membership) or membership.workspace_role == "viewer":
         return False
     if post is not None and membership.workspace.pk != post.workspace_id:
         return False
     permissions = membership.effective_permissions
-    move_grant = permissions.get("move_to_trash", False)
-    if membership.workspace_role == "client":
-        return bool(move_grant)
-    return (permissions.get("create_posts", False) or (moving and move_grant)) and (
-        post is None or post.author_id == membership.user_id or permissions.get("edit_others_posts", False)
+    return bool(permissions.get(permission, False)) and (
+        membership.workspace_role == "client"
+        or post is None
+        or post.author_id == membership.user_id
+        or permissions.get("edit_others_posts", False)
     )
 
 
-def can_manage_trash(membership, post=None):
+def can_manage_trash(membership, post=None, *, permanently=False):
     """Whether a member can restore or purge this post or items belonging to it."""
-    return _can_change_trash(membership, post)
+    return _can_change_trash(membership, post, "purge_trash" if permanently else "restore_from_trash")
 
 
 def can_move_to_trash(post, membership):
     """With no post, check if the workspace offers the action before an item is selected."""
-    return _can_change_trash(membership, post, moving=True)
+    return _can_change_trash(membership, post, "move_to_trash")
 
 
-def content_delete_blocker(membership, post, copies, *, move_to_trash=False):
+def content_delete_blocker(membership, post, copies, *, move_to_trash=False, require_edit=False):
     """Why this member may not delete ``copies`` (channel copies of ``post``, or all of them with the content), or "".
 
     A reversible move uses the Trash permission. Legacy composer channel removal
@@ -115,10 +123,9 @@ def content_delete_blocker(membership, post, copies, *, move_to_trash=False):
     """
     if not membership:
         return "You cannot delete this content."
-    if move_to_trash:
-        if not can_move_to_trash(post, membership):
-            return "You cannot delete this content."
-    else:
+    if move_to_trash and not can_move_to_trash(post, membership):
+        return "You cannot delete this content."
+    if require_edit or not move_to_trash:
         if membership.workspace_role in {"client", "viewer"}:
             return "You cannot delete this content."
         user = getattr(membership, "user", None)
@@ -148,9 +155,9 @@ def can_publish_directly(membership):
     files (JR rule since F5-B07), but never plans them.
     """
     return bool(
-        membership
+        _active_workspace_member(membership)
         and membership.workspace_role != "viewer"
-        and (membership.workspace_role == "client" or membership.effective_permissions.get("publish_directly", False))
+        and membership.effective_permissions.get("mark_published", False)
     )
 
 
@@ -246,7 +253,7 @@ def approves_for_client(membership):
     return bool(getattr(membership, "is_org_access", False))
 
 
-def can_decide_at_step(membership, step, *, approving=False):
+def can_decide_at_step(membership, step, *, approving=False, requesting_changes=False):
     """Who may decide (approve / request changes / reject) on a copy waiting in ``step`` (P1-B25).
 
     The single rule behind every decision path: upstream approvals (single, bundled, bulk, chip),
@@ -260,7 +267,8 @@ def can_decide_at_step(membership, step, *, approving=False):
     """
     if not membership or not membership.user.is_active or membership.workspace.is_archived:
         return False
-    if membership.workspace_role == "viewer" or not membership.effective_permissions.get("approve_posts", False):
+    permission = "request_changes" if requesting_changes else "approve_posts"
+    if membership.workspace_role == "viewer" or not membership.effective_permissions.get(permission, False):
         return False
     two_stage = client_approval_required(membership.workspace)
     if membership.workspace_role == "client":

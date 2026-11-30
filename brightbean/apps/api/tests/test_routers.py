@@ -819,3 +819,9 @@ class TestProposedPublishAt:
         post = Post.objects.get(pk=pid)
         assert post.caption == "hi" and post.platform_posts.get().published_at == moment
         assert post.proposed_publish_at is not None
+        cleared = client_with_token.patch(
+            url, data=json.dumps({"proposed_publish_at": None}), content_type="application/json"
+        )
+        assert cleared.status_code == 200, cleared.content
+        post.refresh_from_db()
+        assert post.proposed_publish_at is None and post.platform_posts.get().published_at == moment

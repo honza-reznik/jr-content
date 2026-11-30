@@ -38,15 +38,24 @@ def create_account_under_invitation(request, save):
         return save()
 
     from apps.members.models import Invitation
+    from apps.members.permission_management import lock_organization
     from apps.members.services import accept_invitation
 
     token = request.session.get("pending_invite_token")
     with transaction.atomic():
-        invitation = (
-            Invitation.objects.select_for_update().filter(token=token, accepted_at__isnull=True).first()
-            if token
-            else None
+        invites = Invitation.objects.filter(
+            token=token, accepted_at__isnull=True, organization__deleted_at__isnull=True
         )
+        organization_id = invites.values_list("organization_id", flat=True).first() if token else None
+        if organization_id:
+            # Keep the same lock order as workspace invites and role replacement.
+            from django.http import Http404
+
+            try:
+                lock_organization(organization_id)
+            except Http404:
+                organization_id = None
+        invitation = invites.select_for_update(of=("self",)).first() if organization_id else None
         if invitation is None or invitation.is_expired:
             mark_invite_lapsed(request)
             raise ImmediateHttpResponse(_signup_refused_response(request))
@@ -58,7 +67,11 @@ def create_account_under_invitation(request, save):
         # Skip the email-match check: the session token is proof of delivery,
         # and social logins return a provider-controlled email that often
         # differs from the invited address.
-        accept_invitation(invitation, user, require_email_match=False)
+        try:
+            accept_invitation(invitation, user, require_email_match=False)
+        except ValueError:
+            mark_invite_lapsed(request)
+            raise ImmediateHttpResponse(_signup_refused_response(request)) from None
     return user
 
 

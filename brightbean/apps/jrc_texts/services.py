@@ -24,7 +24,7 @@ from apps.members.models import WorkspaceMembership
 from apps.members.permissions import can_manage_trash, can_move_to_trash
 
 from .content import assign_output_headings, normalize_content, output_heading_ids
-from .models import TextDocument, TextVersion, TextVersionEvent
+from .models import TextDocument, TextVersion, TextVersionEvent, WorkspaceTextColors
 
 
 class ConflictError(Exception):
@@ -299,16 +299,19 @@ def _validate_output_sections(document, content, previous=None):
     previous_ids = set(output_heading_ids(previous or {}).values())
     allowed = set()
     if document.kind == TextDocument.Kind.SCRIPT:
-        allowed = {str(pk) for pk in PlatformPost.all_objects.filter(
-            post_id=document.post_id, social_account__workspace_id=document.post.workspace_id,
-        ).values_list("pk", flat=True)} | previous_ids
+        allowed = {
+            str(pk)
+            for pk in PlatformPost.all_objects.filter(
+                post_id=document.post_id,
+                social_account__workspace_id=document.post.workspace_id,
+            ).values_list("pk", flat=True)
+        } | previous_ids
     seen = set()
 
     def visit(node, depth):
         output_id = (node.get("attrs") or {}).get("outputId")
         if output_id:
-            if (depth != 1 or node.get("type") != "heading" or
-                    output_id not in allowed or output_id in seen):
+            if depth != 1 or node.get("type") != "heading" or output_id not in allowed or output_id in seen:
                 raise ValidationError("Choose distinct top-level headings for outputs of this script.")
             seen.add(output_id)
         for child in node.get("content", []):
@@ -341,8 +344,11 @@ def project_script(post, content, *, include_trashed=False):
         return "".join(child.get("text", "") for child in node.get("content", []))
 
     def heading(output_id, label):
-        return {"type": "heading", "attrs": {"level": 2, "outputId": output_id},
-                "content": [{"type": "text", "text": label}]}
+        return {
+            "type": "heading",
+            "attrs": {"level": 2, "outputId": output_id},
+            "content": [{"type": "text", "text": label}],
+        }
 
     introduction = []
     sections = {}
@@ -366,7 +372,12 @@ def project_script(post, content, *, include_trashed=False):
     for output_id, (original, *body) in sections.items():
         label = re.sub(r" \((in Trash|removed)\)$", "", title(original))
         current.extend([heading(output_id, f"{label} (removed)"), *body])
-    if current and len(introduction) == 1 and introduction[0].get("type") == "paragraph" and not introduction[0].get("content"):
+    if (
+        current
+        and len(introduction) == 1
+        and introduction[0].get("type") == "paragraph"
+        and not introduction[0].get("content")
+    ):
         introduction = []
     content["content"] = (introduction + current) or [{"type": "paragraph"}]
     return content
@@ -829,7 +840,7 @@ def _action_version(version_id, user, *, action):
     )
     trashed = action in {"restore", "purge"}
     membership = _authorize(document, user, write=not trashed and action != "trash")
-    if (trashed and not can_manage_trash(membership, document.post)) or (
+    if (trashed and not can_manage_trash(membership, document.post, permanently=action == "purge")) or (
         action == "trash" and not can_move_to_trash(document.post, membership)
     ):
         raise PermissionDenied("You cannot change Trash for this content.")
@@ -928,3 +939,33 @@ def manage_version_trash(version_id, user, *, permanently=False):
         # Restoring retains the version's number; restoring the newest also restores its text.
         _sync_caption(version.document)
     return version.document.post
+
+
+_HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
+
+
+def workspace_text_colors(workspace_id):
+    """The custom text colors of a workspace by slot (P2-B50); empty slots are not listed."""
+    row = WorkspaceTextColors.objects.filter(workspace_id=workspace_id).only("colors").first()
+    return list(row.colors) if row else []
+
+
+def add_workspace_text_color(workspace_id, color):
+    """Store a custom color in the first free slot, or over the oldest one when all slots are used."""
+    if not isinstance(color, str) or not _HEX_COLOR.fullmatch(color):
+        raise ValidationError("Enter a color as six hex digits, for example #1a2b3c.")
+    color = color.lower()
+    with transaction.atomic():
+        WorkspaceTextColors.objects.get_or_create(workspace_id=workspace_id)
+        row = WorkspaceTextColors.objects.select_for_update().get(workspace_id=workspace_id)
+        colors = list(row.colors)
+        if color in colors:
+            return colors
+        if len(colors) < WorkspaceTextColors.SLOTS:
+            colors.append(color)
+        else:
+            colors[row.cursor % WorkspaceTextColors.SLOTS] = color
+            row.cursor = (row.cursor + 1) % WorkspaceTextColors.SLOTS
+        row.colors = colors
+        row.save(update_fields=["colors", "cursor", "updated_at"])
+    return colors

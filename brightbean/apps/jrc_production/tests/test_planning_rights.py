@@ -169,6 +169,10 @@ def test_every_planning_path_needs_publishing_rights_and_the_approval_mode(clien
             results[(state, f"composer {action}")] = (response, variant)
 
         post, variant = content("chip")
+        # The chip commits the output's own date. The approval and role checks below
+        # need a valid date so they exercise the same scheduling attempt for every role.
+        variant.proposed_publish_at = when
+        variant.save(update_fields=["proposed_publish_at"])
         response = client.post(
             f"/workspace/{workspace.pk}/compose/{post.pk}/platform-posts/{variant.pk}/transition/",
             {"target_status": "scheduled"},
@@ -556,7 +560,8 @@ def test_planning_rights_are_read_in_one_place():
             continue
         if pattern.search(path.read_text(encoding="utf-8")):
             readers.add(relative)
-    assert readers == {"apps/members/permissions.py"}
+    # P2-B52: the organization policy derives the defaults of the newer action keys from the stored grant.
+    assert readers == {"apps/members/permissions.py", "apps/members/permission_policy.py"}
 
 
 def test_every_release_site_checks_the_planning_right():

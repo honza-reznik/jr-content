@@ -8,15 +8,19 @@ export const TEXT_COLORS = Object.freeze([
   '#0f766e', '#0369a1', '#4338ca', '#7e22ce',
 ])
 
+// P2-B50: besides the preset palette a text color may be any custom color of the workspace, so the
+// rule is the form (#rrggbb in lowercase), not membership in a list. Nothing else reaches style="...".
+export const isTextColor = value => typeof value === 'string' && /^#[0-9a-f]{6}$/.test(value)
+
 const TextColor = Mark.create({
   name: 'textColor',
   addAttributes() {
     return {
       color: {
         default: null,
-        parseHTML: element => TEXT_COLORS.includes(element.getAttribute('data-jrc-text-color'))
+        parseHTML: element => isTextColor(element.getAttribute('data-jrc-text-color'))
           ? element.getAttribute('data-jrc-text-color') : null,
-        renderHTML: attributes => TEXT_COLORS.includes(attributes.color)
+        renderHTML: attributes => isTextColor(attributes.color)
           ? { 'data-jrc-text-color': attributes.color, style: `color: ${attributes.color}` } : {},
       },
     }
@@ -28,7 +32,7 @@ const TextColor = Mark.create({
     return ['span', HTMLAttributes, 0]
   },
   renderMarkdown(node, helpers) {
-    const color = TEXT_COLORS.includes(node.attrs?.color) ? node.attrs.color : null
+    const color = isTextColor(node.attrs?.color) ? node.attrs.color : null
     const content = helpers.renderChildren(node)
     return color ? `<span data-jrc-text-color="${color}" style="color: ${color}">${content}</span>` : content
   },
@@ -38,7 +42,7 @@ const TextColor = Mark.create({
     start: source => source.indexOf('<span data-jrc-text-color='),
     tokenize(source, _tokens, lexer) {
       const match = /^<span data-jrc-text-color="(#[0-9a-f]{6})" style="color: \1">([\s\S]*?)<\/span>/.exec(source)
-      if (!match || !TEXT_COLORS.includes(match[1])) return undefined
+      if (!match || !isTextColor(match[1])) return undefined
       return {
         type: 'jrcTextColor',
         raw: match[0],
@@ -65,7 +69,7 @@ const OutputHeading = Extension.create({
         outputId: {
           default: null,
           renderHTML: attrs => validOutputID(attrs.outputId)
-            ? { id: `script-output-${attrs.outputId}`, 'data-output-heading': attrs.outputId, contenteditable: 'false' }
+            ? { id: `script-output-${attrs.outputId}`, 'data-output-heading': attrs.outputId, contenteditable: 'false', tabindex: '-1' }
             : {},
         },
       },

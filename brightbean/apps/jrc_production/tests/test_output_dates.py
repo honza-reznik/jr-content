@@ -203,6 +203,28 @@ def test_header_refuses_a_date_form_after_another_edit(client, workspace, user, 
 
 
 @pytest.mark.django_db
+def test_publish_refuses_to_schedule_from_a_stale_date_form(client, workspace, user, four_outputs):
+    post, reel, *_ = four_outputs
+    client.force_login(user)
+    reel.refresh_from_db()
+    before = date_revision(reel)
+    concurrent = _at(workspace, 2035, 5, 18, 10)
+    PlatformPost.objects.filter(pk=reel.pk).update(proposed_publish_at=concurrent)
+    response = client.post(
+        reverse("jrc_production:content_detail", args=[workspace.pk, post.pk]),
+        {
+            "action": "set_date",
+            "platform_post": reel.pk,
+            "scheduled_at": "2035-05-20T09:00",
+            "date_revision": before,
+        },
+    )
+    assert b"changed. Refresh and try again." in response.content
+    reel.refresh_from_db()
+    assert reel.proposed_publish_at == concurrent and reel.scheduled_at is None
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("action", ["propose_output_date", "change_proposed_output_date", "change_output_date"])
 @pytest.mark.parametrize("boundary", ["sibling_post", "workspace", "organization", "trash", "viewer", "csrf"])
 def test_header_date_writes_respect_output_scope_and_permissions(

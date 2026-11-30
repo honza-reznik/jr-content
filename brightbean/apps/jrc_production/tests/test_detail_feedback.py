@@ -184,7 +184,7 @@ def test_proposal_can_be_set_changed_and_cleared_in_workspace_timezone(data, cli
     changes = list(ContentProposalChange.objects.order_by("pk"))
     assert len(changes) == 3 and all(change.user == user for change in changes)
     assert changes[0].old_at is None and changes[-1].new_at is None
-    assert "Proposed publication changed" in client.get(detail(post, "history")).content.decode()
+    assert "Target date changed" in client.get(detail(post, "history")).content.decode()
 
 
 @pytest.mark.parametrize("invalid", ["invalid", "2026-02-30T10:00", "2027-03-28T02:30", "2027-10-31T02:30"])
@@ -199,14 +199,25 @@ def test_proposal_rejects_invalid_and_dst_ambiguous_times(data, client, invalid)
 
 
 @pytest.mark.parametrize("status", ["scheduled", "publishing", "published"])
-def test_proposal_preserves_live_publication_schedule(data, client, status):
+def test_target_date_can_change_without_touching_a_live_publication(data, client, status):
     post, variant = data
+    schedule = datetime(2026, 12, 4, 9, tzinfo=UTC)
+    published_at = datetime(2026, 11, 25, 10, tzinfo=UTC) if status == "published" else None
+    post.scheduled_at = schedule
+    post.save(update_fields=["scheduled_at"])
     variant.status = status
-    variant.save()
+    variant.scheduled_at = schedule
+    variant.published_at = published_at
+    variant.save(update_fields=["status", "scheduled_at", "published_at"])
     url = reverse("jrc_production:proposed_date", args=[post.workspace_id, post.pk])
-    assert client.post(url, {"proposed_publish_at": "2026-12-01T14:30"}).status_code == 400
-    assert not ContentProposalChange.objects.exists()
-    assert 'id="content-proposed-date"' not in client.get(detail(post, "concept")).content.decode()
+    value = "2026-12-01T14:30"
+    assert client.post(url, {"proposed_publish_at": value}).status_code == 200
+    post.refresh_from_db()
+    variant.refresh_from_db()
+    assert post.scheduled_at == schedule
+    assert (variant.status, variant.scheduled_at, variant.published_at) == (status, schedule, published_at)
+    assert post.proposed_publish_at == ContentProposalChange.objects.get(post=post).new_at
+    assert f'value="{value}"' in client.get(detail(post, "concept")).content.decode()
 
 
 def test_proposal_affects_board_order_without_channel(data, user, client):

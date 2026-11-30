@@ -29,7 +29,13 @@ from apps.composer.managers import with_content_item_counts
 from apps.composer.models import PlatformPost, Post
 from apps.jrc_texts import services as text_services
 from apps.jrc_texts.editor_colors import HIGHLIGHT_COLORS, TEXT_COLORS
-from apps.jrc_texts.models import TextDocument, TextVersion, TextVersionEvent, TextVersionNameChange
+from apps.jrc_texts.models import (
+    TextDocument,
+    TextVersion,
+    TextVersionEvent,
+    TextVersionNameChange,
+    WorkspaceTextColors,
+)
 from apps.jrc_texts.services import ConflictError
 from apps.jrc_video.downloads import can_download_final, missing_for_publication
 from apps.members.access import accessible_workspaces, effective_memberships, effective_workspace_membership
@@ -287,6 +293,8 @@ def _board_context(request):
     """The board of the current workspace (P2-B13): one client, no client filter."""
     client = request.GET.get("client", "")
     membership = open_workspace(request, client) if client else current_membership(request)
+    if membership is not None and not request.headers.get("HX-Request"):
+        request.navigated_workspace_membership = membership
     selected = str(membership.workspace_id) if membership else ""
     stage_choices = board_stage_choices(membership.workspace if membership else None)
     preferences = board_preferences(request, membership, stage_choices)
@@ -878,14 +886,16 @@ def content_detail(request, workspace_id, post_id):
                 raise PermissionDenied(message)
         date_target = str(variant.pk)
         output_key = date_target
-        date_form = PublicationDateForm(request.POST, auto_id=f"date-{variant.pk}-%s")
+        date_form = PublicationDateForm(
+            request.POST, auto_id=f"date-{variant.pk}-%s", require_future=action == "set_date"
+        )
         with timezone.override(ZoneInfo(workspace.effective_timezone)):
             valid = date_form.is_valid()
         if valid:
             try:
                 value = date_form.cleaned_data["scheduled_at"]
                 if action == "set_date":
-                    set_publication_date(post, variant.pk, request.user, value)
+                    set_publication_date(post, variant.pk, request.user, value, revision=request.POST.get("date_revision"))
                 else:
                     change_output_date(
                         variant,
@@ -1202,7 +1212,7 @@ def content_detail(request, workspace_id, post_id):
             "kind": "proposal",
             "created_at": event.created_at,
             "actor": event.user,
-            "label": f"Proposed publication changed from “{proposal_label(event.old_at)}” to “{proposal_label(event.new_at)}”",
+            "label": f"Target date changed from “{proposal_label(event.old_at)}” to “{proposal_label(event.new_at)}”",
             "note": "",
             "can_view_note": True,
         }
@@ -1301,11 +1311,13 @@ def content_detail(request, workspace_id, post_id):
             posting_queues = list(account.queues.filter(workspace=workspace, is_active=True)) if may_queue else []
             slot_blocker = posting_slot_blocker(variant) if posting_queues else ""
             date_action = ""
+            can_commit_proposed_date = proposed_date and may_schedule and not schedule_blocker
             if scheduled_at and drop_refusal(variant, membership, date_only=True) is None:
                 date_action = "change_proposed_output_date" if proposed_date else "change_output_date"
             if (
                 not date_action
-                and (proposed_date or variant.status != "scheduled")
+                and (not scheduled_at or (can_commit_proposed_date and scheduled_at > timezone.now()))
+                and variant.status != "scheduled"
                 and may_schedule
                 and not schedule_blocker
             ):
@@ -1326,7 +1338,7 @@ def content_detail(request, workspace_id, post_id):
                     "date_action": date_action,
                     "date_revision": date_revision(variant),
                     "proposed_date": proposed_date,
-                    "can_commit_proposed_date": proposed_date and may_schedule and not schedule_blocker,
+                    "can_commit_proposed_date": can_commit_proposed_date and date_action != "set_date",
                     "schedule_blocker": schedule_blocker if may_schedule and publication is None else "",
                     "posting_queues": posting_queues if not slot_blocker else (),
                     "slot_blocker": slot_blocker if not variant.is_manual_output and publication is None else "",
@@ -1391,6 +1403,7 @@ def content_detail(request, workspace_id, post_id):
             "can_approve_stage": can_approve_now(post, membership, stage_moves),
             "active_tab": active_tab,
             "text_colors": TEXT_COLORS,
+            "custom_color_slots": range(1, WorkspaceTextColors.SLOTS + 1),
             "highlight_colors": HIGHLIGHT_COLORS,
             "script_sections": script_sections,
             "tab_links": [

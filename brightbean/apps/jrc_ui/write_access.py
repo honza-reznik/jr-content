@@ -72,7 +72,8 @@ _rules(
     "manage_social_accounts",
 )
 _rules("calendar", "event_create event_edit event_delete", "create_posts")
-_rules("approvals", "approve request_changes reject bulk_action", "approve_posts")
+_rules("approvals", "approve reject bulk_action", "approve_posts")
+_rules("approvals", "request_changes", "request_changes")
 _rules("approvals", "resume", "approve_posts", domain="team_review")
 _rules("approvals", "add_comment edit_comment delete_comment", domain="member", comment=True)
 _rules("media_library", "upload asset_star", "upload_media")
@@ -159,6 +160,8 @@ DELEGATED_WRITES = {
     "accounts:two_factor_login": "pending allauth login stage (password already checked); P2-B17",
     "organizations:switch": "authenticated organization member; P1-B23",
     "members:accept_invite": "invitation token and matching email; P1-B24",
+    "members:permissions": "organization owner/admin of the URL organization",
+    "members:workspace_users": "organization owner/admin or scoped workspace client; action checked in the service",
     "workspaces:settings": "workspace owner/manager; P1-B23",
     "workspaces:approvals_settings": "workspace owner/manager; P1-B23",
     "settings_manager:index": "staff only",
@@ -360,13 +363,16 @@ def enforce_write_rule(request, rule, kwargs):
     if rule.domain == "transition":
         target = request.POST.get("target_status", "").strip()
         if target in {"approved", "pending_client", "changes_requested", "rejected"}:
-            if not permissions.get("approve_posts", False):
+            permission = "request_changes" if target == "changes_requested" else "approve_posts"
+            if not permissions.get(permission, False):
                 raise PermissionDenied("Approval permission required.")
             # Clients decide through the approval service, which checks the
             # client-review stage. This low-level chip endpoint edits content.
             return
         if not permissions.get("create_posts", False):
             raise PermissionDenied("Content editing permission required.")
+        if not permissions.get("move_stage", False):
+            raise PermissionDenied("Stage changes permission required.")
         if target in {"scheduled", "publishing", "published"}:
             from apps.members.permissions import can_schedule
 

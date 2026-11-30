@@ -196,7 +196,7 @@ def change_items(post, output, user, *, order=None, trash_id=None, final_image_i
 def manage_item_trash(item_id, user, *, permanently=False):
     item = ContentItem.objects.select_related("platform_post__post").get(pk=item_id, trashed_at__isnull=False)
     post = Post.objects.select_for_update().select_related("workspace").get(pk=item.platform_post.post_id)
-    if not can_manage_trash(content_membership(post.workspace, user), post):
+    if not can_manage_trash(content_membership(post.workspace, user), post, permanently=permanently):
         raise PermissionDenied("You cannot change items in Trash.")
     output = PlatformPost.objects.select_for_update().get(pk=item.platform_post_id, post=post)
     item = ContentItem.objects.select_for_update().get(pk=item_id, trashed_at__isnull=False)

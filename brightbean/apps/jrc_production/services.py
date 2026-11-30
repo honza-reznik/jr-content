@@ -27,6 +27,7 @@ from apps.members.permissions import (
     is_client,
     is_planned,
     release_blocker,
+    require_output_date_change,
     review_available,
 )
 
@@ -109,9 +110,11 @@ def initial_stages(membership):
     if not can_create_content(membership):
         return []
     workspace = membership.workspace
-    stages = list(ProductionStage.values)
-    if review_available(workspace):
-        stages.append(PipelineStage.REVIEW)
+    stages = [ProductionStage.IDEA]
+    if membership.effective_permissions.get("move_stage", False):
+        stages = list(ProductionStage.values)
+        if review_available(workspace):
+            stages.append(PipelineStage.REVIEW)
     if can_schedule(membership) and not release_blocker(workspace, PlatformPost.Status.DRAFT):
         stages.append(PipelineStage.READY)
     return stages
@@ -450,11 +453,10 @@ def content_membership(workspace, user):
 
 
 def can_create_content(membership):
-    # Local content only. Do not grant clients upstream publishing/media permissions.
-    return is_client(membership) or membership.effective_permissions.get("create_posts", False)
+    return membership.effective_permissions.get("create_content", False)
 
 
-def can_decide(post, membership, statuses=None, *, approving=False):
+def can_decide(post, membership, statuses=None, *, approving=False, requesting_changes=False):
     """May this member approve or request changes right now (F7-B02)?
 
     One rule for both decisions, used by ``available_moves`` and the Approval card. Single-stage
@@ -470,7 +472,10 @@ def can_decide(post, membership, statuses=None, *, approving=False):
     if not statuses or not statuses <= {"pending_review", "pending_client", "approved"}:
         return False
     pending = statuses - {"approved"}
-    return bool(pending) and all(can_decide_at_step(membership, step, approving=approving) for step in pending)
+    return bool(pending) and all(
+        can_decide_at_step(membership, step, approving=approving, requesting_changes=requesting_changes)
+        for step in pending
+    )
 
 
 # P2-B23 (JRC-6): one rule says both whether a move is offered and, when it is not, why. Each
@@ -501,7 +506,8 @@ class _MoveFacts:
         self.statuses = {pp.status for pp in self.children}
         self.stage = pipeline_stage(post)
         permissions = membership.effective_permissions
-        self.may_create = can_create_content(membership)
+        self.may_create = permissions.get("create_posts", False) or is_client(membership)
+        self.may_move = permissions.get("move_stage", False)
         self.can_edit = self.may_create and (
             post.author_id == membership.user_id or permissions.get("edit_others_posts", False)
         )
@@ -510,6 +516,8 @@ class _MoveFacts:
     def allowed(self, stage):
         """The transitions the service authorizes (formerly the body of ``available_moves``)."""
         statuses, children, can_edit = self.statuses, self.children, self.can_edit
+        if (stage in ProductionStage.values or stage == PipelineStage.REVIEW) and not self.may_move:
+            return False
         if stage in ProductionStage.values:
             if self.planned_locked:
                 # P1-B36: back to a production stage turns planned copies into drafts (their time
@@ -651,6 +659,8 @@ def _move_refusal(facts, stage):
             f"Your role ({_role_name(membership)}) can view content but not change it. "
             "Ask an owner or a manager for a role that can edit content."
         )
+    if not facts.may_move:
+        return f"Your role ({_role_name(membership)}) cannot move content between stages."
     if not facts.can_edit:
         return (
             f"Only {_person(facts.post.author)} (the author) or someone who may edit other people's content "
@@ -791,12 +801,12 @@ def request_content_changes(post, user, comment, *, expected_stage):
     children = list(post.platform_posts.select_for_update(of=("self",)).order_by("pk"))
     if pipeline_stage(post) != expected_stage:
         raise ValidationError("This content changed. Refresh the page and try again.")
-    if not membership.effective_permissions.get("approve_posts", False):
+    if not membership.effective_permissions.get("request_changes", False):
         raise PermissionDenied("You cannot request changes for this content.")
     statuses = {pp.status for pp in children}
     if not statuses & {"pending_review", "pending_client"}:
         raise ValidationError("This content is not waiting for a decision.")
-    if not can_decide(post, membership, statuses):
+    if not can_decide(post, membership, statuses, requesting_changes=True):
         raise PermissionDenied("You cannot request changes at this step.")
     comment = (comment or "").strip()
     if not comment:
@@ -860,6 +870,7 @@ def move_content(post, stage, user, *, expected_stage, scheduled_at=None, commen
             profile = getattr(child.social_account, "jrc_channel", None)
             if profile is None or not child.is_manual_output:
                 raise ValidationError("The board can plan manual channels only.")
+            require_output_date_change(membership, child, scheduled_at)
             child.transition_to("scheduled")
             child.scheduled_at = scheduled_at
             child.save(update_fields=[*PlatformPost.TRANSITION_FIELDS, "scheduled_at", "updated_at"])
@@ -874,9 +885,16 @@ def move_content(post, stage, user, *, expected_stage, scheduled_at=None, commen
 
 
 @transaction.atomic
-def set_publication_date(post, platform_post_id, user, scheduled_at=None, *, queue=None):
+def set_publication_date(post, platform_post_id, user, scheduled_at=None, *, queue=None, revision=None):
     """Plan one output in a posting slot, or set a manual output's date directly."""
-    from apps.calendar.services import QueueFullError, _lock_channel, add_post_next_available, queue_entries_of
+    from apps.calendar.drag import date_revision
+    from apps.calendar.services import (
+        AmbiguousOutputError,
+        QueueFullError,
+        _lock_channel,
+        add_post_next_available,
+        queue_entries_of,
+    )
 
     if queue is not None:
         _lock_channel(queue)
@@ -892,6 +910,10 @@ def set_publication_date(post, platform_post_id, user, scheduled_at=None, *, que
     )
     if child is None:
         raise ValidationError("Choose a channel of this content.")
+    if queue is None:
+        require_output_date_change(membership, child, scheduled_at)
+        if revision is not None and revision != date_revision(child):
+            raise ValidationError("This output's publication date changed. Refresh and try again.")
     profile = getattr(child.social_account, "jrc_channel", None)
     if not getattr(profile, "is_enabled", True):
         raise ValidationError("Choose an enabled channel.")
@@ -908,9 +930,12 @@ def set_publication_date(post, platform_post_id, user, scheduled_at=None, *, que
         ):
             raise ValidationError("Choose an active posting queue for this output's channel.")
         try:
-            scheduled_at = add_post_next_available(post, queue, output=child).assigned_slot_datetime
+            entry = add_post_next_available(post, queue, output=child, membership=membership)
         except QueueFullError as exc:
             raise ValidationError("This queue has no open posting slot.") from exc
+        except AmbiguousOutputError as exc:
+            raise ValidationError(str(exc)) from exc
+        scheduled_at = entry.assigned_slot_datetime
     if scheduled_at is None or timezone.is_naive(scheduled_at) or scheduled_at <= timezone.now():
         raise ValidationError("Choose a future publication date and time.")
     previous = pipeline_stage(post)
@@ -992,14 +1017,14 @@ def mark_published_manually(post, platform_post_id, user, *, post_url=""):
 def may_edit_shared_proposal(post, membership):
     """The detail header edits the content's Target date (P2-B48, JRC-91; formerly the shared proposal).
 
-    The team edits it with rename rights. A client with date rights may move an existing Target date
-    but not set or clear one (as before with the content's proposed date).
+    Team members need content edit rights. A built-in client with date rights may move
+    an existing Target date.
     """
-    if membership is None or membership.workspace_role == "viewer":
+    if not can_change_dates(membership, post):
         return False
-    if not is_client(membership):
-        return can_rename_content(post, membership)
-    return can_change_dates(membership, post) and post.proposed_publish_at is not None
+    if is_client(membership):
+        return post.proposed_publish_at is not None
+    return can_rename_content(post, membership)
 
 
 def shows_target_date(post):
