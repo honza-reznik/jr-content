@@ -26,6 +26,12 @@ def _membership(context):
     return cache["jrc_thumbnail_membership"]
 
 
+@register.filter
+def thumbnail_preview_url(thumbnail):
+    """The open preview (up to 1600 px) of a thumbnail version, e.g. for a comment's version badge."""
+    return services.preview_url(thumbnail, large=True) if thumbnail else ""
+
+
 @register.inclusion_tag("jrc_thumbnails/_channel.html", takes_context=True)
 def channel_thumbnail(context, variant, mode="caption", label=""):
     """mode: "caption" and "publish" may upload, "approval" only shows the current image."""
@@ -34,7 +40,7 @@ def channel_thumbnail(context, variant, mode="caption", label=""):
     post = context.get("post")
     membership = _membership(context)
     versions = list(
-        ChannelThumbnail.objects.filter(platform_post=variant).select_related("uploaded_by").order_by("-number")
+        services.latest_versions(ChannelThumbnail.objects.filter(platform_post=variant).select_related("uploaded_by"))
     )
     current = versions[0] if versions else None
     may_download = mode != "approval" and current is not None and services.can_download(membership, variant)
@@ -51,8 +57,8 @@ def channel_thumbnail(context, variant, mode="caption", label=""):
         "label": label or variant.output_title,  # P2-B14: the output, e.g. "YouTube · Shorts · Ella"
         "variant": variant,
         "current": current,
-        "current_url": (current.small_image or current.image).url if current else "",
-        "current_original_url": current.image.url if current else "",
+        "current_url": services.preview_url(current, kwargs["workspace_id"]) if current else "",
+        "current_preview_url": services.preview_url(current, kwargs["workspace_id"], large=True) if current else "",
         "download_url": download_url(current) if current else "",
         "download_blocked": mode == "publish" and current is not None and not may_download,
         # P1-B27: the reason comes from the same rule as the download itself.
@@ -62,8 +68,8 @@ def channel_thumbnail(context, variant, mode="caption", label=""):
         "history": [
             {
                 "thumbnail": item,
-                "url": (item.small_image or item.image).url,
-                "original_url": item.image.url,
+                "url": services.preview_url(item, kwargs["workspace_id"]),
+                "preview_url": services.preview_url(item, kwargs["workspace_id"], large=True),
                 "download_url": download_url(item),
             }
             for item in versions[1:]
@@ -82,7 +88,7 @@ def thumbnail_tab(context):
     outputs = context["tab_outputs"]
     selected = context["selected_output"]
     membership = _membership(context)
-    versions = list(selected.jrc_thumbnails.select_related("uploaded_by")) if selected else []
+    versions = list(services.latest_versions(selected.jrc_thumbnails.select_related("uploaded_by"))) if selected else []
     base = {"workspace_id": post.workspace_id, "post_id": post.pk, "platform_post_id": selected.pk} if selected else {}
     history = []
     may_download = selected is not None and services.can_download(membership, selected)
@@ -92,8 +98,10 @@ def thumbnail_tab(context):
             {
                 "thumbnail": version,
                 "version_url": f"{context['detail_tab_query']}&thumbnail_version={version.pk}",
-                "url": (version.small_image or version.image).url,
+                "url": services.preview_url(version, post.workspace_id),
+                "preview_url": services.preview_url(version, post.workspace_id, large=True),
                 "download_url": reverse("jrc_thumbnails:download", kwargs=kwargs) if may_download else "",
+                "latest_url": reverse("jrc_thumbnails:latest", kwargs=kwargs),
                 "copy_url": reverse("jrc_thumbnails:copy", kwargs=kwargs),
                 "trash_url": reverse("jrc_thumbnails:trash", kwargs=kwargs),
             }
@@ -141,8 +149,9 @@ def thumbnail_preview(post, output=None):
             and (output is None or row.platform_post_id == output.pk)
         )
     ]
-    if output is not None:
-        current = max(rows, key=lambda row: (row.number, row.created_at, str(row.pk))) if rows else None
-    else:
-        current = max(rows, key=lambda row: (row.created_at, row.number, str(row.pk))) if rows else None
-    return (current.small_image or current.image).url if current else ""
+    current = max(
+        rows,
+        key=lambda row: (row.made_latest_at or row.created_at, row.number, str(row.pk)),
+        default=None,
+    )
+    return services.preview_url(current, post.workspace_id) if current else ""

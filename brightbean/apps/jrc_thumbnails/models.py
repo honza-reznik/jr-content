@@ -11,7 +11,8 @@ from django.db.models import Q
 def thumbnail_path(instance, filename):
     """Private key in the jrc-app bucket; read only through the session-checked file gateway (P1-B03)."""
     extension = filename.rsplit(".", 1)[-1].lower()
-    suffix = "-small" if filename.rsplit("/", 1)[-1].rsplit(".", 1)[0].endswith("-small") else ""
+    stem = filename.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    suffix = next((size for size in ("-small", "-preview") if stem.endswith(size)), "")
     return f"jrc_thumbnails/{instance.post.workspace_id}/{instance.platform_post_id}/{instance.id}{suffix}.{extension}"
 
 
@@ -29,6 +30,7 @@ class ChannelThumbnail(models.Model):
     number = models.PositiveIntegerField()
     image = models.FileField(upload_to=thumbnail_path, max_length=255)
     small_image = models.FileField(upload_to=thumbnail_path, max_length=255, blank=True, default="")
+    preview_image = models.FileField(upload_to=thumbnail_path, max_length=255, blank=True, default="")
     original_name = models.CharField(max_length=255, blank=True, default="")
     content_type = models.CharField(max_length=20)
     size = models.PositiveBigIntegerField()
@@ -38,6 +40,7 @@ class ChannelThumbnail(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
     )
     created_at = models.DateTimeField(auto_now_add=True)
+    made_latest_at = models.DateTimeField(null=True, blank=True)
     trashed_at = models.DateTimeField(null=True, blank=True)
     trashed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"

@@ -45,6 +45,30 @@ def test_backfill_updates_video_row():
     db.commit.assert_called()
 
 
+def test_backfill_corrects_existing_rotated_dimensions_only():
+    from apps.api.tasks.transcode_tasks import backfill_media_metadata
+
+    media_file = MagicMock(duration_seconds=15, fps=25, width=1920, height=1080, s3_key_raw="raw/phone.mp4")
+    db = _mock_db([(media_file, AssetType.video)])
+    source = {"width": 1920, "height": 1080, "side_data_list": [{"rotation": 90}]}
+    probe = MagicMock(returncode=0, stdout=json.dumps({"streams": [source]}))
+
+    with patch("apps.api.tasks.transcode_tasks.SessionLocal", return_value=db), \
+         patch("apps.api.tasks.transcode_tasks.get_s3_client") as s3, \
+         patch("subprocess.run", return_value=probe):
+        s3.return_value.generate_presigned_url.return_value = "https://example/presigned"
+        assert backfill_media_metadata.apply(kwargs={"refresh_video_dimensions": True}).get() == {
+            "updated": 1, "skipped": 0,
+        }
+        assert backfill_media_metadata.apply(kwargs={"refresh_video_dimensions": True}).get() == {
+            "updated": 0, "skipped": 0,
+        }
+
+    assert (media_file.width, media_file.height) == (1080, 1920)
+    assert (media_file.duration_seconds, media_file.fps) == (15, 25)
+    db.commit.assert_called_once()
+
+
 def test_backfill_skips_failed_probe():
     from apps.api.tasks.transcode_tasks import backfill_media_metadata
 

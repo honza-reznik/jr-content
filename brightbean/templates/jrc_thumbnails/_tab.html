@@ -1,43 +1,64 @@
 {% load version_comments %}
 <section data-thumbnail-tab>
-    <p class="mt-1 text-sm text-stone-500">One thumbnail for each video output. The latest version is used for publishing. Thumbnails do not need approval.</p>
-    {% if outputs %}
+    {% if selected %}
     <div id="thumbnail-{{ selected.pk }}" data-channel-thumbnail>
-    <h3 class="thumbnail-output-title">{{ selected.output_title }}</h3>
-    {% if can_upload %}
-    <form method="post" action="{{ upload_url }}" enctype="multipart/form-data" data-thumbnail-form data-thumbnail-drop data-max-bytes="{{ max_bytes }}" class="thumbnail-upload">
-        {% csrf_token %}<input type="hidden" name="tab" value="thumbnails">
-        <label data-thumbnail-pick class="detail-button"><span>{% if versions %}Upload new version{% else %}Upload thumbnail{% endif %}</span><input type="file" name="image" required accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" class="sr-only" data-thumbnail-input {% if upload_error %}aria-invalid="true"{% endif %}></label>
-        <button type="submit" class="detail-button" data-thumbnail-submit>Upload</button>
-        <p role="status" aria-live="polite" data-thumbnail-status>{% if upload_error %}{{ upload_error }} {% endif %}Drop one JPG, PNG or WebP here, up to 20 MB.</p>
-    </form>
-    {% endif %}
-    {% if active %}
-    <div class="script-layout">
-    <aside class="script-sidebar script-versions" aria-label="Thumbnail versions">
-        <h3>Saved versions</h3>
-        <p class="script-version-help">Choose a version to view its image and comments.</p>
-        <ol>{% for item in versions %}{% with version=item.thumbnail %}
-            <li class="jrc-version-tile"><a class="thumbnail-version-link" href="{{ item.version_url }}" data-thumbnail-version="{{ version.pk }}"{% if item == active %} aria-current="page"{% endif %}>Version {{ version.number }}{% if forloop.first %} · Latest{% endif %}<span class="thumbnail-version-author">{{ version.uploaded_by.display_name|default:'Former member' }} · {{ version.created_at|date:'M j, Y · g:i A' }}</span></a></li>
-        {% endwith %}{% endfor %}</ol>
-    </aside>
-    {% with item=active version=active.thumbnail %}
-        <div class="thumbnail-version-content">
-            <a href="{{ version.image.url }}" target="_blank" rel="noopener"><img src="{{ item.url }}" alt="Thumbnail for {{ selected.output_title }}, version {{ version.number }}" loading="lazy" data-thumbnail-image></a>
-            <p class="thumbnail-version-author">{{ version.width }} × {{ version.height }} px · {{ version.size|filesizeformat }}</p>
-            <details class="thumbnail-version-menu"><summary aria-label="Actions for thumbnail version {{ version.number }}">⋯</summary><div>
-                <a href="{{ version.image.url }}" target="_blank" rel="noopener" class="detail-button">Preview</a>
-                {% if item.download_url %}<a href="{{ item.download_url }}" class="detail-button" data-thumbnail-download>Download</a>{% endif %}
-                {% if can_upload %}
-                {% if targets %}<form method="post" action="{{ item.copy_url }}">{% csrf_token %}<label>Use for another output<select name="target" required>{% for target in targets %}<option value="{{ target.pk }}">{{ target.output_title }}</option>{% endfor %}</select></label><button type="submit" class="detail-button">Use for another output</button></form>{% endif %}
-                {% endif %}
-                {% if can_trash %}<form method="post" action="{{ item.trash_url }}" data-thumbnail-trash>{% csrf_token %}<button type="submit" class="detail-button">Move to Trash</button></form>{% endif %}
-            </div></details>
-            {% version_comments 'thumbnails' output=selected.pk thumbnail_version=version.pk %}
+        {% if can_upload %}
+        <form method="post" action="{{ upload_url }}" enctype="multipart/form-data" data-thumbnail-add-form class="jrc-media-strip-actions">
+            {% csrf_token %}<input type="hidden" name="tab" value="thumbnails">
+            <button type="button" data-thumbnail-add class="jrc-media-primary">+ Add</button>
+            <input type="file" name="image" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple data-thumbnail-add-input hidden{% if upload_error %} aria-invalid="true"{% endif %}>
+            <p role="status" aria-live="polite" data-thumbnail-add-status>{{ upload_error }}</p>
+        </form>
+        <div class="jrc-media-overlay" popover="manual" data-media-overlay aria-hidden="true">
+            <div class="jrc-media-drop-fields">
+                <div class="jrc-media-drop-field jrc-media-drop-wide" data-media-drop="thumbnail"><strong>Thumbnail</strong><span>Drop JPG, PNG or WebP images</span></div>
+            </div>
         </div>
-    {% endwith %}
+        {% endif %}
+        <p class="mt-1 text-sm text-stone-500">One thumbnail for each video output. The latest version is used for publishing. Thumbnails do not need approval.</p>
+        <h3 class="thumbnail-output-title">{{ selected.output_title }}</h3>
+        {% if active %}
+        <div class="script-layout">
+            <aside class="script-sidebar script-versions" aria-label="Thumbnail versions">
+                <h3>Versions</h3>
+                <ol>{% for item in versions %}{% with version=item.thumbnail %}
+                    <li class="jrc-version-tile">
+                        <a class="thumbnail-version-link jrc-media-version-read" href="{{ item.version_url }}" data-thumbnail-version="{{ version.pk }}"{% if item == active %} aria-current="page"{% endif %}>
+                            <strong>v{{ version.number }}{% if forloop.first %} · Latest{% endif %}</strong>
+                            <span class="thumbnail-version-author">{{ version.uploaded_by.display_name|default:'Former member' }} · {{ version.created_at|date:'M j, Y · g:i A' }}</span>
+                        </a>
+                        <details class="jrc-media-menu"><summary aria-label="Actions for thumbnail version {{ version.number }}">⋯</summary><div>
+                            <button type="button" data-thumbnail-preview data-src="{{ item.preview_url }}"{% if version.small_image %} data-fallback="{{ item.url }}"{% endif %} data-alt="Thumbnail for {{ selected.output_title }}, version {{ version.number }}">Preview</button>
+                            {% if item.download_url %}<a href="{{ item.download_url }}" data-thumbnail-download>Download</a>{% endif %}
+                            {% if can_upload and not forloop.first %}<form method="post" action="{{ item.latest_url }}">{% csrf_token %}<button type="submit">Make latest</button></form>{% endif %}
+                            {% if can_upload and targets %}
+                            <form method="post" action="{{ item.copy_url }}" class="jrc-media-copy">
+                                {% csrf_token %}
+                                <label>Format <select name="target" required>{% for target in targets %}<option value="{{ target.pk }}">{{ target.output_title }}</option>{% endfor %}</select></label>
+                                <button type="submit">Add to other format</button>
+                            </form>
+                            {% endif %}
+                            {% if can_trash %}<form method="post" action="{{ item.trash_url }}" data-thumbnail-trash>{% csrf_token %}<button type="submit">Move to Trash</button></form>{% endif %}
+                        </div></details>
+                    </li>
+                {% endwith %}{% endfor %}</ol>
+            </aside>
+            {% with version=active.thumbnail %}
+            <div class="thumbnail-version-content">
+                <button type="button" class="thumbnail-preview-trigger" data-thumbnail-preview data-src="{{ active.preview_url }}"{% if version.small_image %} data-fallback="{{ active.url }}"{% endif %} aria-label="Open thumbnail preview">
+                    <img {% if version.small_image %}src="{{ active.url }}" loading="lazy"{% else %}data-preview-src="{{ active.url }}"{% endif %} alt="Thumbnail for {{ selected.output_title }}, version {{ version.number }}" data-thumbnail-image>
+                </button>
+                <p class="thumbnail-version-author">{{ version.width }} × {{ version.height }} px · {{ version.size|filesizeformat }}</p>
+                {% version_comments 'thumbnails' output=selected.pk thumbnail_version=version.pk %}
+            </div>
+            {% endwith %}
+        </div>
+        <dialog class="jrc-media-dialog thumbnail-lightbox" data-thumbnail-lightbox aria-label="Thumbnail preview">
+            <form method="dialog"><button class="jrc-media-button" autofocus>Close</button></form>
+            <p role="status" data-thumbnail-preview-status></p>
+            <img alt="">
+        </dialog>
+        {% else %}<p class="thumbnail-empty">No thumbnail yet.</p>{% endif %}
     </div>
-    {% else %}<p class="thumbnail-empty">No thumbnail yet. Upload the first version for this output.</p>{% endif %}
-    </div>
-    {% else %}<p class="thumbnail-empty">No video outputs yet. Add a video in the Content / Video tab first.</p>{% endif %}
+    {% else %}<p class="thumbnail-empty">No video outputs yet. Add a video in Content first.</p>{% endif %}
 </section>
