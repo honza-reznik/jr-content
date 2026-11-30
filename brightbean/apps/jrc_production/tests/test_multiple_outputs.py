@@ -216,7 +216,7 @@ def test_migration_keeps_legacy_outputs_and_links_existing_work(workspace, user)
     account = create_manual_channel(workspace, "instagram", "Legacy channel")
     targets_before = [
         ("composer", "0028_add_trash_actor"),
-        ("jrc_production", "0013_board_builtin_default"),
+        ("jrc_production", "0014_board_property_preference"),
         ("calendar", "0005_alter_customcalendarevent_color"),
     ]
     executor = MigrationExecutor(connection)
@@ -224,6 +224,9 @@ def test_migration_keeps_legacy_outputs_and_links_existing_work(workspace, user)
     executor.migrate(targets_before)
     try:
         old = executor.loader.project_state(targets_before).apps
+        preference = old.get_model("jrc_production", "BoardPropertyPreference").objects.create(
+            workspace_id=workspace.pk, owner_id=user.pk, properties=["title"]
+        )
         post = old.get_model("composer", "Post").objects.create(
             workspace_id=workspace.pk, author_id=user.pk, title="Legacy post"
         )
@@ -249,7 +252,7 @@ def test_migration_keeps_legacy_outputs_and_links_existing_work(workspace, user)
 
     from apps.calendar.models import QueueEntry
     from apps.composer.models import PlatformPost
-    from apps.jrc_production.models import ShotlistItem, ShotlistVersion
+    from apps.jrc_production.models import BoardPropertyPreference, ShotlistItem, ShotlistVersion
 
     migrated = PlatformPost.objects.get(pk=reel.pk)
     assert migrated.output_number == 0 and migrated.display_name == "Reel"
@@ -258,3 +261,4 @@ def test_migration_keeps_legacy_outputs_and_links_existing_work(workspace, user)
     migrated_snapshot = ShotlistVersion.objects.get(pk=snapshot.pk)
     assert migrated_snapshot.platform_post_id == reel.pk and migrated_snapshot.content == snapshot.content
     assert QueueEntry.objects.get(pk=entry.pk).platform_post_id == story.pk
+    assert BoardPropertyPreference.objects.get(pk=preference.pk).properties == preference.properties
