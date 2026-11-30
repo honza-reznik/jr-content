@@ -16,13 +16,14 @@ from django.utils import timezone
 
 from apps.approvals.edits import return_edited_to_review, reviewed_content
 from apps.composer.models import PlatformPost, Post
+from apps.jrc_production.detail_navigation import channel_enabled, ordered_outputs
 from apps.jrc_production.notifications import notify_text_version
 from apps.jrc_production.services import content_membership
 from apps.members.access import effective_workspace_membership
 from apps.members.models import WorkspaceMembership
 from apps.members.permissions import can_manage_trash, can_move_to_trash
 
-from .content import normalize_content, retain_output_headings
+from .content import assign_output_headings, normalize_content, output_heading_ids
 from .models import TextDocument, TextVersion, TextVersionEvent
 
 
@@ -50,9 +51,6 @@ def can_edit_text(post, membership):
 def script_output_sections(post, *, include_trashed=False):
     from apps.composer.output_formats import OutputFormat
 
-    outputs = PlatformPost.all_objects.filter(post=post).select_related("social_account__jrc_channel")
-    if not include_trashed:
-        outputs = outputs.filter(trashed_at__isnull=True)
     return [
         {
             "id": str(output.pk),
@@ -61,8 +59,7 @@ def script_output_sections(post, *, include_trashed=False):
             if output.output_format in OutputFormat.values
             else "",
         }
-        # Same order as the output tags and tabs of the detail (channel, format, then order of adding).
-        for output in sorted(outputs, key=lambda output: output.output_sort_key)
+        for output in ordered_outputs(post, include_trashed=include_trashed)
     ]
 
 
@@ -72,6 +69,8 @@ def _authorize(document, user, *, write=False):
     if document.platform_post_id and not PlatformPost.objects.filter(pk=document.platform_post_id).exists():
         raise PermissionDenied("This output is in Trash. Restore it before opening its texts.")
     membership = content_membership(document.post.workspace, user)
+    if write and document.platform_post_id and not channel_enabled(document.platform_post.social_account):
+        raise PermissionDenied("Enable this channel before editing its caption.")
     if write and not can_edit_text(document.post, membership):
         raise PermissionDenied("You cannot edit texts for this post.")
     return membership
@@ -129,6 +128,7 @@ def create_document(
     markdown=None,
     source="editor",
     initial_draft=False,
+    output_headings=None,
 ):
     post = Post.objects.select_for_update().select_related("workspace").get(pk=post_id)
     # Authorize before validating any channel-specific data.
@@ -141,6 +141,8 @@ def create_document(
     if source not in TextVersion.Source.values:
         raise ValidationError("Choose a valid version source.")
     normalized, text = normalize_content(content=content, markdown=markdown, plain=format == "plain")
+    if output_headings is not None:
+        _assign_script_headings(document, normalized, output_headings)
     document.save()
     if initial_draft:
         start_draft(document.pk, user, source=source)
@@ -279,15 +281,24 @@ def _draft(version_id, user, expected_revision, *, recover_orphan=False):
     return draft
 
 
-def _set_content(draft, content, markdown):
+def _assign_script_headings(document, content, heading_ids, previous_ids=()):
+    if document.kind != TextDocument.Kind.SCRIPT:
+        raise ValidationError("Only a script can have output headings.")
+    allowed = {str(pk) for pk in PlatformPost.all_objects.filter(post_id=document.post_id).values_list("pk", flat=True)}
+    assign_output_headings(content, heading_ids, allowed.union(previous_ids))
+
+
+def _set_content(draft, content, markdown, output_headings=None):
     normalized, text = normalize_content(
         content=content, markdown=markdown, plain=draft.document.format == TextDocument.Format.PLAIN
     )
-    if markdown is not None and draft.document.kind == TextDocument.Kind.SCRIPT:
+    if output_headings is not None:
+        _assign_script_headings(draft.document, normalized, output_headings, output_heading_ids(draft.content).values())
+    elif markdown is not None and draft.document.kind == TextDocument.Kind.SCRIPT:
         if text == draft.text:
             normalized = draft.content
-        else:
-            retain_output_headings(normalized, draft.content)
+        elif output_heading_ids(draft.content):
+            raise ValidationError("Include output_headings when editing Markdown with output sections.")
     draft.content, draft.text = normalized, text
     draft.revision += 1
     draft.draft_heartbeat_at = timezone.now()
@@ -302,9 +313,9 @@ def update_draft(version_id, user, *, expected_revision, content=None, markdown=
 
 
 @transaction.atomic
-def save(version_id, user, *, expected_revision, content=None, markdown=None):
+def save(version_id, user, *, expected_revision, content=None, markdown=None, output_headings=None):
     draft = _draft(version_id, user, expected_revision)
-    _set_content(draft, content, markdown)
+    _set_content(draft, content, markdown, output_headings)
     base = draft.based_on
     if base is not None and draft.content == base.content:
         draft.delete()
@@ -344,9 +355,11 @@ def save_caption(post_id, platform_post_id, user, text, *, base_version_id=None,
     before = reviewed_content(post)
     variant = (
         PlatformPost.objects.select_for_update(of=("self",))
-        .select_related("social_account")
+        .select_related("social_account__jrc_channel")
         .get(pk=platform_post_id, post=post)
     )
+    if not channel_enabled(variant.social_account):
+        raise ValidationError("Enable this channel before editing its caption.")
     saved, changed = _save_caption_version(post, variant, user, text, base_version_id, source)
     return CaptionSave(saved, changed, return_edited_to_review(post, before))
 
@@ -600,10 +613,12 @@ def autosave_caption(post_id, platform_post_id, user, text, *, base_version_id, 
     before = reviewed_content(post)
     variant = (
         PlatformPost.objects.select_for_update(of=("self",))
-        .select_related("social_account")
+        .select_related("social_account__jrc_channel")
         .get(pk=platform_post_id, post=post)
     )
     account = variant.social_account
+    if not channel_enabled(account):
+        raise ValidationError("Enable this channel before editing its caption.")
     if account.caption_wire_length(text) > account.char_limit:
         raise ValidationError(f"Caption exceeds the {account.char_limit}-character limit.")
     document = TextDocument.objects.filter(platform_post=variant, kind=TextDocument.Kind.CAPTION).first()

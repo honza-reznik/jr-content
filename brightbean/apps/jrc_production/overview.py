@@ -11,7 +11,7 @@ only what a client sees" is gone.
 """
 
 from django.contrib.auth.decorators import login_required
-from django.db.models import Count, Prefetch, Q
+from django.db.models import Prefetch
 from django.http import Http404, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, render
 from django.views.decorators.http import require_GET
@@ -25,6 +25,7 @@ from apps.workspaces.models import Workspace
 
 from .models import PipelineStage
 from .services import pipeline_stage
+from .shotlist import with_shotlist_progress
 
 OVERVIEW_ROLES = (OrgMembership.OrgRole.OWNER, OrgMembership.OrgRole.ADMIN)
 
@@ -78,12 +79,7 @@ def overview_board(request):
         if not shown:
             return HttpResponseBadRequest("Choose a client of this organization.")
     posts = list(
-        Post.objects.filter(workspace__in=shown)
-        .select_related("workspace", "jrc_production")
-        .annotate(
-            shotlist_total=Count("jrc_shotlist_items", distinct=True),
-            shotlist_done=Count("jrc_shotlist_items", filter=Q(jrc_shotlist_items__is_done=True), distinct=True),
-        )
+        with_shotlist_progress(Post.objects.filter(workspace__in=shown).select_related("workspace", "jrc_production"))
         .prefetch_related(
             Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel"))
         )

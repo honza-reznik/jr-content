@@ -10,7 +10,13 @@ from apps.approvals import services as approvals
 from apps.approvals.models import PostComment
 from apps.calendar.drag import drop_refusal
 from apps.composer.models import PlatformPost, Post
-from apps.composer.services import can_change_proposal, children_are_locked, set_post_proposal, sync_post_scheduled_at
+from apps.composer.services import (
+    can_change_proposal,
+    children_are_locked,
+    require_publishable,
+    set_post_proposal,
+    sync_post_scheduled_at,
+)
 from apps.jrc_channels.models import ChannelProfile
 from apps.members.access import effective_workspace_membership
 from apps.members.note_visibility import note_audience
@@ -73,13 +79,14 @@ def latest_phase_tab(post):
     from apps.jrc_texts.models import TextDocument, TextVersion
 
     from .models import ShotlistItem
+    from .shotlist import active_items_filter
 
     if {variant.status for variant in post.platform_posts.all()} & _WAITING_FOR_APPROVAL:
         return "approval"
     if pipeline_stage(post) in _APPROVED_OR_LATER:
         return "publish"
     # The thumbnail line belongs to every shotlist; the content has a shotlist once it has a shot.
-    lines = list(post.jrc_shotlist_items.values_list("kind", "is_done"))
+    lines = list(post.jrc_shotlist_items.filter(active_items_filter()).values_list("kind", "is_done"))
     if any(kind == ShotlistItem.Kind.ITEM for kind, _done in lines):
         return "content" if all(done for _kind, done in lines) else "shotlist"
     has_script = (
@@ -761,6 +768,19 @@ def publication_blocker(child):
     return ""
 
 
+def posting_slot_blocker(child):
+    reason = publication_blocker(child)
+    if reason or child.is_manual_output:
+        return reason
+    if child.social_account.needs_reconnect:
+        return "Reconnect this channel before scheduling an output."
+    try:
+        require_publishable(child)
+    except ValueError as exc:
+        return str(exc)
+    return ""
+
+
 @transaction.atomic
 def request_content_changes(post, user, comment, *, expected_stage):
     """Send content in review back to the team with a required comment (F7-B02).
@@ -858,7 +878,7 @@ def move_content(post, stage, user, *, expected_stage, scheduled_at=None, commen
 
 @transaction.atomic
 def set_publication_date(post, platform_post_id, user, scheduled_at=None, *, queue=None):
-    """Plan one manual copy using the board's scheduling permission and state rules."""
+    """Plan one output in a posting slot, or set a manual output's date directly."""
     from apps.calendar.services import QueueFullError, _lock_channel, add_post_next_available, queue_entries_of
 
     if queue is not None:
@@ -876,14 +896,20 @@ def set_publication_date(post, platform_post_id, user, scheduled_at=None, *, que
     if child is None:
         raise ValidationError("Choose a channel of this content.")
     profile = getattr(child.social_account, "jrc_channel", None)
-    if profile is None or not profile.is_enabled or not child.is_manual_output:
+    if not getattr(profile, "is_enabled", True):
+        raise ValidationError("Choose an enabled channel.")
+    if queue is None and not child.is_manual_output:
         raise ValidationError("Choose an enabled manual channel.")
-    reason = publication_blocker(child)
+    reason = posting_slot_blocker(child) if queue is not None else publication_blocker(child)
     if reason:
         raise ValidationError(f"This channel cannot be planned yet. {reason}")
     if queue is not None:
-        if queue.workspace_id != post.workspace_id or queue.social_account_id != child.social_account_id:
-            raise ValidationError("Choose a posting queue for this output's channel.")
+        if (
+            not queue.is_active
+            or queue.workspace_id != post.workspace_id
+            or queue.social_account_id != child.social_account_id
+        ):
+            raise ValidationError("Choose an active posting queue for this output's channel.")
         try:
             scheduled_at = add_post_next_available(post, queue, output=child).assigned_slot_datetime
         except QueueFullError as exc:

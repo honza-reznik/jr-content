@@ -1,15 +1,24 @@
+from datetime import timedelta
+
 import pytest
 from django.core.exceptions import ValidationError
 from django.urls import reverse
+from django.utils import timezone
 
 from apps.approvals.models import PostComment
+from apps.calendar.models import RecurrenceRule
+from apps.calendar.services import create_default_queue_and_slots
+from apps.calendar.tasks import generate_recurring_posts
+from apps.composer.models import Post
 from apps.composer.output_formats import channel_allows_images, channel_formats
+from apps.composer.services import add_platform_post, clone_post
 from apps.jrc_channels.services import FormatChangeConfirmationError, change_channel_format, create_manual_channel
 from apps.jrc_production import shotlist
-from apps.jrc_production.services import add_content_channel, create_content, rename_output
+from apps.jrc_production.services import add_content_channel, create_content, latest_phase_tab, rename_output
 from apps.jrc_production.trash import manage_output_trash, trash_output
 from apps.jrc_texts.services import save_caption, script_output_sections
 from apps.publisher.engine import PublishEngine
+from apps.social_accounts.models import SocialAccount
 
 pytestmark = pytest.mark.django_db
 
@@ -92,11 +101,117 @@ def test_script_sections_follow_the_order_of_the_output_tags(workspace, user):
     assert [row["label"] for row in script_output_sections(post)] == [f"Instagram · {name} · Studio" for name in tags]
 
 
+def test_publish_form_queues_two_automatic_outputs_separately(client, workspace, user):
+    account = SocialAccount.objects.create(
+        workspace=workspace, platform="linkedin_personal", account_name="LinkedIn", connection_status="connected"
+    )
+    queue = create_default_queue_and_slots(account)
+    post = create_content(workspace, "Two posts", user)
+    outputs = [add_platform_post(post, account) for _ in range(2)]
+    client.force_login(user)
+    path = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
+    account.connection_status = "disconnected"
+    account.save(update_fields=["connection_status"])
+    blocked = client.post(path, {"action": "queue_output", "platform_post": outputs[0].pk, "queue": queue.pk})
+    assert b"Reconnect this channel before scheduling an output." in blocked.content
+    assert not queue.entries.exists()
+    account.connection_status = "connected"
+    account.save(update_fields=["connection_status"])
+    for output in outputs:
+        form_path = f"{path}?tab=publish&output={output.pk}"
+        assert b"Use next available slot" in client.get(form_path).content
+        assert (
+            client.post(
+                form_path, {"action": "queue_output", "platform_post": output.pk, "queue": queue.pk}
+            ).status_code
+            == 302
+        )
+        output.refresh_from_db()
+        assert output.status == "scheduled"
+        assert queue.entries.get(platform_post=output).assigned_slot_datetime == output.scheduled_at
+    assert outputs[0].scheduled_at < outputs[1].scheduled_at
+
+
+def test_trashed_outputs_do_not_count_toward_shotlist_progress(workspace, user):
+    account = create_manual_channel(workspace, "instagram", "Studio")
+    post = create_content(workspace, "In production", user, social_account_ids=[account.pk])
+    first = post.platform_posts.get()
+    second = add_content_channel(post, account.pk, user)
+    shotlist.add_item(post, user, "Scene is ready", output_format=str(first.pk))
+    post.jrc_shotlist_items.update(is_done=True)
+    shotlist.add_item(post, user, "Still to shoot", output_format=str(second.pk))
+
+    def progress():
+        annotated = shotlist.with_shotlist_progress(Post.objects.all()).get(pk=post.pk)
+        return (annotated.shotlist_done, annotated.shotlist_total, latest_phase_tab(annotated))
+
+    assert progress() == (2, 3, "shotlist")
+    trash_output(second, user)
+    assert progress() == (2, 2, "content")
+    manage_output_trash(second.pk, user)
+    assert progress() == (2, 3, "shotlist")
+
+
+def test_captions_show_disabled_outputs_in_script_order(client, workspace, user):
+    instagram = create_manual_channel(workspace, "instagram", "A Studio")
+    youtube = create_manual_channel(workspace, "youtube", "Z Studio")
+    post = create_content(workspace, "Captions", user, social_account_ids=[instagram.pk, youtube.pk])
+    disabled = post.platform_posts.get(social_account=instagram)
+    save_caption(post.pk, disabled.pk, user, "Saved before disabling")
+    instagram.jrc_channel.is_enabled = False
+    instagram.jrc_channel.save(update_fields=["is_enabled"])
+    client.force_login(user)
+    path = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
+    result = client.get(path, {"tab": "caption"})
+    assert [item["key"] for item in result.context["caption_channels"]] == [
+        row["id"] for row in script_output_sections(post)
+    ]
+    assert b"Saved before disabling</textarea>" in result.content
+    assert result.content.count(b"data-autosave-url=") == 1
+    versions_path = reverse("jrc_texts:caption_versions", args=[workspace.pk, post.pk, disabled.pk])
+    assert client.get(versions_path).json()["can_edit"] is False
+    with pytest.raises(ValidationError, match="Enable this channel"):
+        save_caption(post.pk, disabled.pk, user, "Change")
+
+
+def test_cloned_content_numbers_the_copied_outputs(workspace, user):
+    account = create_manual_channel(workspace, "instagram", "Studio")
+    post = create_content(workspace, "Original", user, social_account_ids=[account.pk])
+    first = post.platform_posts.get()
+    second = add_content_channel(post, account.pk, user)
+    third = add_content_channel(post, account.pk, user)
+    rename_output(post, third.pk, user, "Teaser")
+    trash_output(first, user)
+    copied = list(clone_post(post).platform_posts.order_by("output_number"))
+    assert [(output.output_number, output.display_name) for output in copied] == [(1, "Reel 1"), (2, "Teaser")]
+    trash_output(second, user)
+    copied = clone_post(post).platform_posts.get()
+    assert (copied.output_number, copied.display_name) == (0, "Teaser")
+
+
+def test_recurring_content_numbers_the_copied_outputs(workspace, user):
+    account = create_manual_channel(workspace, "instagram", "Studio")
+    source = create_content(workspace, "Weekly content", user, social_account_ids=[account.pk])
+    first = source.platform_posts.get()
+    second = add_content_channel(source, account.pk, user)
+    rename_output(source, second.pk, user, "Teaser")
+    trash_output(first, user)
+    source.scheduled_at = timezone.now() + timedelta(days=1)
+    source.save(update_fields=["scheduled_at"])
+    RecurrenceRule.objects.create(
+        post=source, frequency="daily", end_date=source.scheduled_at.date() + timedelta(days=1)
+    )
+
+    assert generate_recurring_posts() > 0
+    for copy in Post.objects.filter(workspace=workspace).exclude(pk=source.pk):
+        output = copy.platform_posts.get()
+        assert (output.output_number, output.display_name) == (0, "Teaser")
+
+
 @pytest.mark.django_db(transaction=True)
 def test_migration_keeps_legacy_outputs_and_links_existing_work(workspace, user):
     from django.db import connection
     from django.db.migrations.executor import MigrationExecutor
-    from django.utils import timezone
 
     account = create_manual_channel(workspace, "instagram", "Legacy channel")
     targets_before = [

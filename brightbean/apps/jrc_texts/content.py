@@ -2,7 +2,6 @@
 
 import json
 import subprocess
-from collections import defaultdict, deque
 
 from django.core.exceptions import ValidationError
 
@@ -82,18 +81,27 @@ def _inline(node):
     return "".join(parts)
 
 
-def retain_output_headings(content, previous):
-    """Restore stable IDs on script headings that survived a Markdown edit."""
-    ids_by_heading = defaultdict(deque)
-    for node in _children(previous):
-        attrs = node.get("attrs") or {}
-        if node.get("type") == "heading" and (output_id := attrs.get("outputId")):
-            ids_by_heading[(attrs.get("level"), _inline(node))].append(output_id)
-    for node in _children(content):
-        if node["type"] == "heading":
-            ids = ids_by_heading.get((node["attrs"]["level"], _inline(node)))
-            if ids:
-                node["attrs"]["outputId"] = ids.popleft()
+def _headings(content):
+    return [node for node in _children(content) if node.get("type") == "heading"]
+
+
+def output_heading_ids(content):
+    return {
+        index: output_id
+        for index, node in enumerate(_headings(content))
+        if (output_id := (node.get("attrs") or {}).get("outputId"))
+    }
+
+
+def assign_output_headings(content, heading_ids, allowed_ids):
+    headings = _headings(content)
+    seen = set()
+    for index, output_id in heading_ids.items():
+        output_id = str(output_id)
+        if not 0 <= index < len(headings) or output_id not in allowed_ids or output_id in seen:
+            raise ValidationError("Choose distinct outputs of this script and valid top-level heading indices.")
+        seen.add(output_id)
+        headings[index]["attrs"]["outputId"] = output_id
 
 
 def _blocks(nodes):

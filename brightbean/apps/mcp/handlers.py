@@ -331,6 +331,11 @@ def _save_script(args: dict, context: dict[str, Any], kind: str = "script") -> d
     post = _content_post(context, args["post_id"])
     _content_editable(post, context)
     base_id = _parse_uuid(args["base_version"], "base_version") if args.get("base_version") else None
+    output_headings = (
+        {int(index): _parse_uuid(output_id, "output_headings") for index, output_id in args["output_headings"].items()}
+        if "output_headings" in args
+        else None
+    )
     actor = context["api_key"].issued_by
     try:
         with transaction.atomic():
@@ -339,7 +344,9 @@ def _save_script(args: dict, context: dict[str, Any], kind: str = "script") -> d
             if document is None:
                 if base_id is not None:
                     raise text_services.ConflictError(f"The {kind} has no saved version yet. Reload the text.")
-                text_services.create_document(post.pk, actor, kind=kind, markdown=args["markdown"], source="mcp")
+                text_services.create_document(
+                    post.pk, actor, kind=kind, markdown=args["markdown"], source="mcp", output_headings=output_headings
+                )
                 status = 201
             else:
                 base = document.versions.filter(pk=base_id, state=TextVersion.State.FINAL).first() if base_id else None
@@ -349,7 +356,9 @@ def _save_script(args: dict, context: dict[str, Any], kind: str = "script") -> d
                     draft = text_services.start_draft(document.pk, actor, source="mcp")
                 else:
                     draft = text_services.edit(base.pk, actor, source="mcp")
-                saved = text_services.save(draft.pk, actor, expected_revision=0, markdown=args["markdown"])
+                saved = text_services.save(
+                    draft.pk, actor, expected_revision=0, markdown=args["markdown"], output_headings=output_headings
+                )
                 status = 200 if base is not None and saved.pk == base.pk else 201
     except text_services.ConflictError as exc:
         raise _content_error(str(exc), 409) from exc
@@ -435,7 +444,10 @@ def _list_comments(args: dict, context: dict[str, Any]) -> dict:
     from apps.approvals import comments as comment_services
 
     post = _content_post(context, args["post_id"])
-    comments = comment_services.get_comments_for_post(post, context["api_key"].issued_by)
+    key = context["api_key"]
+    comments = comment_services.get_comments_for_post(
+        post, key.issued_by, allowed_account_ids=set(key.social_accounts.values_list("pk", flat=True))
+    )
     return _wrap_text([_comment_info(comment).model_dump(mode="json") for comment in comments])
 
 
@@ -448,7 +460,12 @@ def _get_comment_version(args: dict, context: dict[str, Any]) -> dict:
     if comment is None:
         raise _content_error("Comment not found.", 404)
     try:
-        return _wrap_text(comment_services.read_comment_version(comment, context["api_key"].issued_by))
+        key = context["api_key"]
+        return _wrap_text(
+            comment_services.read_comment_version(
+                comment, key.issued_by, allowed_account_ids=set(key.social_accounts.values_list("pk", flat=True))
+            )
+        )
     except (PermissionError, ValueError) as exc:
         raise _content_error(str(exc), 404) from exc
 
@@ -463,16 +480,18 @@ def _add_comment(args: dict, context: dict[str, Any]) -> dict:
     if not body:
         raise _content_error("Write a comment before sending it.", 422)
     parent_id = _parse_uuid(args["parent_id"], "parent_id") if args.get("parent_id") else None
+    key = context["api_key"]
     try:
         comment = comment_services.create_comment(
             post=post,
-            author=context["api_key"].issued_by,
+            author=key.issued_by,
             body=body,
             visibility=args.get("visibility"),
             parent_id=parent_id,
             text_version_id=args.get("text_version_id"),
             shotlist_version_id=args.get("shotlist_version_id"),
             version_revision=args.get("version_revision"),
+            allowed_account_ids=set(key.social_accounts.values_list("pk", flat=True)),
         )
     except PermissionError as exc:
         raise _content_error(str(exc), 403) from exc
@@ -553,6 +572,13 @@ def _register_content_tools() -> None:
                 "properties": {
                     "post_id": post_id,
                     "markdown": {"type": "string", "maxLength": 1000000},
+                    "output_headings": {
+                        "type": "object",
+                        "propertyNames": {"pattern": "^(0|[1-9][0-9]{0,6})$"},
+                        "additionalProperties": {"type": "string", "format": "uuid"},
+                        "description": "Mapa indexu nadpisu první úrovně struktury dokumentu (od 0) na ID výstupu. "
+                        "Při přesunu sekce přesuň i její ID. Povinné při změně scénáře s výstupy.",
+                    },
                     "base_version": {
                         "type": ["string", "null"],
                         "format": "uuid",

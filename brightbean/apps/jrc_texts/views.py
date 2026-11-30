@@ -16,6 +16,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from apps.composer.models import Post
+from apps.jrc_production.detail_navigation import channel_enabled
 from apps.jrc_production.services import content_membership
 from apps.members.permissions import can_manage_trash, can_move_to_trash
 
@@ -46,10 +47,11 @@ def _snapshot(
 ):
     if bool(compare_old) != bool(compare_new):
         raise ValidationError("Choose both versions to compare.")
-    can_edit = services.can_edit_text(post, membership)
+    enabled = platform_post is None or channel_enabled(platform_post.social_account)
+    can_edit = enabled and services.can_edit_text(post, membership)
     result = {
         "can_edit": can_edit,
-        "can_trash": can_move_to_trash(post, membership),
+        "can_trash": enabled and can_move_to_trash(post, membership),
         "versions": [],
         "latest": None,
         "shown": None,
@@ -233,7 +235,9 @@ def caption_versions(request, workspace_id, post_id, platform_post_id):
 
     post = get_object_or_404(Post.objects.select_related("workspace"), pk=post_id, workspace_id=workspace_id)
     membership = content_membership(post.workspace, request.user)
-    output = get_object_or_404(PlatformPost, pk=platform_post_id, post=post)
+    output = get_object_or_404(
+        PlatformPost.objects.select_related("social_account__jrc_channel"), pk=platform_post_id, post=post
+    )
     try:
         return JsonResponse(
             _snapshot(

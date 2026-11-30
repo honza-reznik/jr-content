@@ -9,7 +9,7 @@ from dateutil.relativedelta import relativedelta
 from django.utils import timezone
 
 from apps.composer.models import PlatformPost, Post, PostMedia
-from apps.composer.services import post_media_types, publish_blocker
+from apps.composer.services import number_copied_outputs, post_media_types, publish_blocker
 
 from .models import RecurrenceRule
 
@@ -105,7 +105,7 @@ def generate_recurring_posts():
             source_pps = list(source.platform_posts.select_related("social_account"))
             if source_pps:
                 new_pps = []
-                for pp in source_pps:
+                for pp, number in number_copied_outputs(source_pps):
                     # The source was checked when it was scheduled, but its media
                     # or board can have gone since. A clone that can only fail is
                     # left as a draft at its date: still on the calendar to fix,
@@ -133,7 +133,7 @@ def generate_recurring_posts():
                             post=new_post,
                             social_account=pp.social_account,
                             output_format=pp.output_format,  # JR Content (P2-B14): the copy keeps its format
-                            output_number=pp.output_number,
+                            output_number=number,
                             output_name=pp.output_name,
                             platform_specific_caption=pp.platform_specific_caption,
                             platform_specific_first_comment=pp.platform_specific_first_comment,

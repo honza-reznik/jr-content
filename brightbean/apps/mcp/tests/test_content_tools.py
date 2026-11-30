@@ -89,6 +89,70 @@ def _result(envelope):
     return json.loads(envelope["result"]["content"][0]["text"])
 
 
+def test_script_tool_reorders_output_sections_by_id(owner_client, owner):
+    from apps.composer.services import add_platform_post
+
+    _, _, _, account, post, first = owner
+    second = add_platform_post(post, account, output_format=first.output_format)
+    args = {"post_id": str(post.pk)}
+    original = {"0": str(first.pk), "1": str(second.pk)}
+    created = _result(
+        _call(
+            owner_client,
+            "jrc_save_script",
+            {
+                **args,
+                "markdown": "## Post\n\nFirst\n\n## Post\n\nSecond",
+                "output_headings": original,
+            },
+        )
+    )
+    assert _result(_call(owner_client, "jrc_get_script", args))["output_headings"] == original
+    changed = {"0": str(second.pk), "1": str(first.pk)}
+    updated = _result(
+        _call(
+            owner_client,
+            "jrc_save_script",
+            {
+                **args,
+                "markdown": "## Post\n\nSecond\n\n## New title\n\nFirst",
+                "output_headings": changed,
+                "base_version": created["version"]["id"],
+            },
+        )
+    )
+    assert updated["output_headings"] == changed
+    assert "## Post\n\nSecond" in updated["markdown"]
+
+
+def test_shotlist_comment_tools_respect_the_keys_channel_scope(owner_client, owner):
+    from apps.jrc_channels.services import create_manual_channel
+    from apps.jrc_production import shotlist
+    from apps.jrc_production.services import add_content_channel
+    from apps.jrc_production.trash import trash_output
+
+    user, workspace, _, _, post, allowed = owner
+    account = create_manual_channel(workspace, "instagram", "Other channel")
+    restricted = add_content_channel(post, account.pk, user)
+    comments = {}
+    for output in (allowed, restricted):
+        shotlist.add_item(post, user, "Scene", output_format=str(output.pk))
+        version = shotlist.current_version(post, str(output.pk))
+        comments[output.pk] = PostComment.objects.create(post=post, author=user, body="Notes", shotlist_version=version)
+    trash_output(restricted, user)
+    args = {"post_id": str(post.pk)}
+    visible, hidden = comments[allowed.pk], comments[restricted.pk]
+    assert [comment["id"] for comment in _result(_call(owner_client, "jrc_list_comments", args))] == [str(visible.pk)]
+    assert _result(_call(owner_client, "jrc_get_comment_version", {**args, "comment_id": str(visible.pk)}))
+    for tool, payload, status in (
+        ("jrc_get_comment_version", {"comment_id": str(hidden.pk)}, 404),
+        ("jrc_add_comment", {"body": "Reply", "parent_id": str(hidden.pk)}, 404),
+        ("jrc_add_comment", {"body": "Note", "shotlist_version_id": str(hidden.shotlist_version_id)}, 422),
+    ):
+        assert _call(owner_client, tool, {**args, **payload})["error"]["data"]["status"] == status
+    assert PostComment.objects.filter(post=post).count() == 2
+
+
 def _role_client(workspace, account, issuer, role, *, permissions=None, name=None):
     """Issue a key that reflects the issuer's current workspace role."""
     from apps.accounts.models import User

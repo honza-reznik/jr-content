@@ -77,7 +77,7 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                 <form method="post" action="{% url 'video_sso' %}" target="jrc-publish-frame" data-publish-sso class="hidden">{% csrf_token %}<input type="hidden" name="next" value=""></form>
                 <iframe name="jrc-publish-frame" title="Final video player" data-publish-frame allow="fullscreen; autoplay" allowfullscreen></iframe>
             </dialog>
-            <div class="mb-5"><p class="mt-1 text-sm text-stone-500">Each output (channel and format) is published on its own. Download the final content items and the thumbnail, copy the saved caption, then record when you publish it manually.</p></div>
+            {% if selected_output.is_manual_output %}<div class="mb-5"><p class="mt-1 text-sm text-stone-500">Download the final content items and the thumbnail, copy the saved caption, then record when you publish it manually.</p></div>{% endif %}
             <div class="space-y-4">
                 {% for item in publish_channels %}{% if item.variant == selected_output %}
                 <article class="rounded-xl border border-stone-200 p-4 sm:p-5" id="publish-output-{{ item.variant.pk }}" aria-labelledby="publish-channel-{{ forloop.counter }}">
@@ -114,6 +114,7 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                             <button name="action" value="queue_output" class="detail-button">Use next available slot</button>
                         </form>
                     </details>
+                    {% elif item.slot_blocker %}<p class="mt-2 text-sm text-stone-500" data-slot-blocker>Cannot use a posting slot yet. {{ item.slot_blocker }}</p>
                     {% endif %}
                     <section class="mt-4 border-t border-stone-100 pt-3" aria-label="Caption for {{ item.label }}" data-publish-caption>
                         <h4 class="mb-2 text-xs font-semibold uppercase tracking-wide text-stone-500">Caption</h4>
@@ -168,17 +169,22 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
             <style>.jrc-caption-preview .preview-card{background:#fff;border:1px solid #e7e5e4;border-radius:14px;overflow:hidden}</style>
             <div class="mb-5"><p class="mt-1 text-sm text-stone-500">Each output (channel and format) has its own plain text caption. Changes save automatically; every saved version is kept.</p></div>
             {% if caption_error %}<p role="alert" class="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{{ caption_error }}</p>{% endif %}
-            {% if caption_channels or caption_removed %}
+            {% if caption_channels %}
             <nav class="script-sections mb-4" aria-label="Caption contents">
                 <div class="script-sections-actions">
                     {% for item in caption_channels %}<a class="detail-button" href="#caption-output-{{ item.variant.pk }}">{{ item.label }}</a>{% endfor %}
-                    {% for output in caption_removed %}<a class="detail-button" href="#caption-output-{{ output.pk }}">{{ output.output_title }} (in Trash)</a>{% endfor %}
                 </div>
             </nav>
             {% endif %}
             <div class="space-y-5">
                 {% for item in caption_channels %}
-                <article id="caption-output-{{ item.variant.pk }}" class="caption-output rounded-xl border border-stone-200 p-4 sm:p-5" aria-labelledby="caption-title-{{ forloop.counter }}" data-caption-channel data-versions-url="{% url 'jrc_texts:caption_versions' workspace_id=workspace.id post_id=post.id platform_post_id=item.variant.pk %}" data-version-base="{% url 'jrc_production:content_detail' workspace_id=workspace.id post_id=post.id %}"{% if can_edit_captions and item.variant %} data-autosave-url="{% url 'jrc_production:caption_autosave' workspace_id=workspace.id post_id=post.id platform_post_id=item.variant.pk %}" data-base="{{ item.latest.pk|default:'' }}" data-revision="{{ item.latest.revision|default:0 }}"{% endif %}>
+                {% if item.variant.trashed_at %}
+                <section class="caption-output rounded-xl border border-stone-200 p-4" id="caption-output-{{ item.variant.pk }}">
+                    <h3 class="break-words font-semibold">{{ item.label }}</h3>
+                    <p class="mt-1 text-sm text-stone-500">Restore this output to open its saved caption.</p>
+                </section>
+                {% else %}
+                <article id="caption-output-{{ item.variant.pk }}" class="caption-output rounded-xl border border-stone-200 p-4 sm:p-5" aria-labelledby="caption-title-{{ forloop.counter }}" data-caption-channel data-versions-url="{% url 'jrc_texts:caption_versions' workspace_id=workspace.id post_id=post.id platform_post_id=item.variant.pk %}" data-version-base="{% url 'jrc_production:content_detail' workspace_id=workspace.id post_id=post.id %}"{% if can_edit_captions and item.enabled %} data-autosave-url="{% url 'jrc_production:caption_autosave' workspace_id=workspace.id post_id=post.id platform_post_id=item.variant.pk %}" data-base="{{ item.latest.pk|default:'' }}" data-revision="{{ item.latest.revision|default:0 }}"{% endif %}>
                     <div class="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
                         <h3 id="caption-title-{{ forloop.counter }}" class="min-w-0 break-words font-semibold text-stone-900">{% include "jrc_channels/icon.html" with account=item.account %} {{ item.label }}</h3>
                         <p class="text-xs text-stone-500" data-caption-version>{% if item.latest %}<span data-version-label="{{ item.latest.pk }}">V{{ item.latest.number }}{% if item.latest.name %} – {{ item.latest.name }}{% endif %}</span> · {{ item.latest.created_by.display_name|default:"Former member" }} · {{ item.latest.finalized_at|date:"M j, Y · g:i A" }}{% else %}No saved version yet{% endif %}</p>
@@ -189,25 +195,20 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                         <input type="hidden" name="platform_post" value="{{ item.key }}">
                         {% if item.latest %}<input type="hidden" name="base_version" value="{{ item.latest.id }}">{% endif %}
                         <button type="button" class="detail-button" data-caption-latest hidden>Back to latest</button><div class="caption-label-row"><label for="caption-{{ forloop.counter }}" class="block text-sm font-medium text-stone-700">Caption</label><button type="button" data-copy-target="caption-{{ forloop.counter }}" class="detail-button">Copy</button></div>
-                        <textarea id="caption-{{ forloop.counter }}" name="caption" rows="7" class="caption-field block w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900 shadow-sm focus:border-accent-500 focus:outline-none focus:ring-2 focus:ring-accent-200" data-caption-counter data-caption-field data-limit="{{ item.char_limit }}" data-escaped-chars="{{ item.escaped_chars }}" {% if can_edit_captions %}placeholder="Write the caption for {{ item.platform_label }}…"{% else %}readonly{% endif %}>{{ item.text }}</textarea>
+                        <textarea id="caption-{{ forloop.counter }}" name="caption" rows="7" class="caption-field block w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900 shadow-sm focus:border-accent-500 focus:outline-none focus:ring-2 focus:ring-accent-200" data-caption-counter data-caption-field data-limit="{{ item.char_limit }}" data-escaped-chars="{{ item.escaped_chars }}" {% if can_edit_captions and item.enabled %}placeholder="Write the caption for {{ item.platform_label }}…"{% else %}readonly{% endif %}>{{ item.text }}</textarea>
                         <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
                             <p class="text-xs text-stone-500">Counted for {{ item.platform_label }}: <span data-caption-count>{{ item.char_count }}</span> / {{ item.char_limit }}</p>
-                            {% if can_edit_captions %}<p class="jrc-save-status" role="status" aria-live="polite" data-save-status>{% if item.latest %}Saved{% endif %}</p>{% endif %}
+                            {% if can_edit_captions and item.enabled %}<p class="jrc-save-status" role="status" aria-live="polite" data-save-status>{% if item.latest %}Saved{% endif %}</p>{% endif %}
                         </div>
-                        {% if can_edit_captions and item.reopens_review %}<p class="mt-1 text-xs font-medium text-amber-700" data-reopens-review>{{ item.reopens_review }}</p>{% endif %}
+                        {% if can_edit_captions and item.enabled and item.reopens_review %}<p class="mt-1 text-xs font-medium text-amber-700" data-reopens-review>{{ item.reopens_review }}</p>{% endif %}
                         <p class="mt-1 hidden text-xs font-medium text-amber-800" role="alert" data-caption-notice></p>
-                        {% if can_edit_captions %}<noscript><button type="submit" class="mt-2 rounded-lg bg-accent-600 px-4 py-2 text-sm font-semibold text-on-accent hover:bg-accent-700">Save version</button></noscript>{% if caption_error %}<button type="submit" class="mt-2 rounded-lg bg-accent-600 px-4 py-2 text-sm font-semibold text-on-accent hover:bg-accent-700">Save version</button>{% endif %}{% endif %}
+                        {% if can_edit_captions and item.enabled %}<noscript><button type="submit" class="mt-2 rounded-lg bg-accent-600 px-4 py-2 text-sm font-semibold text-on-accent hover:bg-accent-700">Save version</button></noscript>{% if caption_error %}<button type="submit" class="mt-2 rounded-lg bg-accent-600 px-4 py-2 text-sm font-semibold text-on-accent hover:bg-accent-700">Save version</button>{% endif %}{% endif %}
                     </form>
                     <div class="script-sidebar" data-caption-versions>{% include "jrc_production/_caption_versions.html" %}</div>
                     <div class="script-followup">{% version_comments "caption" output=item.variant.pk %}</div></div>
                 </article>
+                {% endif %}
                 {% empty %}<div class="rounded-xl border border-dashed border-stone-300 px-4 py-10 text-center text-sm text-stone-500">No channels yet. Add a channel before writing a caption.</div>{% endfor %}
-                {% for output in caption_removed %}
-                <section class="caption-output rounded-xl border border-stone-200 p-4" id="caption-output-{{ output.pk }}">
-                    <h3 class="break-words font-semibold">{{ output.output_title }} (in Trash)</h3>
-                    <p class="mt-1 text-sm text-stone-500">Restore this output to open its saved caption.</p>
-                </section>
-                {% endfor %}
             </div>
         {% else %}
             {% include "jrc_production/_approval_tab.html" %}

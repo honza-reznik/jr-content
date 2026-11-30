@@ -16,6 +16,7 @@ import copy
 import datetime as dt
 import uuid
 from collections.abc import Iterable
+from itertools import groupby
 from typing import Any
 
 from django.apps import apps
@@ -520,6 +521,21 @@ def copies_to_schedule(post):
     ]
 
 
+def number_copied_outputs(outputs):
+    """Number each group anew in source creation order, after excluding non-copied outputs."""
+
+    def group(output):
+        return output.social_account_id, output.output_format
+
+    ordered = sorted(outputs, key=lambda output: (*group(output), output.created_at, output.pk))
+    for _, group_outputs in groupby(ordered, key=group):
+        copies = list(group_outputs)
+        if len(copies) == 1:
+            yield copies[0], 0
+        else:
+            yield from ((output, number) for number, output in enumerate(copies, 1))
+
+
 def clone_post(post, *, author=None):
     """Create a fresh DRAFT duplicate of *post* (Clone / Repost).
 
@@ -553,7 +569,7 @@ def clone_post(post, *, author=None):
                         post=new_post,
                         social_account=pp.social_account,
                         output_format=pp.output_format,  # JR Content (P2-B14): the copy keeps its format
-                        output_number=pp.output_number,
+                        output_number=number,
                         output_name=pp.output_name,
                         status="draft",
                         platform_specific_title=pp.platform_specific_title,
@@ -566,7 +582,7 @@ def clone_post(post, *, author=None):
                             else pp.platform_extra or {}
                         ),
                     )
-                    for pp in children
+                    for pp, number in number_copied_outputs(children)
                 ]
             )
         media = list(post.media_attachments.all())

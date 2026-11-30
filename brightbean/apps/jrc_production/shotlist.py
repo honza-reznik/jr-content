@@ -14,7 +14,7 @@ from uuid import UUID
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import F, Max
+from django.db.models import Count, F, Max, Q
 
 from apps.composer.models import PlatformPost, Post
 
@@ -29,6 +29,19 @@ MAX_ITEMS = 200
 
 class ItemNotFoundError(Exception):
     """The item is not part of this content (or was deleted meanwhile)."""
+
+
+def active_items_filter(prefix=""):
+    # IS NULL also includes general items, which have no output.
+    return Q(**{f"{prefix}platform_post__trashed_at__isnull": True})
+
+
+def with_shotlist_progress(posts):
+    active = active_items_filter("jrc_shotlist_items__")
+    return posts.annotate(
+        shotlist_total=Count("jrc_shotlist_items", filter=active, distinct=True),
+        shotlist_done=Count("jrc_shotlist_items", filter=active & Q(jrc_shotlist_items__is_done=True), distinct=True),
+    )
 
 
 def can_edit_shotlist(post, membership):

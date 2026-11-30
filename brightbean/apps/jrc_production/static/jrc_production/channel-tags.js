@@ -71,6 +71,10 @@
         }
         if (response.ok && panel && CHANNEL_TABS.has(panel.dataset.tab) && window.jrcTabs) window.jrcTabs.reload();
         if (response.ok && removing) box.querySelector("[data-channel-input], .channel-tag-remove button")?.focus();
+        if (response.ok && data.get("action") === "rename_output") {
+            const outputId = CSS.escape(data.get("platform_post"));
+            box.querySelector(`[data-rename-output="${outputId}"]`)?.focus({preventScroll: true});
+        }
         return response.ok;
     }
 
