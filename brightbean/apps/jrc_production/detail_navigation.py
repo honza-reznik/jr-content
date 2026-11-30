@@ -4,6 +4,8 @@ from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 from django.urls import Resolver404, get_script_prefix, resolve
 from django.utils.http import url_has_allowed_host_and_scheme
 
+from apps.composer.models import PlatformPost
+
 OUTPUT_TABS = ("content", "caption", "publish", "thumbnails", "approval")
 RETURN_VIEWS = {
     "calendar:calendar",
@@ -75,15 +77,20 @@ def tab_query(tab, *, output=None, return_to="", output_format="", item=None, ve
     return "?" + urlencode(params)
 
 
-def enabled_outputs(post):
-    """The content's active outputs, ordered by channel and format."""
-    variants = [
-        variant
-        for variant in post.platform_posts.select_related("social_account__jrc_channel")
-        if variant.social_account.workspace_id == post.workspace_id
-        and getattr(getattr(variant.social_account, "jrc_channel", None), "is_enabled", True)
-    ]
+def channel_enabled(account):
+    return getattr(getattr(account, "jrc_channel", None), "is_enabled", True)
+
+
+def ordered_outputs(post, *, include_trashed=False):
+    outputs = PlatformPost.all_objects if include_trashed else PlatformPost.objects
+    variants = outputs.filter(post=post, social_account__workspace_id=post.workspace_id).select_related(
+        "social_account__jrc_channel"
+    )
     return sorted(variants, key=lambda variant: variant.output_sort_key)
+
+
+def enabled_outputs(post):
+    return [variant for variant in ordered_outputs(post) if channel_enabled(variant.social_account)]
 
 
 def selected_output(outputs, key):
@@ -102,7 +109,7 @@ def output_tabs(outputs, selected, tab, return_to, marks=None):
     for output in outputs:
         account = output.social_account
         platform = "instagram" if account.platform == "instagram_login" else account.platform
-        group = (platform, output.format_name)
+        group = (platform, output.display_name)
         name = account.jrc_channel_name or account.jrc_platform_name
         accounts[output.pk] = (group, name)
         groups[group] += 1
@@ -122,7 +129,7 @@ def output_tabs(outputs, selected, tab, return_to, marks=None):
             {
                 "id": output.pk,
                 "account": account,
-                "format": output.format_name,
+                "format": output.display_name,
                 "qualifier": qualifier,
                 "title": output.output_title,
                 "selected": output == selected,

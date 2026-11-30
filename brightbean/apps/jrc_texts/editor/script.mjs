@@ -1,8 +1,10 @@
-import { Editor } from '@tiptap/core'
+import { Editor, Extension } from '@tiptap/core'
+import { Plugin } from '@tiptap/pm/state'
 import { Placeholder } from '@tiptap/extensions'
 import { editorExtensions } from './extensions.mjs'
 import { renderVersions as versionTiles, compareVersions, syncVersionComments, versionLabel, versionDate as date } from './version-controls.mjs'
 import { mountCaptions } from './captions.mjs'
+import { preservesOutputBoundaries, syncOutputSections } from './output-sections.mjs'
 
 // Script and Concept tabs (P1-B08). P2-B08: the text is edited right in place and saves automatically
 // (window.jrcAutosave, jrc_production/autosave.js); the server applies the version rule: the first edit
@@ -16,21 +18,40 @@ function mount(panel) {
   const noun = panel.dataset.noun || 'script'
   const Noun = noun.charAt(0).toUpperCase() + noun.slice(1)
   const $ = name => panel.querySelector(`#script-${name}`)
+  const toolbar = $('toolbar')
+  const slots = toolbar.querySelector('[data-custom-slots]')
+  const customForm = toolbar.querySelector('[data-custom-form]')
+  const customApply = customForm.querySelector('[data-custom-apply]')
   const autosave = window.jrcAutosave
   const device = autosave.deviceId()
   let state = null, selected = null, comparisonChoice = null, busy = false, destroyed = false
+  let textLoad = 0, applyingColor = false
   // The saved version this editor writes on top of (null before the first one) and its revision.
   let base = null, revision = 0, initialRead = true
 
   const editable = () => !!state?.can_edit && !selected && !busy && !destroyed
   const sections = panel.querySelector('#script-sections')
+  const outputs = sections ? JSON.parse(panel.querySelector('#script-output-data').textContent) : []
+  let loadingDocument = false
+  const ProtectSections = Extension.create({
+    name: 'protectOutputSections',
+    addProseMirrorPlugins() {
+      return [new Plugin({
+        filterTransaction(tr, state) {
+          if (loadingDocument || !tr.docChanged) return true
+          return preservesOutputBoundaries(tr, state)
+        },
+      })]
+    },
+  })
   // Created before the editor: TipTap may report its first transaction while being constructed.
   const saver = autosave.create({
     root: panel,
     status: $('status'),
     async send() {
       const result = await autosave.postJSON(panel.dataset.url, {
-        action: 'autosave', base, revision, device, content: editor.getJSON(),
+        action: 'autosave', base, revision, device,
+        content: editor.getJSON(),
       }, panel)
       const saved = result.saved || {}
       if (saved.version) { base = saved.version.id; revision = saved.version.revision }
@@ -45,23 +66,23 @@ function mount(panel) {
   })
   const editor = new Editor({
     element: $('editor'),
-    extensions: [...editorExtensions(), Placeholder.configure({ placeholder: panel.dataset.empty || `Write the ${noun}…` })],
+    extensions: [...editorExtensions(), ...(sections ? [ProtectSections] : []), Placeholder.configure({ placeholder: panel.dataset.empty || `Write the ${noun}…` })],
     content: empty,
     editable: false,
     editorProps: { attributes: { role: 'textbox', 'aria-label': `${Noun} text`, 'aria-multiline': 'true' } },
     onUpdate() { if (editable()) saver.changed() },
     onTransaction({ editor: current }) {
-      for (const button of $('toolbar').querySelectorAll('[data-command]')) {
+      for (const button of toolbar.querySelectorAll('[data-command]')) {
         const command = button.dataset.command
         if (command === 'undo' || command === 'redo') continue
         button.setAttribute('aria-pressed', String(command === 'h2'
           ? current.isActive('heading', { level: 2 }) : current.isActive(command)))
       }
       for (const [type, mark] of [['text', 'textColor'], ['highlight', 'highlightColor']]) {
-        const trigger = $('toolbar').querySelector(`[data-palette="${type}"]`)
+        const trigger = toolbar.querySelector(`[data-palette="${type}"]`)
         const color = current.getAttributes(mark).color
         if (trigger) trigger.style.setProperty('--chosen-color', color || (type === 'text' ? '#292524' : 'transparent'))
-        for (const choice of $('toolbar').querySelectorAll(`[data-color-kind="${type}"]`)) {
+        for (const choice of toolbar.querySelectorAll(`[data-color-kind="${type}"]`)) {
           choice.setAttribute('aria-pressed', String(color === choice.dataset.color || (!color && !choice.dataset.color)))
         }
       }
@@ -69,23 +90,21 @@ function mount(panel) {
     },
   })
 
-  // P2-B14: content with several formats keeps one script with a section (a heading) per format.
-  // "+ Short form" adds the heading at the end; a format whose heading is already there is marked done.
-  // ``current`` comes from TipTap's transaction while the editor is still being constructed.
   function renderSections(current) {
     if (!sections || !current) return
-    sections.hidden = !editable()
-    const headings = new Set()
-    current.state.doc.descendants(node => {
-      if (node.type.name === 'heading') headings.add(node.textContent.trim().toLowerCase())
+    const entries = []
+    current.state.doc.forEach(node => {
+      if (node.type.name !== 'heading' || !node.attrs.outputId) return
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.dataset.output = node.attrs.outputId
+      button.textContent = node.textContent
+      entries.push(button)
     })
-    for (const button of sections.querySelectorAll('[data-script-section]')) {
-      const label = button.dataset.scriptSection
-      const present = headings.has(label.toLowerCase())
-      button.disabled = present
-      button.textContent = `${present ? '✓' : '+'} ${label}`
-      button.setAttribute('aria-label', present ? `${label} section is in the script` : `Add a ${label} section at the end`)
-    }
+    const list = sections.querySelector('.script-sections-actions')
+    if (entries.map(button => button.dataset.output + button.textContent).join('\n')
+        !== [...list.children].map(button => button.dataset.output + button.textContent).join('\n')) list.replaceChildren(...entries)
+    sections.hidden = !entries.length
   }
 
   function message(text, tone = 'info') {
@@ -120,10 +139,61 @@ function mount(panel) {
     return result
   }
 
+  // P2-B50: custom text colors of the workspace in their slots (the same for everyone; stored on the server).
+  function renderCustomColors() {
+    const colors = state?.custom_colors || []
+    const currentColor = editor.getAttributes('textColor').color
+    const canEdit = editable()
+    for (const button of slots.children) {
+      const number = Number(button.dataset.customSlot)
+      const color = colors[number - 1]
+      button.disabled = !color || !canEdit
+      button.classList.toggle('script-swatch-empty', !color)
+      if (color) {
+        Object.assign(button.dataset, { colorKind: 'text', color })
+        button.setAttribute('aria-label', `Custom color ${number}: ${color}`)
+        button.style.setProperty('--swatch', color)
+        button.setAttribute('aria-pressed', String(currentColor === color))
+      } else {
+        delete button.dataset.colorKind
+        delete button.dataset.color
+        button.setAttribute('aria-label', `Custom color slot ${number}, empty`)
+        button.style.removeProperty('--swatch')
+        button.removeAttribute('aria-pressed')
+      }
+    }
+  }
+
+  function closePalettes() {
+    for (const palette of toolbar.querySelectorAll('[data-palette-content]')) palette.hidden = true
+    for (const trigger of toolbar.querySelectorAll('[data-palette]')) trigger.setAttribute('aria-expanded', 'false')
+  }
+
+  function positionPalette(palette) {
+    const trigger = toolbar.querySelector(`[data-palette="${palette.dataset.paletteContent}"]`)
+    const rect = trigger.getBoundingClientRect()
+    const height = palette.offsetHeight
+    const bottomLimit = innerHeight - height - 8
+    const below = rect.bottom + 4
+    const above = rect.top - height - 4
+    palette.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - palette.offsetWidth - 8))}px`
+    const top = below > bottomLimit && above >= 8 && above <= bottomLimit ? above : Math.min(below, bottomLimit)
+    palette.style.top = `${Math.max(8, top)}px`
+  }
+
   function controls() {
+    if (destroyed) return
     const on = editable()
     if (editor.isEditable !== on) editor.setEditable(on, false)
-    $('toolbar').hidden = !on
+    const readOnly = String(!on)
+    if (toolbar.dataset.readOnly !== readOnly) {
+      closePalettes()
+      toolbar.dataset.readOnly = readOnly
+      toolbar.setAttribute('aria-label', on ? 'Text formatting' : 'Workspace colors')
+      toolbar.querySelector('[data-palette="text"]').setAttribute('aria-label', on ? 'Text color' : 'Custom colors')
+    }
+    toolbar.hidden = !state || busy
+    renderCustomColors()
     renderSections(editor)
     $('latest').hidden = !selected
     $('reload').disabled = busy
@@ -178,11 +248,16 @@ function mount(panel) {
 
   // Show the latest version as the editable text (or the chosen older one, read only).
   function showText(next) {
+    textLoad += 1
     state = next
     const latest = state.versions.find(version => version.id === state.latest)
     base = latest ? latest.id : null
     revision = latest ? latest.revision : 0
-    editor.commands.setContent(state.shown?.content || empty, { emitUpdate: false })
+    const content = state.shown?.content || empty
+    loadingDocument = true
+    try {
+      editor.commands.setContent(sections && !selected ? syncOutputSections(content, outputs) : content, { emitUpdate: false })
+    } finally { loadingDocument = false }
     $('editor').setAttribute('aria-busy', 'false')
     $('message').textContent = selected ? 'Reading an older saved version. Choose “Back to latest” to keep editing.'
       : (state.can_edit ? 'Click in the text to edit. Changes save automatically.' : 'Read only. You can browse saved versions.')
@@ -224,60 +299,127 @@ function mount(panel) {
     bulletList: chain => chain.toggleBulletList(), orderedList: chain => chain.toggleOrderedList(),
     taskList: chain => chain.toggleTaskList(), undo: chain => chain.undo(), redo: chain => chain.redo(),
   }
-  on($('toolbar'), 'mousedown', event => {
-    if (event.target.closest('button')) event.preventDefault()
+  on(toolbar, 'mousedown', event => {
+    if (editable() && event.target.closest('button')) event.preventDefault()
   })
-  on($('toolbar'), 'click', event => {
+  on(toolbar, 'click', event => {
     const button = event.target.closest('[data-command]')
     if (button && editable()) commands[button.dataset.command](editor.chain().focus()).run()
     const trigger = event.target.closest('[data-palette]')
-    if (trigger && editable()) {
-      const palette = $('toolbar').querySelector(`[data-palette-content="${trigger.dataset.palette}"]`)
+    if (trigger && (trigger.dataset.palette === 'text' || editable())) {
+      const palette = toolbar.querySelector(`[data-palette-content="${trigger.dataset.palette}"]`)
       const opening = palette.hidden
-      for (const other of $('toolbar').querySelectorAll('[data-palette-content]')) other.hidden = true
-      for (const other of $('toolbar').querySelectorAll('[data-palette]')) other.setAttribute('aria-expanded', 'false')
-      palette.hidden = !opening; trigger.setAttribute('aria-expanded', String(opening))
+      closePalettes()
       if (opening) {
-        const rect = trigger.getBoundingClientRect()
-        palette.style.position = 'fixed'
-        palette.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - palette.offsetWidth - 8))}px`
-        palette.style.top = `${Math.max(8, Math.min(rect.bottom + 4, innerHeight - palette.offsetHeight - 8))}px`
+        palette.hidden = false
+        trigger.setAttribute('aria-expanded', 'true')
+        positionPalette(palette)
       }
     }
+    const customToggle = event.target.closest('[data-custom-open]')
+    if (customToggle && editable()) {
+      customForm.hidden = !customForm.hidden
+      customToggle.setAttribute('aria-expanded', String(!customForm.hidden))
+      if (!customForm.hidden) {
+        const current = editor.getAttributes('textColor').color || '#7e22ce'
+        customForm.querySelector('[data-custom-picker]').value = current
+        customForm.querySelector('[data-custom-hex]').value = current
+        customForm.querySelector('[data-custom-error]').textContent = ''
+      }
+      positionPalette(customForm.closest('[data-palette-content]'))
+      if (!customForm.hidden) customForm.querySelector('[data-custom-hex]').focus({ preventScroll: true })
+    }
+    if (event.target.closest('[data-custom-apply]')) applyCustomColor()
     const choice = event.target.closest('[data-color-kind]')
     if (choice && editable()) {
       const mark = choice.dataset.colorKind === 'text' ? 'textColor' : 'highlightColor'
       const chain = editor.chain().focus()
       if (choice.dataset.color) chain.setMark(mark, { color: choice.dataset.color }).run()
       else chain.unsetMark(mark).run()
-      choice.closest('[data-palette-content]').hidden = true
-      $('toolbar').querySelector(`[data-palette="${choice.dataset.colorKind}"]`).setAttribute('aria-expanded', 'false')
+      closePalettes()
     }
   })
-  on($('toolbar'), 'keydown', event => {
-    if (event.key === 'Escape') {
-      for (const palette of $('toolbar').querySelectorAll('[data-palette-content]')) palette.hidden = true
-      for (const trigger of $('toolbar').querySelectorAll('[data-palette]')) trigger.setAttribute('aria-expanded', 'false')
-      editor.commands.focus()
+  async function applyCustomColor() {
+    if (!editable() || applyingColor) return
+    const palette = customForm.closest('[data-palette-content]')
+    const hex = customForm.querySelector('[data-custom-hex]'), error = customForm.querySelector('[data-custom-error]')
+    const value = hex.value.trim().replace(/^(?!#)/, '#').toLowerCase()
+    if (!/^#[0-9a-f]{6}$/.test(value)) {
+      error.textContent = 'Enter six hex digits, for example #1a2b3c.'
+      positionPalette(palette)
+      hex.focus()
+      return
+    }
+    const load = textLoad
+    const { doc, selection } = editor.state
+    error.textContent = ''
+    applyingColor = true
+    customApply.setAttribute('aria-disabled', 'true')
+    try {
+      const result = await autosave.postJSON(panel.dataset.url, { action: 'custom_color', color: value }, panel)
+      if (destroyed) return
+      state = { ...state, custom_colors: result.custom_colors }
+      renderCustomColors()
+    } catch (err) {
+      if (editable() && textLoad === load && !palette.hidden) {
+        error.textContent = err.message
+        positionPalette(palette)
+      }
+      return
+    } finally {
+      applyingColor = false
+      customApply.removeAttribute('aria-disabled')
+    }
+
+    if (!editable() || textLoad !== load) return
+    const returnFocus = palette.contains(document.activeElement)
+    customForm.hidden = true
+    toolbar.querySelector('[data-custom-open]').setAttribute('aria-expanded', 'false')
+    if (!palette.hidden) closePalettes()
+
+    const currentSelection = editor.state.selection
+    const sameSelection = currentSelection.eq(selection)
+    // Positions are safe only in the captured document. Keep a newer selection where the user left it.
+    if (editor.state.doc === doc && (!selection.empty || sameSelection)) {
+      const chain = editor.chain()
+      if (!sameSelection) chain.command(({ tr }) => { tr.setSelection(selection); return true })
+      chain.setMark('textColor', { color: value })
+      if (!sameSelection) {
+        chain.command(({ tr }) => { tr.setSelection(currentSelection.getBookmark().resolve(tr.doc)); return true })
+      }
+      chain.run()
+      if (returnFocus) editor.commands.focus()
+    } else if (returnFocus) {
+      toolbar.querySelector('[data-palette="text"]').focus()
+    }
+  }
+  on(toolbar, 'input', event => {
+    const picker = event.target.closest('[data-custom-picker]'), hex = event.target.closest('[data-custom-hex]')
+    if (picker) customForm.querySelector('[data-custom-hex]').value = picker.value
+    if (hex && /^#?[0-9a-fA-F]{6}$/.test(hex.value.trim())) customForm.querySelector('[data-custom-picker]').value = hex.value.trim().replace(/^(?!#)/, '#').toLowerCase()
+  })
+  on(toolbar, 'keydown', event => {
+    if (event.key === 'Enter' && event.target.closest('[data-custom-hex]')) { event.preventDefault(); applyCustomColor() }
+    const trigger = toolbar.querySelector('[data-palette][aria-expanded="true"]')
+    if (event.key === 'Escape' && trigger) {
+      closePalettes()
+      trigger.focus()
     }
   })
   on(document, 'pointerdown', event => {
-    if (event.target.closest('.script-palette-wrap')) return
-    for (const palette of $('toolbar').querySelectorAll('[data-palette-content]')) palette.hidden = true
-    for (const trigger of $('toolbar').querySelectorAll('[data-palette]')) trigger.setAttribute('aria-expanded', 'false')
+    if (!event.target.closest('.script-palette-wrap')) closePalettes()
+  })
+  on(window, 'resize', () => {
+    const palette = toolbar.querySelector('[data-palette-content]:not([hidden])')
+    if (palette) positionPalette(palette)
   })
   if (sections) on(sections, 'click', event => {
-    const button = event.target.closest('[data-script-section]')
-    if (!button || button.disabled || !editable()) return
-    // An empty script becomes the section itself, without an empty line above it.
-    const where = editor.isEmpty ? { from: 0, to: editor.state.doc.content.size } : editor.state.doc.content.size
-    editor.chain()
-      .insertContentAt(where, [
-        { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: button.dataset.scriptSection }] },
-        { type: 'paragraph' },
-      ])
-      .focus('end')
-      .run()
+    const button = event.target.closest('button[data-output]')
+    if (!button) return
+    const target = panel.querySelector(`#script-output-${button.dataset.output}`)
+    if (!target) return
+    target.focus({ preventScroll: true })
+    target.scrollIntoView({ block: 'start' })
   })
   // "Use as script draft" leaves the page: the concept reaches the server first.
   const toScript = panel.querySelector('.script-to-script')

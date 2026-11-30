@@ -85,14 +85,22 @@ def trash_output(output, user):
         raise PermissionDenied(blocker)
     if output.status in PlatformPost.PROTECTED_STATUSES:
         raise ValidationError("A published or publishing output cannot be moved to Trash.")
+    from apps.calendar.services import queue_entries_of
+
+    queue_entries_of(output).delete()
     if output.status in {"scheduled", "failed"}:
         output.transition_to("draft")
     output.next_retry_at = None
     output.trashed_at = timezone.now()
     output.trashed_by = user
     output.save(update_fields=[*PlatformPost.TRANSITION_FIELDS, "trashed_at", "trashed_by", "updated_at"])
-    if not PlatformPost.objects.filter(post=post, social_account_id=output.social_account_id).exists():
-        QueueEntry.objects.filter(post=post, queue__social_account_id=output.social_account_id).delete()
+    if not post.platform_posts.filter(social_account_id=output.social_account_id).exists():
+        QueueEntry.objects.filter(
+            post=post,
+            queue__social_account_id=output.social_account_id,
+            platform_post__isnull=True,
+            needs_output_resolution=False,
+        ).delete()
     sync_post_scheduled_at(post)
     post.save(update_fields=["updated_at"])
     return output
@@ -108,11 +116,16 @@ def manage_output_trash(output_id, user, *, permanently=False):
     membership = effective_workspace_membership(user, post.workspace)
     if not can_view_trash(membership):
         raise PlatformPost.DoesNotExist
-    if not can_manage_trash(membership, post):
+    if not can_manage_trash(membership, post, permanently=permanently):
         raise TrashReadOnly("You cannot change this item in Trash.")
     if permanently:
+        from apps.approvals.models import PostComment
         from apps.jrc_video.models import VideoAsset
 
+        # These version links protect comments until the output is explicitly purged.
+        PostComment.objects.filter(
+            models.Q(shotlist_version__platform_post=output) | models.Q(text_version__document__platform_post=output)
+        ).delete()
         for asset_id in VideoAsset.all_objects.filter(platform_post=output).values_list("ff_asset_id", flat=True):
             VideoDeletionRequest.objects.get_or_create(ff_asset_id=asset_id)
             transaction.on_commit(lambda asset_id=asset_id: delete_remote_video(asset_id))
@@ -136,13 +149,9 @@ def manage_output_trash(output_id, user, *, permanently=False):
             update_fields.append("scheduled_at")
         output.save(update_fields=update_fields)
         if first_output:
-            from .models import ShotlistItem
-            from .shotlist import adopt_unformatted_versions
+            from .shotlist import adopt_unformatted_shotlist
 
-            adopt_unformatted_versions(post, output.output_format)
-            ShotlistItem.objects.filter(post=post, kind=ShotlistItem.Kind.ITEM, output_format="").update(
-                output_format=output.output_format
-            )
+            adopt_unformatted_shotlist(post, output)
     sync_post_scheduled_at(post)
     return post
 
@@ -157,10 +166,10 @@ def manage_trash(post_id, user, *, permanently=False):
     membership = effective_workspace_membership(user, post.workspace)
     if not can_view_trash(membership):
         raise Post.DoesNotExist
-    if not can_manage_trash(membership, post):
+    if not can_manage_trash(membership, post, permanently=permanently):
         raise TrashReadOnly(
             "You cannot change this item in Trash."
-            if can_manage_trash(membership)
+            if can_manage_trash(membership, permanently=permanently)
             else "You can view Trash but cannot change it."
         )
     if permanently:

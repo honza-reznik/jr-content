@@ -10,10 +10,14 @@
 <section class="max-w-xl rounded-xl border border-stone-200 p-4 sm:p-6" aria-labelledby="format-change-title">
     <h1 id="format-change-title" class="text-xl font-semibold">{% if action == "remove" %}Remove {{ format_name }}?{% else %}Turn off images for {{ format_name }}?{% endif %}</h1>
     <p class="mt-2 break-words">{{ account.jrc_channel.display_name|default:account.account_name }} · {{ workspace.name }}</p>
+    {% if custom_removal %}
+    <p class="mt-3">{{ output_count }} saved output{{ output_count|pluralize }} will keep this format.</p>
+    {% else %}
     <p class="mt-3">
         {{ output_count }} saved output{{ output_count|pluralize }} {% if output_count == 1 %}has{% else %}have{% endif %} images.
         Existing images will stay. You will no longer be able to add images to these outputs.
     </p>
+    {% endif %}
     <form method="post" action="{% url 'jrc_channels:formats' workspace_id=workspace.pk account_id=account.pk %}" class="format-confirmation-actions mt-4 flex flex-wrap gap-2">
         {% csrf_token %}
         <input type="hidden" name="action" value="{{ action }}">

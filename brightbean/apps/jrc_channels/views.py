@@ -18,14 +18,19 @@ from .services import FormatChangeConfirmationError, change_channel_format, crea
 from .tasks import schedule_website_icon
 
 
-def _membership(request, workspace_id, *, editing=False):
+def _membership(request, workspace_id, *, editing=False, permission=None):
     membership = effective_workspace_membership(request.user, workspace_id)
     if membership is None or membership.workspace.is_archived:
         raise Http404
-    if membership.workspace_role not in {"owner", "manager"}:
+    grants = membership.effective_permissions
+    if membership.workspace_role not in {"owner", "manager"} and not any(
+        grants.get(key) for key in ("manage_workspace_settings", "manage_social_accounts", "manage_formats")
+    ):
         raise PermissionDenied("You do not have permission to manage workspace settings.")
-    if editing and not membership.effective_permissions.get("manage_social_accounts"):
-        raise PermissionDenied("You do not have permission to manage channels.")
+    if editing:
+        permission = "manage_social_accounts"
+    if permission and not grants.get(permission):
+        raise PermissionDenied("You do not have permission to change this setting.")
     return membership
 
 
@@ -59,9 +64,10 @@ def _profile(
         from django.db.models import Count
 
         from apps.composer.models import PlatformPost
-        from apps.composer.output_formats import channel_settings, default_allows_images, formats_for
+        from apps.composer.output_formats import channel_formats, channel_settings, default_allows_images, formats_for
 
         names = formats_for(account.platform)
+        enabled_names = channel_formats(account)
         settings = channel_settings(account)
         enabled = {row["format"] for row in settings}
         used = dict(
@@ -73,7 +79,13 @@ def _profile(
         channels.append(
             {
                 "formats": [
-                    {**row, "name": names[row["format"]], "used": used.get(row["format"], 0)} for row in settings
+                    {
+                        **row,
+                        "custom": "name" in row,
+                        "name": enabled_names[row["format"]],
+                        "used": used.get(row["format"], 0),
+                    }
+                    for row in settings
                 ],
                 "available_formats": [
                     {
@@ -108,13 +120,14 @@ def _profile(
         "jrc_channels/profile.html",
         {
             "workspace": membership.workspace,
-            "can_change_color": membership.workspace_role in {"owner", "manager"},
+            "can_change_color": membership.effective_permissions.get("manage_workspace_settings", False),
             "color_palette": PALETTE,
             "color_form": color_form
             if color_form is not None
             else WorkspaceColorForm(initial={"color": membership.workspace.accent_color}),
             "settings_active": "profile",
             "can_manage_channels": membership.effective_permissions.get("manage_social_accounts", False),
+            "can_manage_formats": membership.effective_permissions.get("manage_formats", False),
             "channels": channels,
             "enabled_count": sum(a.jrc_channel.is_enabled for a in accounts),
             "add_form": add_form if add_form is not None else AddChannelForm(auto_id="add-%s"),
@@ -125,9 +138,9 @@ def _profile(
 @login_required
 @require_POST
 def channel_formats(request, workspace_id, account_id):
-    from apps.composer.output_formats import format_name
+    from apps.composer.output_formats import channel_format_name, is_custom_format
 
-    membership = _membership(request, workspace_id, editing=True)
+    membership = _membership(request, workspace_id, permission="manage_formats")
     account = _account(workspace_id, account_id)
     action = request.POST.get("action")
     output_format = request.POST.get("format")
@@ -139,6 +152,7 @@ def channel_formats(request, workspace_id, account_id):
             output_format,
             allows_images=request.POST.get("allows_images") == "1",
             confirmed_outputs=request.POST.get("confirmed_outputs"),
+            name=request.POST.get("name", ""),
         )
     except FormatChangeConfirmationError as exc:
         return render(
@@ -150,7 +164,8 @@ def channel_formats(request, workspace_id, account_id):
                 "account": account,
                 "action": action,
                 "output_format": output_format,
-                "format_name": format_name(account.platform, output_format),
+                "format_name": channel_format_name(account, output_format),
+                "custom_removal": action == "remove" and is_custom_format(output_format),
                 "output_count": exc.output_count,
                 "formats_location": formats_location,
             },
@@ -239,9 +254,7 @@ def channel_toggle(request, workspace_id, account_id):
 @login_required
 @require_POST
 def workspace_color(request, workspace_id):
-    membership = _membership(request, workspace_id)
-    if membership.workspace_role not in {"owner", "manager"}:
-        raise PermissionDenied
+    membership = _membership(request, workspace_id, permission="manage_workspace_settings")
     form = WorkspaceColorForm(request.POST)
     if not form.is_valid():
         return _profile(request, membership, color_form=form)

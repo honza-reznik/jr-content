@@ -18,6 +18,7 @@ from apps.jrc_production.models import StageChange
 from apps.jrc_production.services import (
     add_content_channel,
     approve_all_outputs,
+    content_membership,
     create_content,
     decide_output,
     mark_published_manually,
@@ -29,7 +30,13 @@ from apps.jrc_texts import services as texts
 from apps.jrc_thumbnails.models import ChannelThumbnail
 from apps.jrc_video.carousel import change_items
 from apps.jrc_video.models import ContentItem, ImageVersion, VideoAccount, VideoAsset, VideoProject, VideoVersion
-from apps.members.models import BUILTIN_ROLE_PERMISSIONS, CustomRole, OrgMembership, WorkspaceMembership
+from apps.members.models import (
+    BUILTIN_ROLE_PERMISSIONS,
+    CustomRole,
+    OrgMembership,
+    RolePermissionPolicy,
+    WorkspaceMembership,
+)
 from apps.members.permissions import can_publish_directly, can_schedule, release_blocker
 from apps.notifications.models import EventType, Notification
 from apps.workspaces.models import Workspace
@@ -305,6 +312,29 @@ def test_request_changes_on_one_output_needs_a_comment_and_names_it(workspace, u
     assert Notification.objects.filter(user=user, event_type=EventType.POST_CHANGES_REQUESTED).count() == 1
 
 
+@pytest.mark.parametrize("may_approve", [True, False])
+def test_approval_tab_respects_separate_decision_grants(workspace, user, ella, three, may_approve):
+    set_mode(workspace, TWO_STAGE)
+    post, output = three["post"], three["story"]
+    to_review(post, user)
+    team = login(user)
+    team.post(decide_url(post), bulk_form(team, post))
+    RolePermissionPolicy.objects.create(
+        organization=workspace.organization,
+        overrides={"client": {"approve_posts": may_approve, "request_changes": not may_approve}},
+    )
+    browser = login(ella)
+    panel = browser.get(detail(post, output)).context["approval_panel"]
+    assert panel["can_approve"] is may_approve
+    assert panel["can_request_changes"] is not may_approve
+    assert panel["revision"]
+
+    form = decision_form(browser, post, output, "request_changes")
+    response = browser.post(decide_url(post), {**form, "comment": "Swap the photos."})
+    assert response.status_code == (403 if may_approve else 302)
+    assert statuses(post)[output.pk] == ("pending_client" if may_approve else "changes_requested")
+
+
 def test_approve_all_approves_every_waiting_output_once(workspace, user, ella, three):
     set_mode(workspace, TWO_STAGE)
     post = three["post"]
@@ -537,12 +567,16 @@ def test_publish_directly_belongs_to_owner_manager_and_client_only():
     assert holders == {"owner", "manager", "client"}
 
 
-@pytest.mark.parametrize("role", ["client", "manager", "owner"])
+@pytest.mark.parametrize("role", ["client", "manager", "owner", "admin"])
 def test_client_and_team_publish_a_draft_without_approval(workspace, user, three, role):
     set_mode(workspace, TWO_STAGE)
     post = three["post"]
     person = make_user(f"publisher-{role}@example.test", role.title())
-    membership = join(workspace, person, role)
+    if role == "admin":
+        OrgMembership.objects.create(organization=workspace.organization, user=person, org_role="admin")
+    else:
+        join(workspace, person, role)
+    membership = content_membership(workspace, person)
     assert can_schedule(membership) and can_publish_directly(membership)
     assert release_blocker(workspace, "draft", membership) == ""
     assert release_blocker(workspace, "draft") != ""  # nobody acting: the mode still asks for approval

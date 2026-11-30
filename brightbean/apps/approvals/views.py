@@ -71,7 +71,7 @@ def approve(request, workspace_id, post_id):
 
 
 @login_required
-@require_permission("approve_posts")
+@require_permission("request_changes")
 @require_POST
 def request_changes_view(request, workspace_id, post_id):
     """Request changes on a post."""

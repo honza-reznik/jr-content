@@ -10,6 +10,7 @@ from django.db.models import Case, F, Q, When
 from django.db.models.functions import Coalesce
 
 from apps.composer.models import PlatformPost
+from apps.composer.output_formats import is_custom_format
 from apps.members.permissions import (
     can_change_dates,
     can_schedule,
@@ -30,7 +31,8 @@ def drop_refusal(pp, membership, *, date_only=False):
     The calendar changes dates without releasing an output. An explicit schedule/retry
     action uses the approval gate. Its endpoint checks planning rights and publication requirements.
     """
-    if date_only and not can_change_dates(membership, pp.post):
+    changes_existing = pp.publication_timing.at is not None and pp.status != PlatformPost.Status.FAILED
+    if (date_only or changes_existing) and not can_change_dates(membership, pp.post, output=True):
         return 403, "You do not have permission to change this output's publication date."
     if not pp.is_reschedulable and not (date_only and manual_publication(pp)):
         return 400, "Post cannot be rescheduled in its current status."
@@ -152,9 +154,11 @@ def promotes_to_scheduled(output):
 
 def can_bulk_publish(output, membership):
     return (
-        (output.status == PlatformPost.Status.SCHEDULED or promotes_to_scheduled(output))
+        not is_custom_format(output.output_format)
+        and (output.status == PlatformPost.Status.SCHEDULED or promotes_to_scheduled(output))
         and can_schedule(membership)
         and may_edit_bulk_output(output, membership)
+        and (output.publication_timing.at is None or can_change_dates(membership, output.post, output=True))
     )
 
 

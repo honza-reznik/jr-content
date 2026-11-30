@@ -12,6 +12,7 @@ Models:
 """
 
 import uuid
+from collections import Counter
 from datetime import datetime
 from typing import NamedTuple
 from urllib.parse import urlsplit
@@ -25,7 +26,7 @@ from apps.common.validators import validate_hex_color
 
 from . import output_formats
 from .managers import ActivePlatformPostManager, ActivePostManager
-from .output_formats import OutputFormat, OutputFormatField
+from .output_formats import OutputFormatField
 
 
 class PublicationTiming(NamedTuple):
@@ -514,15 +515,10 @@ class PlatformPost(models.Model):
         on_delete=models.CASCADE,
         related_name="platform_posts",
     )
-    # JR Content: přidáno 2026-11-14 (blok P2-B14), AGPL-3.0. The output's format: one channel may carry
-    # several outputs of a content (YouTube · Video and YouTube · Shorts), one per format. Empty takes
-    # the platform default on save (``apps.composer.output_formats``).
-    output_format = OutputFormatField(
-        max_length=20,
-        choices=OutputFormat.choices,
-        blank=True,
-        default="",
-    )
+    # Empty takes the channel default on save. Built-ins and custom IDs use the same field.
+    output_format = OutputFormatField(max_length=40, blank=True, default="")
+    output_number = models.PositiveIntegerField(default=0)
+    output_name = models.CharField(max_length=100, blank=True, default="")
 
     # Per-platform overrides (null = use base post values)
     platform_specific_title = models.TextField(blank=True, null=True)
@@ -612,11 +608,10 @@ class PlatformPost(models.Model):
     class Meta:
         base_manager_name = "all_objects"
         db_table = "composer_platform_post"
-        # JR Content (P2-B14): one output per channel and format, no longer one copy per channel.
         constraints = [
             models.UniqueConstraint(
-                fields=["post", "social_account", "output_format"],
-                name="uniq_pp_post_account_format",
+                fields=["post", "social_account", "output_format", "output_number"],
+                name="uniq_pp_post_account_format_number",
             ),
         ]
         indexes = [
@@ -741,12 +736,48 @@ class PlatformPost(models.Model):
     @property
     def format_name(self):
         """The platform's word for this output's format, e.g. "Shorts" or "Reel"."""
-        return output_formats.format_name(self.social_account.platform, self.output_format)
+        return output_formats.channel_format_name(self.social_account, self.output_format)
+
+    @property
+    def display_name(self):
+        def base_name(output, counts):
+            if output["name"]:
+                return output["name"]
+            name = output_formats.channel_format_name(self.social_account, output["format"])
+            number = output["number"]
+            return f"{name} {number}" if number and counts[output["format"]] > 1 else name
+
+        if self._state.adding or not self.post_id or not self.social_account_id:
+            return self.output_name or self.format_name
+        siblings = getattr(self, "_output_siblings", None)
+        if siblings is None:
+            siblings = [
+                {"id": str(pk), "name": name, "format": fmt, "number": number}
+                for pk, name, fmt, number in PlatformPost.all_objects.filter(
+                    post_id=self.post_id, social_account_id=self.social_account_id
+                )
+                .exclude(pk=self.pk)
+                .values_list("pk", "output_name", "output_format", "output_number")
+            ]
+        current = {"name": self.output_name, "format": self.output_format, "number": self.output_number}
+        siblings = [sibling for sibling in siblings if sibling["id"] != str(self.pk)] + [current]
+        counts = Counter(sibling["format"] for sibling in siblings)
+        label = base_name(current, counts)
+        if sum(base_name(sibling, counts).casefold() == label.casefold() for sibling in siblings) > 1:
+            # The output's identity, not its account, distinguishes colliding names.
+            return f"{label} · {str(self.pk)[:8]}"
+        return label
+
+    @property
+    def is_manual_output(self):
+        return output_formats.is_custom_format(self.output_format) or getattr(
+            getattr(self.social_account, "jrc_channel", None), "kind", None
+        ) in {"manual", "custom"}
 
     @property
     def output_label(self):
         """The output's name shown everywhere outputs are listed, e.g. "YouTube · Shorts"."""
-        return f"{self.social_account.jrc_platform_name} · {self.format_name}"
+        return f"{self.social_account.jrc_platform_name} · {self.display_name}"
 
     @property
     def output_title(self):
@@ -761,6 +792,8 @@ class PlatformPost(models.Model):
             (self.social_account.account_name or "").lower(),
             str(self.social_account_id),
             output_formats.format_sort_key(self.output_format),
+            self.created_at,
+            self.pk,
         )
 
     @property

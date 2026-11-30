@@ -235,7 +235,7 @@ def test_channel_removal_says_so_and_never_leaves_the_page(make):
     url = reverse("composer:post_delete", args=[workspace.pk, post.pk]) + f"?account={copy.social_account_id}"
     response = client.post(url, {"landing": "board"})
     assert response.status_code == 204
-    assert response["X-JRC-Message"] == "Channel removed."
+    assert response["X-JRC-Message"] == "Channel moved to Trash."
     assert "X-JRC-Redirect" not in response
     assert Post.objects.filter(pk=post.pk).exists()
 

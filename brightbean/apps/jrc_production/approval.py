@@ -48,7 +48,9 @@ def post_statuses(post):
 def is_waiting_for(post, membership):
     """Content that only this client can decide on now (the "Waiting for you" list)."""
     return membership.workspace_role == "client" and any(
-        may_decide_output(output, membership) for output in post.platform_posts.all()
+        may_decide_output(output, membership, approving=True)
+        or may_decide_output(output, membership, requesting_changes=True)
+        for output in post.platform_posts.all()
     )
 
 
@@ -67,7 +69,7 @@ def status_text(post, membership, statuses=None):
     statuses = post_statuses(post) if statuses is None else statuses
     if approves_on_behalf(post, membership, statuses):
         return "Waiting for the client's approval. You can approve it on behalf of the client."
-    if can_decide(post, membership, statuses):
+    if can_decide(post, membership, statuses) or can_decide(post, membership, statuses, requesting_changes=True):
         return "Waiting for your decision."
     if (
         membership.workspace_role == "client"
@@ -129,6 +131,7 @@ def opening_approval_output(outputs, membership, key):
         return key
     for test in (
         lambda output: may_decide_output(output, membership, approving=True),
+        lambda output: may_decide_output(output, membership, requesting_changes=True),
         lambda output: output.status in _WAITING,
     ):
         found = next((output for output in outputs if test(output)), None)
@@ -153,7 +156,7 @@ def _output_panel(post, user, membership, output, return_to, thumbnail, revision
         "revision": revision,
         "status_text": status_text(post, membership, statuses),
         "can_approve": may_decide_output(output, membership, approving=True),
-        "can_request_changes": may_decide_output(output, membership),
+        "can_request_changes": may_decide_output(output, membership, requesting_changes=True),
         "can_resubmit": may_resubmit_output(output, membership),
         "on_behalf": approves_on_behalf(post, membership, statuses),
     }
@@ -168,12 +171,19 @@ def approval_context(post, user, membership, output_key, *, can_view_internal_no
     selected = selected_output(outputs, opening_approval_output(outputs, membership, output_key))
     statuses = {output.status for output in outputs}
     waiting = [output for output in outputs if may_decide_output(output, membership, approving=True)]
+    changes_only = [
+        output
+        for output in outputs
+        if output not in waiting and may_decide_output(output, membership, requesting_changes=True)
+    ]
     thumbnails = approval_thumbnails(outputs)
-    revisions = approval_revisions(post, waiting, thumbnails) if waiting else {}
-    if waiting:
+    revision_targets = [*waiting, selected] if selected in changes_only else waiting
+    revisions = approval_revisions(post, revision_targets, thumbnails) if revision_targets else {}
+    decision_count = len(waiting) + len(changes_only)
+    if decision_count:
         # Per output: a mix (one output sent back, another waiting) still asks this member to decide.
-        count = f"{len(waiting)} output" if len(waiting) == 1 else f"{len(waiting)} outputs"
-        if all(approves_on_behalf(post, membership, {output.status}) for output in waiting):
+        count = "1 output" if decision_count == 1 else f"{decision_count} outputs"
+        if not changes_only and all(approves_on_behalf(post, membership, {output.status}) for output in waiting):
             overall = f"Waiting for the client's approval of {count}. You can approve on behalf of the client."
         else:
             overall = f"Waiting for your decision on {count}."

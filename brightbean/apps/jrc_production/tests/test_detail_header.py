@@ -373,15 +373,14 @@ def offered(html):
     return re.findall(r'role="option" id="[^"]+" class="jrc-select-option"[^>]*? data-value="([^"]+)"', html)
 
 
-def test_the_field_offers_every_format_the_channel_offers_that_the_content_lacks(
-    client, user, workspace, post, channel
-):
+def test_the_field_offers_every_format_the_channel_offers_including_added_ones(client, user, workspace, post, channel):
     youtube = create_manual_channel(workspace, "youtube", "Ella YouTube")
     client.force_login(user)
     page = client.get(detail(post)).content.decode()
     assert 'class="channel-field is-editable"' in page and 'role="combobox"' in page
-    # The formats come from the channel settings (P2-B26), not a fixed list.
-    expected = [f"{channel.pk}:{value}" for value in channel_formats(channel) if value != "short_form"]
+    # The formats come from the channel settings (P2-B26), not a fixed list. P2-B47 AK1: a format the
+    # content already has stays on offer, because the same output can be added again (Reel 1, Reel 2…).
+    expected = [f"{channel.pk}:{value}" for value in channel_formats(channel)]
     expected += [f"{youtube.pk}:{value}" for value in channel_formats(youtube)]
     assert sorted(offered(page)) == sorted(expected)
     # The tag shows the channel's logo, name and format, without the editorial status.
@@ -393,17 +392,23 @@ def test_the_field_offers_every_format_the_channel_offers_that_the_content_lacks
     added = client.post(channels_url(post), {"action": "add_channel", "channel": f"{youtube.pk}:short_form"})
     assert added.status_code == 200 and added.json()["message"] == "Output added."
     html = added.json()["html"]
-    assert f"{youtube.pk}:short_form" not in offered(html) and f"{youtube.pk}:long_form" in offered(html)
+    assert f"{youtube.pk}:short_form" in offered(html) and f"{youtube.pk}:long_form" in offered(html)
     assert 'Ella · <span class="channel-tag-format">Shorts</span>' in html
 
 
-def test_the_field_lists_nothing_to_add_when_everything_is_added(client, user, workspace):
+def test_the_field_still_offers_a_format_the_content_already_has(client, user, workspace):
+    # P2-B47 AK1: before, the field disappeared once every format was added; now the same format can be
+    # added again, so the only format of the channel stays on offer next to its existing output.
     only = create_manual_channel(workspace, "tiktok", "Ella TikTok")
     post = create_content(workspace, "All outputs", user, social_account_ids=[only.pk])
     client.force_login(user)
     page = client.get(detail(post)).content.decode()
-    assert 'role="combobox"' not in page and 'id="channel-options"' not in page
-    assert 'class="channel-field"' in page and "Remove output" in page
+    assert 'role="combobox"' in page and 'id="channel-options"' in page
+    assert offered(page) == [f"{only.pk}:{value}" for value in channel_formats(only)]
+    assert "Remove output" in page
+    added = client.post(channels_url(post), {"action": "add_channel", "channel": offered(page)[0]})
+    assert added.status_code == 200 and added.json()["message"] == "Output added."
+    assert post.platform_posts.filter(social_account=only).count() == 2
 
 
 @pytest.mark.parametrize("role", ROLES)
@@ -524,7 +529,9 @@ def test_output_tabs_render_the_linked_output_only(client, user, workspace, post
     assert "Instagram - Studio - Instagram" not in html
     assert html.count("data-copy-tab-link ") == 1
     if tab == "caption":
-        assert html.count("data-caption-channel ") == 1
+        # P2-B47 AK4: Captions list every output under its own heading, with a contents list on top.
+        assert html.count("data-caption-channel ") == 2
+        assert f'href="#caption-output-{first.pk}"' in html and f'href="#caption-output-{second.pk}"' in html
     elif tab == "publish":
         assert f'id="publish-output-{first.pk}"' not in html
     else:

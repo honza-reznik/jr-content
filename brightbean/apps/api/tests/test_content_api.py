@@ -21,7 +21,8 @@ from apps.api_keys.services import issue_api_key
 from apps.approvals.models import PostComment
 from apps.composer.models import PlatformPost, Post
 from apps.jrc_channels.services import create_manual_channel
-from apps.jrc_production.services import create_content
+from apps.jrc_production import shotlist
+from apps.jrc_production.services import add_content_channel, create_content
 from apps.jrc_production.trash import trash_content, trash_output
 from apps.jrc_texts import services as texts
 from apps.jrc_texts.models import TextDocument, TextVersion
@@ -125,7 +126,9 @@ def test_script_versions_and_conflicts(key, content):
 
     listing = api(key, "get", f"{content.pk}/script").json()
     assert [v["number"] for v in listing["versions"]] == [2, 1]
-    assert listing["markdown"].strip() == "Second take"
+    output = content.platform_posts.get()
+    assert listing["markdown"].strip() == f"Second take\n\n## {output.output_title}"
+    assert listing["output_headings"] == {"0": str(output.pk)}
     # The old version is still there, unchanged.
     old = api(key, "get", f"{content.pk}/script?version={v1['id']}").json()
     assert "First take" in old["markdown"]
@@ -268,7 +271,7 @@ def test_caption_channel_scope(workspace, user, org_owner, content, channel):
     assert api(narrow, "post", f"{content.pk}/captions/{other_variant.pk}", {"text": "x"}).status_code == 404
     # Stage moves touch every copy, so they need the whole allowlist as well.
     assert api(narrow, "get", f"{content.pk}/stage").status_code == 404
-    # A switched-off channel is hidden like on the Caption tab.
+    # Caption mutations and reads through the API still target enabled channels.
     other_channel.jrc_channel.is_enabled = False
     other_channel.jrc_channel.save()
     assert api(wide, "get", f"{content.pk}/captions/{other_variant.pk}").status_code == 404
@@ -741,6 +744,99 @@ def test_openapi_documents_unassigned_and_channel_routes(key):
     assert "social_account_ids" in schema["properties"]
     assert "/api/v1/posts/{post_id}/channels" in spec["paths"]
     assert "delete" in spec["paths"]["/api/v1/posts/{post_id}/channels/{platform_post_id}"]
+
+
+def test_repeated_output_api_renames_and_writes_shotlist_by_id(key, content, channel):
+    path = f"{content.pk}/channels"
+    created = api(
+        key,
+        "post",
+        path,
+        {"social_account_id": str(channel.pk), "output_format": "short_form", "allow_duplicate": True},
+    )
+    assert created.status_code == 200, created.content
+    outputs = created.json()["platform_posts"]
+    assert {pp["output_label"] for pp in outputs} == {"Instagram · Reel 1", "Instagram · Reel 2"}
+    first, second = sorted(outputs, key=lambda pp: pp["output_number"])
+    renamed = api(key, "patch", f"{path}/{second['id']}", {"name": "Intro Reel"})
+    assert renamed.status_code == 200, renamed.content
+    assert {pp["output_label"] for pp in renamed.json()["platform_posts"]} == {
+        "Instagram · Reel 1",
+        "Instagram · Intro Reel",
+    }
+    script = api(key, "get", f"{content.pk}/script").json()
+    assert [section["id"] for section in script["output_sections"]] == [first["id"], second["id"]]
+    assert script["output_sections"][1]["label"] == "Instagram · Intro Reel · IG"
+    for output, scene in ((first, "Street"), (second, "Studio")):
+        result = api(key, "post", f"{content.pk}/shotlist", {"text": scene, "platform_post_id": output["id"]})
+        assert result.status_code == 201, result.content
+        assert result.json()["item"]["platform_post_id"] == output["id"]
+    second_shotlist = api(key, "get", f"{content.pk}/shotlist?platform_post_id={second['id']}").json()
+    assert [item["text"] for item in second_shotlist["items"]] == ["Studio"]
+    assert (
+        api(key, "post", f"{content.pk}/shotlist", {"text": "Ambiguous", "output_format": "short_form"}).status_code
+        == 422
+    )
+
+
+def test_script_markdown_edit_preserves_output_heading_identity(key, content, user):
+    first = content.platform_posts.get()
+    second = add_content_channel(content, first.social_account_id, user)
+    path = f"{content.pk}/script"
+    first_ids = {"0": str(first.pk), "1": str(second.pk)}
+    original = "## Reel\n\nOriginal take\n\n## Reel\n\nSecond take"
+    created = api(key, "post", path, {"markdown": original, "output_headings": first_ids})
+    assert created.status_code == 201, created.content
+    base = created.json()["version"]["id"]
+    assert api(key, "get", path).json()["output_headings"] == first_ids
+
+    same = api(key, "post", path, {"markdown": original, "base_version": base})
+    assert same.status_code == 200
+    edit = {"markdown": "## Reel\n\nSecond take\n\n## New title\n\nOriginal take", "base_version": base}
+    assert api(key, "post", path, edit).status_code == 422
+    new_ids = {"0": str(second.pk), "1": str(first.pk)}
+    edited = api(key, "post", path, {**edit, "output_headings": new_ids})
+    assert edited.status_code == 201, edited.content
+    assert edited.json()["output_headings"] == first_ids
+    historical = api(key, "get", f"{path}?version={edited.json()['version']['id']}")
+    assert historical.json()["output_headings"] == new_ids
+    saved = TextVersion.objects.get(pk=edited.json()["version"]["id"])
+    assert [node["content"][0]["text"] for node in saved.content["content"]] == [
+        "Reel",
+        "Second take",
+        "New title",
+        "Original take",
+    ]
+
+
+def test_shotlist_comments_respect_the_keys_channel_scope(key, content, user, workspace):
+    allowed = content.platform_posts.get()
+    other = create_manual_channel(workspace, "instagram", "Other channel")
+    restricted = add_content_channel(content, other.pk, user)
+    comments = {}
+    for output in (allowed, restricted):
+        shotlist.add_item(content, user, "Scene", output_format=str(output.pk))
+        version = shotlist.current_version(content, str(output.pk))
+        comments[output.pk] = PostComment.objects.create(
+            post=content, author=user, body="Notes", shotlist_version=version
+        )
+    trash_output(restricted, user)
+    path = f"{content.pk}/comments"
+    visible, hidden = comments[allowed.pk], comments[restricted.pk]
+    assert [comment["id"] for comment in api(key, "get", path).json()] == [str(visible.pk)]
+    assert api(key, "get", f"{path}/{visible.pk}/version").status_code == 200
+    assert api(key, "get", f"{path}/{hidden.pk}/version").status_code == 404
+    assert api(key, "post", path, {"body": "Reply", "parent_id": str(hidden.pk)}).status_code == 404
+    for parent in (None, str(visible.pk)):
+        denied = api(
+            key,
+            "post",
+            path,
+            {"body": "Note", "shotlist_version_id": str(hidden.shotlist_version_id), "parent_id": parent},
+        )
+        assert denied.status_code == 422
+        assert denied.json()["detail"] == "Text version not found."
+    assert PostComment.objects.filter(post=content).count() == 2
 
 
 def _concurrent_channel_request(key, method, path, data=None, pid_queue=None):

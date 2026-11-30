@@ -8,7 +8,7 @@ register = template.Library()
 @register.filter
 def can_drop(pp, membership):
     """Is this calendar chip offered as draggable? The same rule as the drop endpoint (P1-B34)."""
-    return drop_refusal(pp, membership, date_only=True) is None
+    return bool(pp.social_account_id) and drop_refusal(pp, membership, date_only=True) is None
 
 
 @register.filter

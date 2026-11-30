@@ -11,7 +11,6 @@ from datetime import timedelta
 
 import pytest
 from django.apps import apps as django_apps
-from django.db import IntegrityError, transaction
 from django.urls import reverse
 from django.utils import timezone
 
@@ -85,15 +84,16 @@ def test_a_new_copy_without_format_gets_the_platform_default(workspace, user, yo
     assert post.platform_posts.get().output_format == "long_form"
 
 
-def test_one_channel_carries_one_output_per_format(two_outputs, youtube, user):
+def test_one_channel_accepts_repeated_outputs_of_the_same_format(two_outputs, youtube, user):
     post, video, shorts = two_outputs
     assert {video.output_label, shorts.output_label} == {"YouTube · Video", "YouTube · Shorts"}
     assert shorts.output_title == "YouTube · Shorts · Ella YT"
-    # The same output again is the existing one, not a duplicate.
-    assert add_content_channel(post, youtube.pk, user, "short_form").pk == shorts.pk
-    with pytest.raises(IntegrityError), transaction.atomic():
-        PlatformPost.objects.create(post=post, social_account=youtube, output_format="short_form")
-    assert post.platform_posts.count() == 2
+    second = add_content_channel(post, youtube.pk, user, "short_form")
+    third = add_content_channel(post, youtube.pk, user, "short_form")
+    shorts.refresh_from_db()
+    assert len({shorts.pk, second.pk, third.pk}) == 3
+    assert [row.display_name for row in (shorts, second, third)] == ["Shorts 1", "Shorts 2", "Shorts 3"]
+    assert video.display_name == "Video"
 
 
 def test_a_format_the_channel_does_not_offer_is_refused(workspace, user, youtube):
@@ -273,11 +273,11 @@ def test_caption_autosave_writes_only_its_output(client, two_outputs, user):
     assert video.platform_specific_caption in (None, "")
 
 
-def test_output_tags_offer_missing_formats_and_add_one(client, workspace, user, youtube, instagram):
+def test_output_tags_offer_available_formats_including_existing_ones(client, workspace, user, youtube, instagram):
     post = create_content(workspace, "Tags", user, social_account_ids=[youtube.pk])
     values = [option["value"] for option in addable_outputs(post)]
     assert f"{youtube.pk}:short_form" in values
-    assert f"{youtube.pk}:long_form" not in values
+    assert f"{youtube.pk}:long_form" in values
     assert f"{instagram.pk}:story" in values
     client.force_login(user)
     response = client.post(
@@ -399,13 +399,13 @@ def test_shotlist_has_one_list_per_format(client, two_outputs, user):
     client.force_login(user)
     response = _tab(client, post, "shotlist")
     html = response.content.decode()
-    assert 'data-shotlist-format="short_form"' in html
+    assert f'data-shotlist-format="{shorts.pk}"' in html
     assert "Wide establishing shot" in html and "Vertical hook" not in html
     response = _tab(client, post, "shotlist", format="short_form")
     html = response.content.decode()
     assert "Vertical hook" in html and "Wide establishing shot" not in html
-    assert 'data-shotlist-format="short_form" aria-current="page">Short form' in html
-    assert 'aria-label="Shotlist items · Short form"' in html
+    assert f'data-shotlist-format="{shorts.pk}" aria-current="page">YouTube · Shorts · Ella YT' in html
+    assert 'aria-label="Shotlist items · YouTube · Shorts · Ella YT"' in html
     # The thumbnail item (no format) shows in the first list only.
     assert "Thumbnail photo" not in html
     assert short_item.output_format == "short_form"
@@ -446,14 +446,22 @@ def test_first_output_takes_the_shotlist_written_before_it(workspace, user, inst
     assert item.output_format == "short_form"  # stays with its format when another one comes first
 
 
-def test_script_offers_a_section_per_format(client, two_outputs, user, workspace, youtube):
+def test_script_lists_every_output_by_id_even_a_single_one(client, two_outputs, user, workspace, youtube):
+    import json
+    import re
+
     post, video, shorts = two_outputs
     client.force_login(user)
+    extra = add_content_channel(post, youtube.pk, user, "short_form")
     html = _tab(client, post, "script").content.decode()
-    assert 'data-script-section="Long form"' in html
-    assert 'data-script-section="Short form"' in html
+    data = re.search(r'<script id="script-output-data" type="application/json">(.*?)</script>', html).group(1)
+    assert [(row["id"], row["label"]) for row in json.loads(data)] == [
+        (str(video.pk), "YouTube · Video · Ella YT"),
+        (str(shorts.pk), "YouTube · Shorts 1 · Ella YT"),
+        (str(extra.pk), "YouTube · Shorts 2 · Ella YT"),
+    ]
     single = create_content(workspace, "One format", user, social_account_ids=[youtube.pk])
-    assert "data-script-section" not in _tab(client, single, "script").content.decode()
+    assert str(single.platform_posts.get().pk) in _tab(client, single, "script").content.decode()
 
 
 # ---------------------------------------------------------------------------
@@ -666,25 +674,25 @@ def test_r3_composer_refuses_to_queue_two_outputs_of_a_channel(client, workspace
     response = _composer_save(client, workspace, post, custom, action)
 
     assert response.status_code == 400
-    assert "cannot tell them apart" in response.json()["errors"]["queue"]
+    assert "Choose which output to plan" in response.json()["errors"]["queue"]
     assert not QueueEntry.objects.exists()
     assert set(post.platform_posts.values_list("status", "scheduled_at")) == {("draft", None)}
 
 
-def test_r3_a_queued_channel_does_not_take_a_second_output(workspace, user, queued_channel):
-    from django.core.exceptions import ValidationError
-
+def test_a_queued_channel_accepts_a_second_output_without_moving_its_first(workspace, user, queued_channel):
     from apps.calendar.models import QueueEntry
+    from apps.calendar.services import add_to_queue
 
-    custom, queue = queued_channel
-    post = create_content(workspace, "Queued", user, social_account_ids=[custom.pk])
-    entry = QueueEntry.objects.create(queue=queue, post=post, position=0)
+    account, queue = queued_channel
+    post = create_content(workspace, "Already queued", user, social_account_ids=[account.pk])
+    first = post.platform_posts.get()
+    entry = add_to_queue(post, queue)
+    second = add_content_channel(post, account.pk, user, first.output_format)
+    second_entry = add_to_queue(post, queue, output=second)
 
-    with pytest.raises(ValidationError, match="posting queue"):
-        add_content_channel(post, custom.pk, user, "story")
-
-    assert post.platform_posts.count() == 1
-    assert QueueEntry.objects.filter(pk=entry.pk).exists()
+    assert QueueEntry.objects.get(pk=entry.pk).platform_post_id == first.pk
+    assert second_entry.platform_post_id == second.pk
+    assert entry.assigned_slot_datetime < second_entry.assigned_slot_datetime
 
 
 def _ambiguous_entry(workspace, user, queue):

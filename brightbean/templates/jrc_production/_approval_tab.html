@@ -18,7 +18,7 @@ for that output and "Approve all" for every output waiting for this member. Conc
 <article class="rounded-xl border border-stone-200 p-4 sm:p-5" aria-labelledby="approval-output-title" data-approval-output="{{ panel.output.pk }}">
     <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <h3 id="approval-output-title" class="min-w-0 break-words font-semibold text-stone-900">{% include "jrc_channels/icon.html" with account=panel.output.social_account %} {{ panel.output.output_title }}</h3>
-        <span class="w-fit rounded-full {% if panel.can_approve %}bg-accent-100 text-accent-900{% else %}bg-stone-100 text-stone-700{% endif %} px-3 py-1 text-xs font-medium" data-approval-output-status>{{ panel.status_text|default:panel.output.get_status_display }}</span>
+        <span class="w-fit rounded-full {% if panel.can_approve or panel.can_request_changes %}bg-accent-100 text-accent-900{% else %}bg-stone-100 text-stone-700{% endif %} px-3 py-1 text-xs font-medium" data-approval-output-status>{{ panel.status_text|default:panel.output.get_status_display }}</span>
     </div>
 
     <section class="mt-4" aria-label="Content for {{ panel.output.output_title }}" data-approval-content>
@@ -71,8 +71,12 @@ for that output and "Approve all" for every output waiting for this member. Conc
     {% if panel.can_approve or panel.can_request_changes %}
     <section class="mt-5 rounded-xl border border-accent-200 bg-accent-50/50 p-4 sm:p-5" aria-label="Your decision on {{ panel.output.output_title }}" data-approval-decision>
         <h4 class="font-semibold text-stone-900">Your decision</h4>
-        <p class="mt-1 text-sm text-stone-600">{% if panel.on_behalf %}It is the client's turn. As an owner or admin of the organization you can approve this output on behalf of the client; the history records it so.{% elif approval_two_stage and not is_client %}This is the team's check. The client approves after you.{% else %}Approve this output as it is, or tell the team what to change.{% endif %}</p>
-        <div class="mt-4 grid gap-4{% if panel.can_request_changes %} md:grid-cols-2{% endif %}">
+        {% if panel.on_behalf %}
+        <p class="mt-1 text-sm text-stone-600">It is the client's turn. As an owner or admin of the organization you can approve this output on behalf of the client; the history records it so.</p>
+        {% elif approval_two_stage and not is_client and panel.can_approve %}
+        <p class="mt-1 text-sm text-stone-600">This is the team's check. The client approves after you.</p>
+        {% endif %}
+        <div class="mt-4 grid gap-4{% if panel.can_approve and panel.can_request_changes %} md:grid-cols-2{% endif %}">
             {% if panel.can_approve %}
             <form method="post" action="{% url 'jrc_production:approval_decision' workspace_id=workspace.id post_id=post.id %}"{% if panel.on_behalf %} data-jrc-confirm="Approve {{ panel.output.output_title }} on behalf of the client? The decision will be recorded under your name."{% endif %}>
                 {% csrf_token %}

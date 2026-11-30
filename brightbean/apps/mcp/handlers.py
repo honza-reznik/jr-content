@@ -26,8 +26,9 @@ from apps.analytics.api_builders import build_account_analytics, build_post_anal
 from apps.api.limits import check_platform_quota
 from apps.api.pagination import decode_offset_cursor, encode_offset_cursor
 from apps.api.schemas import PostResponse
+from apps.composer.managers import prefetch_labeled_outputs
 from apps.composer.models import PlatformPost, Post
-from apps.composer.services import copies_to_schedule, create_post, transition_platform_post
+from apps.composer.services import copies_to_schedule, create_post, lock_copies, transition_platform_post
 from apps.inbox.models import InboxMessage, InboxReply
 from apps.inbox.services import (
     ReplyStateError,
@@ -190,7 +191,7 @@ def _get_post_for_key(api_key, post_id_str: str) -> Post:
     """
     post_id = _parse_uuid(post_id_str, "post_id")
     try:
-        return _visible_posts_qs(api_key).prefetch_related("platform_posts__social_account").get(id=post_id)
+        return _visible_posts_qs(api_key).prefetch_related(prefetch_labeled_outputs()).get(id=post_id)
     except Post.DoesNotExist as exc:
         raise JsonRpcError(INVALID_PARAMS, "Post not found") from exc
 
@@ -223,7 +224,7 @@ def _content_post(context: dict[str, Any], post_id: str) -> Post:
         return (
             _visible_posts_qs(context["api_key"])
             .select_related("workspace")
-            .prefetch_related("platform_posts__social_account")
+            .prefetch_related(prefetch_labeled_outputs())
             .get(pk=post_id)
         )
     except Post.DoesNotExist as exc:
@@ -255,6 +256,42 @@ def _content_membership(post: Post, context: dict[str, Any]):
     except PermissionDenied as exc:
         raise _content_error(str(exc), 403) from exc
     return _KeyMembership(membership, context["membership"].effective_permissions)
+
+
+def _change_output(args: dict, context: dict[str, Any]) -> dict:
+    from django.core.exceptions import PermissionDenied, ValidationError
+    from django.db import transaction
+    from django.http import Http404
+
+    from apps.jrc_production.services import add_content_channel, can_manage_channels, rename_output
+
+    _require_perm(context, "create_posts")
+    api_key = context["api_key"]
+    post_id = _parse_uuid(args["post_id"], "post_id")
+    try:
+        with transaction.atomic():
+            post = Post.objects.select_for_update().filter(pk=post_id, workspace_id=api_key.workspace_id).first()
+            allowed = {account.pk for account in api_key.social_accounts.all()}
+            if post is None or not allowed or post.platform_posts.exclude(social_account_id__in=allowed).exists():
+                raise _content_error("Post not found", 404)
+            membership = _content_membership(post, context)
+            if not can_manage_channels(post, membership):
+                raise _content_error("You cannot change channels for this content.", 403)
+            if "platform_post_id" in args:
+                variant = _output_for_key(post, args["platform_post_id"], context)
+                output = rename_output(post, variant.pk, api_key.issued_by, args["name"], membership=membership)
+            else:
+                account_id = _parse_uuid(args["social_account_id"], "social_account_id")
+                if account_id not in allowed:
+                    raise _content_error("SocialAccount is not in this key's allowlist.", 403)
+                output = add_content_channel(post, account_id, api_key.issued_by, args.get("output_format", ""))
+            return _wrap_text({"output_id": str(output.pk), **_serialize_post(post, context)})
+    except Http404 as exc:
+        raise _content_error("Output not found.", 404) from exc
+    except PermissionDenied as exc:
+        raise _content_error(str(exc), 403) from exc
+    except ValidationError as exc:
+        raise _content_error(" ".join(exc.messages), 422) from exc
 
 
 def _get_script(args: dict, context: dict[str, Any], kind: str = "script") -> dict:
@@ -295,6 +332,11 @@ def _save_script(args: dict, context: dict[str, Any], kind: str = "script") -> d
     post = _content_post(context, args["post_id"])
     _content_editable(post, context)
     base_id = _parse_uuid(args["base_version"], "base_version") if args.get("base_version") else None
+    output_headings = (
+        {int(index): _parse_uuid(output_id, "output_headings") for index, output_id in args["output_headings"].items()}
+        if "output_headings" in args
+        else None
+    )
     actor = context["api_key"].issued_by
     try:
         with transaction.atomic():
@@ -303,7 +345,9 @@ def _save_script(args: dict, context: dict[str, Any], kind: str = "script") -> d
             if document is None:
                 if base_id is not None:
                     raise text_services.ConflictError(f"The {kind} has no saved version yet. Reload the text.")
-                text_services.create_document(post.pk, actor, kind=kind, markdown=args["markdown"], source="mcp")
+                text_services.create_document(
+                    post.pk, actor, kind=kind, markdown=args["markdown"], source="mcp", output_headings=output_headings
+                )
                 status = 201
             else:
                 base = document.versions.filter(pk=base_id, state=TextVersion.State.FINAL).first() if base_id else None
@@ -313,7 +357,9 @@ def _save_script(args: dict, context: dict[str, Any], kind: str = "script") -> d
                     draft = text_services.start_draft(document.pk, actor, source="mcp")
                 else:
                     draft = text_services.edit(base.pk, actor, source="mcp")
-                saved = text_services.save(draft.pk, actor, expected_revision=0, markdown=args["markdown"])
+                saved = text_services.save(
+                    draft.pk, actor, expected_revision=0, markdown=args["markdown"], output_headings=output_headings
+                )
                 status = 200 if base is not None and saved.pk == base.pk else 201
     except text_services.ConflictError as exc:
         raise _content_error(str(exc), 409) from exc
@@ -325,10 +371,10 @@ def _save_script(args: dict, context: dict[str, Any], kind: str = "script") -> d
     return _wrap_text({**result.model_dump(mode="json"), "status": status})
 
 
-def _caption_for_key(post: Post, platform_post_id: str, context: dict[str, Any]):
+def _output_for_key(post: Post, platform_post_id: str, context: dict[str, Any]):
     from django.http import Http404
 
-    from apps.api.routers.content import _caption_response, _channel_enabled
+    from apps.api.routers.content import _channel_enabled
     from apps.composer.models import PlatformPost
 
     variant_id = _parse_uuid(platform_post_id, "platform_post_id")
@@ -338,6 +384,13 @@ def _caption_for_key(post: Post, platform_post_id: str, context: dict[str, Any])
     )
     if variant is None or variant.social_account_id not in allowed or not _channel_enabled(variant.social_account):
         raise Http404
+    return variant
+
+
+def _caption_for_key(post: Post, platform_post_id: str, context: dict[str, Any]):
+    from apps.api.routers.content import _caption_response
+
+    variant = _output_for_key(post, platform_post_id, context)
     return variant, _caption_response(post, variant, _content_membership(post, context))
 
 
@@ -392,7 +445,10 @@ def _list_comments(args: dict, context: dict[str, Any]) -> dict:
     from apps.approvals import comments as comment_services
 
     post = _content_post(context, args["post_id"])
-    comments = comment_services.get_comments_for_post(post, context["api_key"].issued_by)
+    key = context["api_key"]
+    comments = comment_services.get_comments_for_post(
+        post, key.issued_by, allowed_account_ids=set(key.social_accounts.values_list("pk", flat=True))
+    )
     return _wrap_text([_comment_info(comment).model_dump(mode="json") for comment in comments])
 
 
@@ -405,7 +461,12 @@ def _get_comment_version(args: dict, context: dict[str, Any]) -> dict:
     if comment is None:
         raise _content_error("Comment not found.", 404)
     try:
-        return _wrap_text(comment_services.read_comment_version(comment, context["api_key"].issued_by))
+        key = context["api_key"]
+        return _wrap_text(
+            comment_services.read_comment_version(
+                comment, key.issued_by, allowed_account_ids=set(key.social_accounts.values_list("pk", flat=True))
+            )
+        )
     except (PermissionError, ValueError) as exc:
         raise _content_error(str(exc), 404) from exc
 
@@ -420,16 +481,18 @@ def _add_comment(args: dict, context: dict[str, Any]) -> dict:
     if not body:
         raise _content_error("Write a comment before sending it.", 422)
     parent_id = _parse_uuid(args["parent_id"], "parent_id") if args.get("parent_id") else None
+    key = context["api_key"]
     try:
         comment = comment_services.create_comment(
             post=post,
-            author=context["api_key"].issued_by,
+            author=key.issued_by,
             body=body,
             visibility=args.get("visibility"),
             parent_id=parent_id,
             text_version_id=args.get("text_version_id"),
             shotlist_version_id=args.get("shotlist_version_id"),
             version_revision=args.get("version_revision"),
+            allowed_account_ids=set(key.social_accounts.values_list("pk", flat=True)),
         )
     except PermissionError as exc:
         raise _content_error(str(exc), 403) from exc
@@ -451,8 +514,42 @@ def _register_content_tools() -> None:
     platform_post_id = {
         "type": "string",
         "format": "uuid",
-        "description": "ID kopie pro konkrétní kanál z `jrc_get_caption` nebo REST API.",
+        "description": "ID konkrétního výstupu z `get_post` nebo REST API.",
     }
+    register_tool(
+        Tool(
+            name="jrc_add_output",
+            description="Přidá nový výstup k rozpracovanému obsahu. Stejný formát lze přidat víckrát.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "post_id": post_id,
+                    "social_account_id": {"type": "string", "format": "uuid"},
+                    "output_format": {"type": "string", "maxLength": 40},
+                },
+                "required": ["post_id", "social_account_id"],
+                "additionalProperties": False,
+            },
+            handler=_change_output,
+        )
+    )
+    register_tool(
+        Tool(
+            name="jrc_rename_output",
+            description="Přejmenuje konkrétní výstup. Prázdný název obnoví automatické pojmenování.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "post_id": post_id,
+                    "platform_post_id": platform_post_id,
+                    "name": {"type": "string", "maxLength": 100},
+                },
+                "required": ["post_id", "platform_post_id", "name"],
+                "additionalProperties": False,
+            },
+            handler=_change_output,
+        )
+    )
     register_tool(
         Tool(
             name="jrc_get_script",
@@ -476,6 +573,13 @@ def _register_content_tools() -> None:
                 "properties": {
                     "post_id": post_id,
                     "markdown": {"type": "string", "maxLength": 1000000},
+                    "output_headings": {
+                        "type": "object",
+                        "propertyNames": {"pattern": "^(0|[1-9][0-9]{0,6})$"},
+                        "additionalProperties": {"type": "string", "format": "uuid"},
+                        "description": "Mapa indexu nadpisu první úrovně struktury dokumentu (od 0) na ID výstupu. "
+                        "Při přesunu sekce přesuň i její ID. Povinné při změně scénáře s výstupy.",
+                    },
                     "base_version": {
                         "type": ["string", "null"],
                         "format": "uuid",
@@ -898,7 +1002,7 @@ def _list_posts(args: dict, context: dict[str, Any]) -> dict:
     # The allowlist lives in the queryset (see ``_visible_posts_qs``), so paging
     # is over posts this key can actually see — no scan cap, nothing silently
     # dropped. ``id`` tiebreaks ``-created_at`` to keep offsets stable.
-    qs = _visible_posts_qs(api_key).prefetch_related("platform_posts__social_account")
+    qs = _visible_posts_qs(api_key).prefetch_related(prefetch_labeled_outputs())
     if status:
         qs = qs.filter(Exists(PlatformPost.objects.filter(post_id=OuterRef("pk"), status=status)))
     qs = qs.order_by("-created_at", "id")
@@ -1026,7 +1130,11 @@ def _schedule_draft(args: dict, context: dict[str, Any]) -> dict:
     later" via pure MCP forced clients to recreate the post or fall back
     to REST for the one transition.
     """
+    from django.core.exceptions import PermissionDenied
     from django.db import transaction
+
+    from apps.members.access import effective_workspace_membership
+    from apps.members.permissions import require_output_date_change
 
     _require_perm(context, "create_posts")
     # Same permission contract as the REST route: pushing a post into
@@ -1041,28 +1149,30 @@ def _schedule_draft(args: dict, context: dict[str, Any]) -> dict:
     api_key = context["api_key"]
     post = _get_post_for_key(api_key, args["post_id"])
     _require_post_edit(context, post)
-    # Drafts and approved copies, as REST and the composer (P1-B32).
-    drafts = copies_to_schedule(post)
-    if not drafts:
-        raise JsonRpcError(INVALID_PARAMS, "No draft or approved platform posts to schedule")
-
-    # Per-platform 24h quota check, one per child, BEFORE we mutate
-    # anything — over-quota fails the whole call with no partial commit.
-    for pp in drafts:
-        try:
-            check_platform_quota(pp.social_account)
-        except HttpError as exc:
-            raise JsonRpcError(
-                INVALID_PARAMS,
-                f"Per-platform daily quota reached for {pp.social_account.platform}: {exc.message}",
-            ) from exc
-
     # Wrap the per-child loop in a single outer atomic — same reasoning
     # as ``cancel_post``: a mid-loop ValueError (concurrent admin
     # transition, state-machine rejection on a later child, workspace
     # approval-mode rejection from ``transition_platform_post``) rolls
     # back any earlier ``scheduled`` commits.
     with transaction.atomic():
+        lock_copies([post.pk])
+        post = _get_post_for_key(api_key, args["post_id"])
+        _require_post_edit(context, post)
+        drafts = copies_to_schedule(post)
+        if not drafts:
+            raise JsonRpcError(INVALID_PARAMS, "No draft or approved platform posts to schedule")
+        membership = effective_workspace_membership(api_key.issued_by, post.workspace)
+        for pp in drafts:
+            try:
+                require_output_date_change(membership, pp, scheduled_at)
+                check_platform_quota(pp.social_account)
+            except PermissionDenied as exc:
+                raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+            except HttpError as exc:
+                raise JsonRpcError(
+                    INVALID_PARAMS,
+                    f"Per-platform daily quota reached for {pp.social_account.platform}: {exc.message}",
+                ) from exc
         for pp in drafts:
             try:
                 transition_platform_post(pp, "scheduled", scheduled_at=scheduled_at, membership=context["membership"])

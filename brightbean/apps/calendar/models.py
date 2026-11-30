@@ -119,6 +119,10 @@ class QueueEntry(models.Model):
         on_delete=models.CASCADE,
         related_name="queue_entries",
     )
+    platform_post = models.ForeignKey(
+        "composer.PlatformPost", on_delete=models.CASCADE, null=True, blank=True, related_name="queue_entries"
+    )
+    needs_output_resolution = models.BooleanField(default=False)
     position = models.PositiveIntegerField(default=0)
     assigned_slot_datetime = models.DateTimeField(
         null=True,
@@ -131,7 +135,12 @@ class QueueEntry(models.Model):
     class Meta:
         db_table = "calendar_queue_entry"
         ordering = ["position"]
-        unique_together = [("queue", "post")]
+        constraints = [
+            models.UniqueConstraint(fields=["queue", "platform_post"], name="queue_entry_output"),
+            models.UniqueConstraint(
+                fields=["queue", "post"], condition=models.Q(platform_post__isnull=True), name="queue_entry_legacy_post"
+            ),
+        ]
 
     def __str__(self):
         return f"QueueEntry(pos={self.position}): {self.post_id} in {self.queue.name}"

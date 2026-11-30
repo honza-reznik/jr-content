@@ -17,6 +17,7 @@ Context: organization, overview_tab ("board" | "calendar").{% endcomment %}
   <nav class="overview-tabs" aria-label="Admin overview">
     <a href="{% url 'jrc_production:overview_board' %}"{% if overview_tab == "board" %} aria-current="page"{% endif %}>Board</a>
     <a href="{% url 'organizations:cross_workspace_calendar' %}"{% if overview_tab == "calendar" %} aria-current="page"{% endif %}>Calendar</a>
+    <a href="{% url 'members:permissions' org_id=organization.pk %}">Permissions</a>
   </nav>
   <p class="overview-note">Read only. Only organization owners and admins see this overview. To work on content, open it in its client (you need to be a member there).</p>
 </header>

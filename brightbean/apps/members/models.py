@@ -72,6 +72,7 @@ class WorkspaceMembership(models.Model):
         related_name="memberships",
     )
     added_at = models.DateTimeField(auto_now_add=True)
+    last_active_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = "members_workspace_membership"
@@ -87,9 +88,9 @@ class WorkspaceMembership(models.Model):
     @property
     def effective_permissions(self):
         """Return the effective permission dict for this membership."""
-        if self.custom_role:
-            return self.custom_role.permissions
-        return BUILTIN_ROLE_PERMISSIONS.get(self.workspace_role, {})
+        from .permission_policy import membership_permissions
+
+        return membership_permissions(self)
 
 
 class OrgAccessMembership(WorkspaceMembership):
@@ -140,6 +141,9 @@ class CustomRole(models.Model):
         related_name="custom_roles",
     )
     name = models.CharField(max_length=100)
+    # Existing roles retain each assignment's workspace role. New roles have
+    # an explicit workflow audience, independent of their action grants.
+    base_role = models.CharField(max_length=20, choices=WorkspaceMembership.WorkspaceRole.choices, blank=True)
     permissions = models.JSONField(
         default=dict,
         help_text="Permission keys mapped to booleans",
@@ -155,6 +159,22 @@ class CustomRole(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.organization.name})"
+
+
+class RolePermissionPolicy(models.Model):
+    organization = models.OneToOneField("organizations.Organization", on_delete=models.CASCADE)
+    overrides = models.JSONField(default=dict)
+    revision = models.UUIDField(default=uuid.uuid4, editable=False)
+
+
+class PermissionChange(models.Model):
+    organization = models.ForeignKey("organizations.Organization", on_delete=models.CASCADE)
+    workspace = models.ForeignKey("workspaces.Workspace", on_delete=models.SET_NULL, null=True, blank=True)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
+    actor_email = models.EmailField()
+    action = models.CharField(max_length=40)
+    details = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
 
 def _generate_invitation_token():

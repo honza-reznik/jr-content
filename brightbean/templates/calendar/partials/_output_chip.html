@@ -28,7 +28,7 @@
             <video src="{{ first_media.media_asset.file.url }}#t=0.5" class="calendar-output-thumb" muted preload="metadata"></video>
             {% endif %}
             {% endwith %}
-            <span class="calendar-format-label">{% if pp.social_account %}{{ pp.format_name }}{% else %}No channel{% endif %}</span>
+            <span class="calendar-format-label">{% if pp.social_account %}{{ pp.display_name }}{% else %}No channel{% endif %}</span>
             {% if count %}<span class="calendar-item-count" data-calendar-item-count title="{{ count }} item{{ count|pluralize }}" aria-label="{{ count }} item{{ count|pluralize }}"><svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" aria-hidden="true"><rect x="4" y="1.5" width="6.5" height="6.5" rx="1"/><path d="M2 4v5a1 1 0 0 0 1 1h5"/></svg>{{ count }}</span>{% endif %}
         </span>
         <span class="calendar-output-summary">
