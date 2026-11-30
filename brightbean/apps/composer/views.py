@@ -171,7 +171,7 @@ def _caption_selection_error(request, post):
         )
     if deselected:
         blocker = content_delete_blocker(
-            getattr(request, "workspace_membership", None), post, deselected, move_to_trash=True
+            getattr(request, "workspace_membership", None), post, deselected, move_to_trash=True, require_edit=True
         )
         if blocker:
             return f"Not saved: removing a channel moves it to Trash. {blocker}"
@@ -2897,7 +2897,9 @@ def post_delete(request, workspace_id, post_id):
         copies = list(post.platform_posts.filter(social_account_id=account_id))
         if not copies:
             raise Http404
-        blocker = content_delete_blocker(request.workspace_membership, post, copies, move_to_trash=True)
+        blocker = content_delete_blocker(
+            request.workspace_membership, post, copies, move_to_trash=True, require_edit=True
+        )
         if blocker:
             return _deletion_forbidden(request, blocker)
         blocked = [copy for copy in copies if channel_removal_blocker(copy)]

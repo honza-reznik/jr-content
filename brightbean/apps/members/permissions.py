@@ -114,7 +114,7 @@ def can_move_to_trash(post, membership):
     return _can_change_trash(membership, post, "move_to_trash")
 
 
-def content_delete_blocker(membership, post, copies, *, move_to_trash=False):
+def content_delete_blocker(membership, post, copies, *, move_to_trash=False, require_edit=False):
     """Why this member may not delete ``copies`` (channel copies of ``post``, or all of them with the content), or "".
 
     A reversible move uses the Trash permission. Legacy composer channel removal
@@ -123,10 +123,9 @@ def content_delete_blocker(membership, post, copies, *, move_to_trash=False):
     """
     if not membership:
         return "You cannot delete this content."
-    if move_to_trash:
-        if not can_move_to_trash(post, membership):
-            return "You cannot delete this content."
-    else:
+    if move_to_trash and not can_move_to_trash(post, membership):
+        return "You cannot delete this content."
+    if require_edit or not move_to_trash:
         if membership.workspace_role in {"client", "viewer"}:
             return "You cannot delete this content."
         user = getattr(membership, "user", None)

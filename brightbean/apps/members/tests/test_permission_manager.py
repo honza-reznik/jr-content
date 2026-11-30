@@ -642,11 +642,12 @@ def test_resending_and_revoking_a_workspace_invitation_audits_the_state(organiza
     settings.INVITE_RESEND_COOLDOWN_SECONDS = 0
     person = user("admin", organization, org_role="admin")
     admin = browser(person)
+    org_header = {"X-JRC-Organization-Id": str(organization.pk)}
     email = "invitee@example.invalid"
     assert admin.post(users_url(workspace), {"action": "invite", "email": email, "role": "viewer"}).status_code == 302
     invitation = Invitation.objects.get(email=email)
     token, expiry = invitation.token, invitation.expires_at
-    assert admin.post(reverse("members:resend_invite", args=[invitation.pk])).status_code == 302
+    assert admin.post(reverse("members:resend_invite", args=[invitation.pk]), headers=org_header).status_code == 302
     invitation.refresh_from_db()
     assert invitation.token != token
     resent = PermissionChange.objects.get(action="workspace_invite_resent", workspace=workspace, actor=person)
@@ -657,7 +658,7 @@ def test_resending_and_revoking_a_workspace_invitation_audits_the_state(organiza
         "after": {"expires_at": invitation.expires_at.isoformat(), "send_count": 2},
     }
     expiry = invitation.expires_at
-    assert admin.post(reverse("members:revoke_invite", args=[invitation.pk])).status_code == 302
+    assert admin.post(reverse("members:revoke_invite", args=[invitation.pk]), headers=org_header).status_code == 302
     invitation.refresh_from_db()
     assert invitation.is_expired
     revoked = PermissionChange.objects.get(action="workspace_invite_revoked", workspace=workspace, actor=person)
@@ -703,8 +704,10 @@ def test_composer_moves_output_to_trash_only_with_trash_permission(organization,
     assert PlatformPost.all_objects.get(pk=output.pk).trashed_at is not None
 
 
-@pytest.mark.parametrize("route", ["approvals:request_changes", "composer:transition_platform_post"])
-def test_legacy_request_changes_does_not_require_approve_permission(organization, workspace, route):
+@pytest.mark.parametrize(
+    ("route", "success_status"), [("approvals:request_changes", 204), ("composer:transition_platform_post", 200)]
+)
+def test_legacy_request_changes_does_not_require_approve_permission(organization, workspace, route, success_status):
     actor = user("manager", organization, workspace, "manager")
     manager = browser(actor)
     workspace.approval_workflow_mode = "required_internal"
@@ -722,7 +725,7 @@ def test_legacy_request_changes_does_not_require_approve_permission(organization
     assert manager.post(url, payload).status_code == 403
     policy.overrides = {"manager": {"approve_posts": False, "request_changes": True}}
     policy.save(update_fields=["overrides"])
-    assert manager.post(url, payload).status_code == 200
+    assert manager.post(url, payload).status_code == success_status
     output.refresh_from_db()
     assert output.status == "changes_requested"
 
