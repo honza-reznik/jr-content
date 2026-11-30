@@ -85,12 +85,12 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                         <h3 id="publish-channel-{{ forloop.counter }}" class="font-semibold text-stone-900">{% include "jrc_channels/icon.html" with account=item.variant.social_account %} {{ item.label }}</h3>
                         {% if item.published %}<span class="w-fit rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-800">Published manually</span>{% else %}<span class="w-fit rounded-full bg-stone-100 px-3 py-1 text-xs font-medium text-stone-700">{{ item.variant.get_status_display }}</span>{% endif %}
                     </div>
-                    <p class="mt-3 text-xs font-medium uppercase tracking-wide text-stone-500">{% if item.proposed_date %}Proposed publication{% else %}Scheduled publication{% endif %}</p>
+                    <p class="mt-3 text-xs font-medium uppercase tracking-wide text-stone-500">{% if item.published %}Actual publication{% elif item.proposed_date %}Proposed publication{% else %}Scheduled publication{% endif %}</p>
                     {% if item.date_error %}<p role="alert" class="text-sm text-red-700">{{ item.date_error }}</p>{% endif %}
                     <p class="mt-1 text-sm text-stone-800">{% if item.scheduled_label %}{{ item.scheduled_label }}{% else %}No date or time scheduled{% endif %}</p>
                     {% if item.can_schedule %}
                     <details class="mt-3" id="publication-date-{{ item.variant.pk }}" {% if item.date_open %}open{% endif %}>
-                        <summary class="cursor-pointer text-sm text-accent-700 underline">{% if item.scheduled_at %}Change date{% else %}Set date{% endif %}</summary>
+                        <summary class="cursor-pointer text-sm text-accent-700 underline">{% if item.published %}Correct publication date{% elif item.scheduled_at %}Change date{% else %}Set date{% endif %}</summary>
                         <form method="post" action="{{ detail_tab_query }}" class="mt-3 max-w-sm space-y-3">
                             {% csrf_token %}<input type="hidden" name="platform_post" value="{{ item.variant.pk }}">
                             <label for="{{ item.date_form.scheduled_at.id_for_label }}" class="block text-sm font-medium">Publication date and time ({{ workspace.effective_timezone }})</label>

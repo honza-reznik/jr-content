@@ -16,6 +16,7 @@ from django.db import transaction
 from django.db.models import Prefetch
 from django.http import Http404, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, render
+from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils.html import format_html
 from django.views.decorators.cache import never_cache
@@ -157,10 +158,11 @@ def trash_message(text, ticket):
         return text
     return format_html(
         '{} <button type="button" class="jrc-toast-action" data-jrc-trash-undo data-url="{}" data-token="{}">'
-        '<span aria-hidden="true" class="jrc-undo-icon">↶</span> Undo</button>',
+        "{}Undo</button>",
         text,
         ticket["url"],
         ticket["token"],
+        render_to_string("jrc_ui/partials/undo_icon.html"),
     )
 
 
