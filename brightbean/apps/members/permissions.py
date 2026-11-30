@@ -155,7 +155,7 @@ def can_publish_directly(membership):
     files (JR rule since F5-B07), but never plans them.
     """
     return bool(
-        membership
+        _active_workspace_member(membership)
         and membership.workspace_role != "viewer"
         and membership.effective_permissions.get("mark_published", False)
     )

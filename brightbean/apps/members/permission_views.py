@@ -60,7 +60,7 @@ def permission_matrix(request, org_id):
     pending_assignments = [
         assignment.get("custom_role_id")
         for invite in Invitation.objects.filter(
-            organization=organization, accepted_at__isnull=True, expires_at__gt=timezone.now()
+            organization=organization, accepted_at__isnull=True
         )
         for assignment in invite.workspace_assignments
     ]
@@ -137,6 +137,10 @@ def workspace_users(request, workspace_id):
     if not management.workspace_membership_manager(manager):
         raise PermissionDenied("You cannot manage users in this workspace.")
     workspace = manager.workspace
+    if str(workspace.pk) != str(workspace_id):
+        from django.http import Http404
+
+        raise Http404
     error = ""
     if request.method == "POST":
         action = request.POST.get("action")
@@ -196,6 +200,14 @@ def workspace_users(request, workspace_id):
         }
         for member in members
     ]
+    if manager.is_org_access:
+        implicit = OrgMembership.objects.filter(
+            organization=workspace.organization, org_role__in=FULL_ACCESS_ORG_ROLES
+        ).exclude(user_id__in=members.values("user_id")).select_related("user").order_by("user__name", "user__email")
+        rows.extend({
+            "member": member, "role_name": member.get_org_role_display(),
+            "protected": True, "org_access": True,
+        } for member in implicit)
     permissions = manager.effective_permissions if not workspace.is_archived else {}
     choices = management.role_choices(workspace.organization, manager)
     choice_labels = dict(choices)

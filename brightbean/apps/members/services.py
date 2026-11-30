@@ -93,7 +93,7 @@ WS_ROLE_LEVEL = {
 
 def _inviter_org_level(inviter, org):
     membership = OrgMembership.objects.filter(user=inviter, organization=org).first()
-    if not membership:
+    if not membership or not inviter.is_active:
         return 0
     return ORG_ROLE_LEVEL.get(membership.org_role, 0)
 
@@ -107,7 +107,7 @@ def _inviter_workspace_level(inviter, org, workspace_id):
     membership and has zero authority where they are not a member.
     """
     membership = effective_workspace_membership(inviter, workspace_id)
-    if membership is None or membership.workspace.organization_id != org.pk:
+    if membership is None or not inviter.is_active or membership.workspace.organization_id != org.pk:
         return 0
     return WS_ROLE_LEVEL.get(membership.workspace_role, 0)
 
@@ -260,22 +260,21 @@ def create_invitation(org, email, org_role, workspace_assignments, invited_by, *
         email=email,
         org_role=org_role,
         workspace_assignments=workspace_assignments,
-        invited_by=invited_by,
+        invited_by=effective_inviter,
         expires_at=timezone.now() + timedelta(days=INVITE_EXPIRY_DAYS),
         send_count=already_sent,
     )
-    if workspace is not None:
-        audit(
-            org,
-            effective_inviter,
-            "workspace_invited",
-            {
-                "invitation": str(invitation.pk),
-                "email": email,
-                "role": assignment.get("custom_role_id", base),
-            },
-            workspace=workspace,
-        )
+    _validated_invitation_assignments(invitation)
+    if workspace is None:
+        audit(org, effective_inviter, "org_invited", {
+            "invitation": str(invitation.pk), "email": email, "org_role": org_role,
+            "assignments": workspace_assignments,
+        })
+    for assignment in workspace_assignments:
+        audit(org, effective_inviter, "workspace_invited", {
+            "invitation": str(invitation.pk), "email": email,
+            "role": assignment.get("custom_role_id", assignment.get("role", "viewer")),
+        }, workspace=Workspace.objects.get(pk=assignment["workspace_id"], organization=org))
 
     if not _send_invite_email(invitation):
         # The invitation row is kept on purpose: it is valid, it shows up in the
@@ -328,6 +327,55 @@ def _check_org_invite_budget(org) -> None:
         )
 
 
+def _validated_invitation_assignments(invitation):
+    """Revalidate stored grants under the organization lock on accept and resend."""
+    from django.core.exceptions import PermissionDenied, ValidationError
+
+    from .permission_management import assignable_role, workspace_manager
+    from .permission_policy import builtin_overrides, builtin_permissions
+
+    inviter = invitation.invited_by
+    org = invitation.organization
+    unavailable = "This invitation is no longer available."
+    if inviter is None or not inviter.is_active:
+        raise ValueError(unavailable)
+    level = _inviter_org_level(inviter, org)
+    requested = ORG_ROLE_LEVEL.get(invitation.org_role, 0)
+    if not level or not requested or invitation.org_role == "owner" or (requested >= 2 and requested >= level):
+        raise ValueError(unavailable)
+    if not invitation.workspace_assignments and level < ORG_ROLE_LEVEL["admin"]:
+        raise ValueError(unavailable)
+    assignments = []
+    for assignment in invitation.workspace_assignments:
+        workspace = Workspace.objects.filter(pk=assignment["workspace_id"], organization=org, is_archived=False).first()
+        if workspace is None:
+            raise ValueError(unavailable)
+        role = assignment.get("role", "viewer")
+        custom = None
+        if assignment.get("workspace_invite"):
+            if invitation.org_role != "member":
+                raise ValueError(unavailable)
+            try:
+                manager = workspace_manager(inviter, workspace, "invite_workspace_users")
+                role, custom = assignable_role(manager, assignment.get("custom_role_id", role))
+            except (PermissionDenied, ValidationError) as exc:
+                raise ValueError(unavailable) from exc
+        else:
+            membership = effective_workspace_membership(inviter, workspace)
+            if (not membership or role not in WS_ROLE_LEVEL or assignment.get("custom_role_id")
+                or WS_ROLE_LEVEL[role] > _inviter_workspace_level(inviter, org, workspace.pk)):
+                raise ValueError(unavailable)
+            if not membership.is_org_access:
+                # Preserve the legacy manager-to-member flow, but never delegate new grants.
+                if membership.workspace_role != "manager" or membership.custom_role_id or role in {"owner", "manager"}:
+                    raise ValueError(unavailable)
+                grants = builtin_permissions(role, builtin_overrides(org.pk))
+                if any(granted and not membership.effective_permissions.get(key) for key, granted in grants.items()):
+                    raise ValueError(unavailable)
+        assignments.append((workspace, role, custom, bool(assignment.get("workspace_invite"))))
+    return assignments
+
+
 @transaction.atomic
 def accept_invitation(invitation, user, *, require_email_match=True):
     """Accept an invitation: create org + workspace memberships.
@@ -345,10 +393,9 @@ def accept_invitation(invitation, user, *, require_email_match=True):
         ValueError: If the invitation is expired, already accepted, or the
             user's email does not match (when require_email_match is True).
     """
-    from django.core.exceptions import PermissionDenied, ValidationError
     from django.http import Http404
 
-    from .permission_management import assignable_role, audit, lock_organization, workspace_manager
+    from .permission_management import audit, lock_organization
 
     try:
         lock_organization(invitation.organization_id)
@@ -364,28 +411,9 @@ def accept_invitation(invitation, user, *, require_email_match=True):
     if require_email_match and user.email.lower() != invitation.email.lower():
         raise ValueError("This invitation was sent to a different email address.")
 
-    assignments = []
-    for assignment in invitation.workspace_assignments:
-        workspace = Workspace.objects.filter(
-            pk=assignment["workspace_id"], organization=invitation.organization
-        ).first()
-        if workspace is None:
-            if assignment.get("workspace_invite"):
-                raise ValueError("This workspace is no longer available.")
-            continue
-        role = assignment.get("role", WorkspaceMembership.WorkspaceRole.VIEWER)
-        custom = None
-        if assignment.get("workspace_invite"):
-            if invitation.invited_by is None or invitation.invited_by_id == user.pk:
-                raise ValueError("This invitation is no longer available.")
-            try:
-                manager = workspace_manager(invitation.invited_by, workspace, "invite_workspace_users")
-                selection = assignment.get("custom_role_id", role)
-                base, custom = assignable_role(manager, selection)
-                role = base if custom else role
-            except (PermissionDenied, ValidationError) as exc:
-                raise ValueError("This invitation is no longer available.") from exc
-        assignments.append((workspace, role, custom, bool(assignment.get("workspace_invite"))))
+    if invitation.invited_by_id == user.pk:
+        raise ValueError("This invitation is no longer available.")
+    assignments = _validated_invitation_assignments(invitation)
 
     # Create org membership (skip if exists, e.g. user was already added)
     org_membership, created = OrgMembership.objects.get_or_create(
@@ -394,25 +422,29 @@ def accept_invitation(invitation, user, *, require_email_match=True):
         defaults={"org_role": invitation.org_role},
     )
 
+    if created or not any(a[3] for a in assignments):
+        audit(invitation.organization, user, "org_invite_accepted", {
+            "invitation": str(invitation.pk), "role": org_membership.org_role, "membership_added": created,
+        })
+
     # Create workspace memberships
-    for workspace, role, custom, workspace_invite in assignments:
+    for workspace, role, custom, _workspace_invite in assignments:
         membership, added = WorkspaceMembership.objects.get_or_create(
             user=user,
             workspace=workspace,
             defaults={"workspace_role": role, "custom_role": custom},
         )
-        if workspace_invite:
-            audit(
-                invitation.organization,
-                user,
-                "workspace_invite_accepted",
-                {
-                    "invitation": str(invitation.pk),
-                    "role": str(membership.custom_role_id or membership.workspace_role),
-                    "membership_added": added,
-                },
-                workspace=workspace,
-            )
+        audit(
+            invitation.organization,
+            user,
+            "workspace_invite_accepted",
+            {
+                "invitation": str(invitation.pk),
+                "role": str(membership.custom_role_id or membership.workspace_role),
+                "membership_added": added,
+            },
+            workspace=workspace,
+        )
 
     invitation.accepted_at = timezone.now()
     invitation.accepted_by = user
@@ -430,8 +462,10 @@ def _audit_workspace_invitation(invitation, actor, action, before, after):
     from .permission_management import audit
 
     workspace_ids = {a["workspace_id"] for a in invitation.workspace_assignments}
-    if actor is None or not workspace_ids:
-        return
+    if not workspace_ids or not any(a.get("workspace_invite") for a in invitation.workspace_assignments):
+        audit(invitation.organization, actor, action.replace("workspace_", "org_", 1), {
+            "invitation": str(invitation.pk), "email": invitation.email, "before": before, "after": after,
+        })
     for workspace in Workspace.objects.filter(organization=invitation.organization, pk__in=workspace_ids):
         audit(
             invitation.organization,
@@ -468,6 +502,7 @@ def resend_invitation(invitation, *, actor=None):
     invitation.refresh_from_db(from_queryset=Invitation.objects.select_for_update())
     if invitation.is_accepted:
         raise ValueError("This invitation has already been accepted.")
+    _validated_invitation_assignments(invitation)
     _ensure_can_accept(invitation.email)
 
     max_sends = getattr(settings, "INVITE_MAX_SENDS", 3)

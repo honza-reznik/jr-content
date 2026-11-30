@@ -25,7 +25,7 @@ PERMISSION_GROUPS = (
         (
             ("approve_posts", "Approve or reject content"),
             ("request_changes", "Request changes"),
-            ("publish_directly", "Schedule or publish directly"),
+            ("publish_directly", "Schedule or publish directly (team workflow)"),
             ("mark_published", "Mark as published and download final files"),
         ),
     ),
@@ -80,9 +80,10 @@ ACTION_SCOPES = {
     "mark_published": "publish_directly",
     "change_dates": "publish_directly",
 }
-# Actions the built-in client had by role before P2-B52, not through a key scope; a client's
-# API key keeps them as long as the matrix grants them (``complete_permissions``: client and not custom).
-CLIENT_ROLE_ACTIONS = frozenset({"create_content", "move_stage", "mark_published", "change_dates"})
+# Legacy client credentials were issued with approve_posts rather than create_posts.
+# Only the historically available content actions may use that explicit write scope;
+# publishing/date changes require a dedicated action grant or the normal publication scope.
+LEGACY_CLIENT_ACTION_SCOPES = {"create_content": "approve_posts", "move_stage": "approve_posts"}
 
 _request_overrides = ContextVar("request_role_policy_overrides", default=None)
 
@@ -129,20 +130,20 @@ def complete_permissions(role, grants, *, custom=False):
 def fixed_permission(role, key, *, custom=False):
     """The value an action always has for a role, or None when the matrix may change it.
 
-    The built-in owner always may do everything and the built-in viewer never changes content
+    The built-in owner always may do everything and the viewer audience never changes content
     (the workflow refuses it whatever the grant says). Workspace users are managed only by
     organization owners/admins and the built-in client role, so the user actions of every other
     role are off. Custom roles keep the audience of their assignment (before P2-B52 also owner or
-    viewer) and only the user actions are fixed for them.
+    viewer); workflow restrictions also apply to custom assignments.
     """
     if key in MEMBER_ACTIONS and (custom or role not in {"client", "owner"}):
         return False
-    if custom:
-        return None
-    if role == "owner":
+    if role == "owner" and not custom:
         return True
     if role == "viewer" and key in READ_ONLY_REFUSED:
         return False
+    if role == "client" and key == "publish_directly":
+        return False  # Clients mark manual publication; they do not schedule publisher jobs.
     return None
 
 

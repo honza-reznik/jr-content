@@ -6,7 +6,6 @@ from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.shortcuts import get_object_or_404
-from django.utils import timezone
 
 from apps.organizations.models import Organization
 from apps.workspaces.models import Workspace
@@ -16,6 +15,7 @@ from .models import CustomRole, Invitation, OrgMembership, PermissionChange, Rol
 from .permission_policy import (
     MATRIX_KEYS,
     builtin_permissions,
+    builtin_overrides,
     custom_audience,
     custom_permissions,
     default_permissions,
@@ -27,6 +27,13 @@ BUILTIN_ROLES = dict(WorkspaceMembership.WorkspaceRole.choices)
 # organization owners and admins hand out these roles or change people who have them (JRC-88).
 ADMIN_ROLES = frozenset({"owner", "manager"})
 CLIENT_ASSIGNABLE_ROLES = frozenset({"editor", "contributor", "viewer", "client"})
+# Only the original content workflow grants may be delegated beyond the client's own grants.
+# A matrix edit must never turn this exception into a new administrative capability.
+CLIENT_CONTENT_DELEGATION = frozenset({
+    "create_content", "create_posts", "edit_others_posts", "move_stage", "move_to_trash",
+    "restore_from_trash", "purge_trash", "approve_posts", "request_changes", "publish_directly",
+    "mark_published", "change_dates", "upload_media", "edit_media", "delete_media", "manage_media",
+})
 
 
 AUDIT_LABELS = {
@@ -38,6 +45,10 @@ AUDIT_LABELS = {
     "workspace_role_changed": "Workspace role changed",
     "workspace_member_removed": "User removed from workspace",
     "workspace_invited": "User invited",
+    "org_invited": "Organization invitation created",
+    "org_invite_accepted": "Organization invitation accepted",
+    "org_invite_resent": "Organization invitation resent",
+    "org_invite_revoked": "Organization invitation revoked",
     "workspace_invite_accepted": "Invitation accepted",
     "workspace_invite_resent": "Invitation resent",
     "workspace_invite_revoked": "Invitation revoked",
@@ -52,7 +63,7 @@ def audit(organization, actor, action, details, *, workspace=None):
         organization=organization,
         workspace=workspace,
         actor=actor,
-        actor_email=actor.email,
+        actor_email=actor.email if actor is not None else "",
         action=action,
         details=details,
     )
@@ -104,18 +115,24 @@ def workspace_manager(actor, workspace, action):
 def may_assign(manager, role, custom=None):
     """Whether ``manager`` may give somebody this role, or change somebody who has it.
 
-    The workspace client may assign specific built-in roles and custom roles whose
-    grants are a subset of their own. Admin and owner audiences are reserved.
+    The workspace client may delegate only their own grants plus baseline content
+    grants of the editor/contributor built-ins. Admin and owner audiences are reserved.
     """
     if manager.is_org_access:
         return True
     if custom is None:
-        return role in CLIENT_ASSIGNABLE_ROLES
-    if custom_audience(custom, role) in ADMIN_ROLES:
-        return False
-    grants = custom_permissions(custom, role)
+        if role not in CLIENT_ASSIGNABLE_ROLES:
+            return False
+        grants = builtin_permissions(role, builtin_overrides(manager.workspace.organization_id))
+        baseline = builtin_permissions(role, {}) if role in {"editor", "contributor"} else {}
+        exceptions = {key for key in CLIENT_CONTENT_DELEGATION if baseline.get(key)}
+    else:
+        if custom.organization_id != manager.workspace.organization_id or custom_audience(custom, role) in ADMIN_ROLES:
+            return False
+        grants = custom_permissions(custom, role)
+        exceptions = set()
     own = manager.effective_permissions
-    return all(own.get(key, False) for key, granted in grants.items() if granted)
+    return all(own.get(key, False) or key in exceptions for key, granted in grants.items() if granted)
 
 
 def role_choices(organization, manager=None, *, exclude=None):
@@ -170,11 +187,16 @@ def protected_target(membership, manager, admins):
     )
 
 
+def active_workspace_owners():
+    # Historical custom assignments with an owner audience do not guarantee owner rights.
+    return WorkspaceMembership.objects.filter(workspace_role="owner", custom_role__isnull=True, user__is_active=True)
+
+
 def ensure_workspace_owner_remains(membership, new_role=None):
     if (
         membership.workspace_role == "owner"
         and new_role != "owner"
-        and not WorkspaceMembership.objects.filter(workspace_id=membership.workspace_id, workspace_role="owner")
+        and not active_workspace_owners().filter(workspace_id=membership.workspace_id)
         .exclude(pk=membership.pk)
         .exists()
     ):
@@ -184,7 +206,7 @@ def ensure_workspace_owner_remains(membership, new_role=None):
 def ensure_organization_owner_remains(membership, message):
     if (
         membership.org_role == OrgMembership.OrgRole.OWNER
-        and not OrgMembership.objects.filter(organization_id=membership.organization_id, org_role="owner")
+        and not OrgMembership.objects.filter(organization_id=membership.organization_id, org_role="owner", user__is_active=True)
         .exclude(pk=membership.pk)
         .exists()
     ):
@@ -263,7 +285,7 @@ def pending_role_invitations(organization, custom_id):
     return [
         invite
         for invite in Invitation.objects.filter(
-            organization=organization, accepted_at__isnull=True, expires_at__gt=timezone.now()
+            organization=organization, accepted_at__isnull=True
         )
         if any(a.get("custom_role_id") == str(custom_id) for a in invite.workspace_assignments)
     ]
@@ -382,7 +404,7 @@ def _delete_role(organization, actor, custom, replacement):
             raise ValidationError("Choose a replacement role for users and pending invitations.")
         base, role = resolve_role(organization, replacement, allow_owner=False)
         owner_workspaces = assignments.filter(workspace_role="owner").values("workspace_id")
-        other_owners = WorkspaceMembership.objects.filter(workspace_role="owner").exclude(custom_role=custom)
+        other_owners = active_workspace_owners().exclude(custom_role=custom)
         if owner_workspaces.exclude(workspace_id__in=other_owners.values("workspace_id")).exists():
             raise ValidationError("The last workspace owner must keep their role.")
         workspace_ids = list(assignments.order_by("workspace_id").values_list("workspace_id", flat=True).distinct())

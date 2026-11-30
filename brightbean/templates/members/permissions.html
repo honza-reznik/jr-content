@@ -96,7 +96,7 @@
     {% if changes %}
       <ul class="permission-changes">
         {% for item in changes %}
-          {% with item.change as change %}<li><time datetime="{{ change.created_at|date:'c' }}">{{ change.created_at|date:"j M Y, H:i" }}</time> · {{ change.actor_email }} · {{ item.label }}{% if change.workspace %} · {{ change.workspace.name }}{% endif %}</li>{% endwith %}
+          {% with item.change as change %}<li><time datetime="{{ change.created_at|date:'c' }}">{{ change.created_at|date:"j M Y, H:i" }}</time> · {{ change.actor_email|default:"Unknown actor" }} · {{ item.label }}{% if change.workspace %} · {{ change.workspace.name }}{% endif %}<details><summary>Details</summary><pre style="white-space: pre-wrap; overflow-wrap: anywhere">{{ change.details }}</pre></details></li>{% endwith %}
         {% endfor %}
       </ul>
     {% else %}

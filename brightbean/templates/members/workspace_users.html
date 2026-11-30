@@ -70,6 +70,7 @@
   {% if pending %}
     <section class="permission-card">
       <h2>Pending invitations</h2>
+      <p class="permission-muted">Contact an organization owner or admin to resend or revoke an invitation.</p>
       <ul>
         {% for item in pending %}
           <li class="permission-user-email">{{ item.invite.email }} · {{ item.role }} · {% if item.invite.last_sent_at %}Sent{% else %}Delivery pending{% endif %}</li>
