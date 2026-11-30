@@ -631,7 +631,8 @@ def test_video_version_trash_obeys_roles_and_last_version_rule(client, output, s
     def approval_item(membership=None):
         # P2-B49: Approval shows the latest finished version (the Content view of the output) and whether it is final.
         membership = membership or effective_workspace_membership(user, setup.workspace)
-        return content_outputs(setup, user, membership, outputs=[output], for_content=True)[0]["items"][0]
+        fresh = type(output).objects.get(pk=output.pk)  # a new request reads the items again
+        return content_outputs(setup, user, membership, outputs=[fresh], for_content=True)[0]["items"][0]
 
     asset = VideoAsset.objects.create(platform_post=output, ff_asset_id=uuid.uuid4())
     first, second = [

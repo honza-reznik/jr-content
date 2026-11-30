@@ -5,7 +5,7 @@ Expectations are written by hand, not derived from ``apps.members.permissions``:
 
 * Planning (set a date, schedule, queue, publish now, re-time a scheduled copy) needs publishing
   rights: owner and manager on every path. P2-B49 (JRC-78): the client holds them too and plans on
-  the JR paths (detail Set date, board Ready); the composer, calendar, CSV and API need the right to
+  the JR paths (detail Set date, board Ready and REST stage); the composer, calendar, CSV and API need the right to
   edit content, which the client does not have. Editor, contributor and viewer never plan.
 * What may go out follows the approval mode (P1-B27): a draft only in "No approvals" and
   "Optional approvals", an approved copy in every mode, a copy on hold / sent back / rejected never.
@@ -44,7 +44,8 @@ MODES = ["none", "optional", "required_internal", "required_internal_and_client"
 ROLES = ["owner", "manager", "editor", "contributor", "client", "viewer"]
 DIRECT = {"none", "optional"}  # a draft may go out without approval
 PLANNERS = {"owner", "manager"}  # publishing rights, every path
-CLIENT_PATHS = {"JR detail Set date", "board Ready"}  # P2-B49: where the client plans (no editing rights elsewhere)
+# P2-B49: where the client plans: the JR move rule (detail, board and its REST twin); elsewhere it lacks editing rights.
+CLIENT_PATHS = {"JR detail Set date", "board Ready", "REST stage Ready"}
 
 
 @pytest.fixture
