@@ -25,6 +25,11 @@ urlpatterns = [
     path("queues/<uuid:queue_id>/delete/", views.queue_delete, name="queue_delete"),
     path("queues/<uuid:queue_id>/reorder/", views.queue_reorder, name="queue_reorder"),
     path(
+        "queues/<uuid:queue_id>/entries/<uuid:entry_id>/resolve/",
+        views.queue_entry_resolve,
+        name="queue_entry_resolve",
+    ),
+    path(
         "queues/<uuid:queue_id>/entries/<uuid:entry_id>/remove/",
         views.queue_entry_remove,
         name="queue_entry_remove",

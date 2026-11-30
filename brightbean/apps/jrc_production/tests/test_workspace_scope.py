@@ -754,11 +754,13 @@ def test_overview_summary_keeps_outputs_apart(org_owner, two_outputs):
     assert captions.index("YouTube · Shorts") < captions.index("Shorts caption text")
     videos = html.split('id="ovc-video"', 1)[1].split("</section>", 1)[0]
     assert "YouTube · Video · Ella YT · v1" in videos and "YouTube · Shorts · Ella YT · v1" in videos
-    # One shotlist per format; the automatic thumbnail item is in the first list.
+    # The global thumbnail reminder has its own list, independent of both outputs.
     lists = html.split('id="ovc-shotlist"', 1)[1].split("</section>", 1)[0]
-    long_list, short_list = lists.split("<h3>Short form</h3>")
-    assert "<h3>Long form</h3>" in long_list and "Wide intro shot" in long_list and "Thumbnail photo" in long_list
+    outputs, general = lists.split("<h3>General</h3>")
+    long_list, short_list = outputs.split("<h3>YouTube · Shorts · Ella YT</h3>")
+    assert "<h3>YouTube · Video · Ella YT</h3>" in long_list and "Wide intro shot" in long_list
     assert "Vertical hook shot" in short_list and "Wide intro shot" not in short_list
+    assert "Thumbnail photo" in general and "Thumbnail photo" not in outputs
 
 
 def test_overview_summary_labels_comments_on_versions_and_keeps_visibility(org_admin, org_owner, posts):

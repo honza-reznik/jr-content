@@ -1,7 +1,7 @@
 // Společná sada rozšíření editoru: stejná v prohlížeči (editor) i na serveru (kontrola dat, Markdown).
 import StarterKit from '@tiptap/starter-kit'
 import { TaskList, TaskItem } from '@tiptap/extension-list'
-import { Mark } from '@tiptap/core'
+import { Extension, Mark } from '@tiptap/core'
 
 export const TEXT_COLORS = Object.freeze([
   '#b91c1c', '#c2410c', '#a16207', '#15803d',
@@ -57,9 +57,30 @@ const TextColor = Mark.create({
   },
 })
 
+export const validOutputID = value => typeof value === 'string'
+  && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
+
+const OutputHeading = Extension.create({
+  name: 'outputHeading',
+  addGlobalAttributes() {
+    return [{
+      types: ['heading'],
+      attributes: {
+        outputId: {
+          default: null,
+          renderHTML: attrs => validOutputID(attrs.outputId)
+            ? { id: `script-output-${attrs.outputId}`, 'data-output-heading': attrs.outputId, contenteditable: 'false', tabindex: '-1' }
+            : {},
+        },
+      },
+    }]
+  },
+})
+
 export function editorExtensions() {
   return [
     StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: false }),
+    OutputHeading,
     TextColor,
     HighlightColor,
     TaskList,

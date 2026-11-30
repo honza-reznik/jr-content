@@ -1,7 +1,7 @@
 // Kontrola a převody obsahu na serveru: JSON editoru <-> Markdown.
 import { getSchema } from '@tiptap/core'
 import { MarkdownManager } from '@tiptap/markdown'
-import { editorExtensions, isTextColor, HIGHLIGHT_COLORS } from './extensions.mjs'
+import { editorExtensions, isTextColor, HIGHLIGHT_COLORS, validOutputID } from './extensions.mjs'
 
 const extensions = editorExtensions()
 const schema = getSchema(extensions)
@@ -19,6 +19,10 @@ export function validateContent(json) {
     node.check()
     const normalized = node.toJSON()
     const sanitize = value => {
+      if (value.type === 'heading' && value.attrs?.outputId != null && !validOutputID(value.attrs.outputId)) {
+        throw new ContentError('Invalid output heading ID.')
+      }
+      if (value.type === 'heading' && value.attrs?.outputId == null) delete value.attrs.outputId
       if (value.marks) value.marks = value.marks.filter(mark =>
         mark.type === 'textColor' ? isTextColor(mark.attrs?.color)
           : mark.type === 'highlightColor' ? HIGHLIGHT_COLORS.includes(mark.attrs?.color) : true)

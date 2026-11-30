@@ -64,9 +64,10 @@ def _profile(
         from django.db.models import Count
 
         from apps.composer.models import PlatformPost
-        from apps.composer.output_formats import channel_settings, default_allows_images, formats_for
+        from apps.composer.output_formats import channel_formats, channel_settings, default_allows_images, formats_for
 
         names = formats_for(account.platform)
+        enabled_names = channel_formats(account)
         settings = channel_settings(account)
         enabled = {row["format"] for row in settings}
         used = dict(
@@ -78,7 +79,13 @@ def _profile(
         channels.append(
             {
                 "formats": [
-                    {**row, "name": names[row["format"]], "used": used.get(row["format"], 0)} for row in settings
+                    {
+                        **row,
+                        "custom": "name" in row,
+                        "name": enabled_names[row["format"]],
+                        "used": used.get(row["format"], 0),
+                    }
+                    for row in settings
                 ],
                 "available_formats": [
                     {
@@ -131,7 +138,7 @@ def _profile(
 @login_required
 @require_POST
 def channel_formats(request, workspace_id, account_id):
-    from apps.composer.output_formats import format_name
+    from apps.composer.output_formats import channel_format_name, is_custom_format
 
     membership = _membership(request, workspace_id, permission="manage_formats")
     account = _account(workspace_id, account_id)
@@ -145,6 +152,7 @@ def channel_formats(request, workspace_id, account_id):
             output_format,
             allows_images=request.POST.get("allows_images") == "1",
             confirmed_outputs=request.POST.get("confirmed_outputs"),
+            name=request.POST.get("name", ""),
         )
     except FormatChangeConfirmationError as exc:
         return render(
@@ -156,7 +164,8 @@ def channel_formats(request, workspace_id, account_id):
                 "account": account,
                 "action": action,
                 "output_format": output_format,
-                "format_name": format_name(account.platform, output_format),
+                "format_name": channel_format_name(account, output_format),
+                "custom_removal": action == "remove" and is_custom_format(output_format),
                 "output_count": exc.output_count,
                 "formats_location": formats_location,
             },

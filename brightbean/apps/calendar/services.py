@@ -121,7 +121,13 @@ def _occupied_datetimes(social_account, *, exclude_pp_ids=()):
         .exclude(status__in=PlatformPost.PROTECTED_STATUSES)
         .exclude(id__in=list(exclude_pp_ids))
     )
-    return set(qs.values_list("scheduled_at", flat=True))
+    unresolved = QueueEntry.objects.filter(
+        queue__social_account=social_account,
+        platform_post__isnull=True,
+        needs_output_resolution=True,
+        assigned_slot_datetime__gt=timezone.now(),
+    ).values_list("assigned_slot_datetime", flat=True)
+    return set(qs.values_list("scheduled_at", flat=True)) | set(unresolved)
 
 
 def _next_available_slot(social_account, *, exclude_pp_ids=(), after=None):
@@ -141,15 +147,7 @@ def _next_available_slot(social_account, *, exclude_pp_ids=(), after=None):
     return None
 
 
-# JR Content: přidáno 2026-11-14 (blok P2-B14), AGPL-3.0. A channel may carry several outputs of one
-# content (YouTube · Video and YouTube · Shorts), but a queue entry names the content and the channel
-# only, so it cannot tell them apart. Queue operations on such content are refused instead of picking
-# one output, and an output never clears the queue entry of the content while the channel carries
-# another output of it.
-AMBIGUOUS_QUEUE_MESSAGE = (
-    "This content has more than one output on this channel (for example YouTube · Video and YouTube · Shorts), "
-    "and a posting queue cannot tell them apart. Plan each output by its own date instead (Publish → Set date)."
-)
+AMBIGUOUS_QUEUE_MESSAGE = "This content has more than one output on this channel. Choose which output to plan."
 
 
 class AmbiguousOutputError(Exception):
@@ -167,21 +165,27 @@ def has_several_outputs(post, social_account_id):
 
 
 def queue_entries_of(platform_post):
-    """The queue entries that belong to this output: its content's entries in its channel's queues.
+    """An unresolved historic entry must never be treated as an output's entry."""
+    from django.db.models import Q
 
-    None while the channel carries another output of the same content: the entry would be as much the
-    other output's, so publishing, unscheduling or moving one output must not clear or move it (P2-B14).
-    """
     from apps.composer.models import PlatformPost
 
-    siblings = PlatformPost.objects.filter(
-        post_id=platform_post.post_id, social_account_id=platform_post.social_account_id
-    ).exclude(pk=platform_post.pk)
-    if siblings.exists():
-        return QueueEntry.objects.none()
-    return QueueEntry.objects.filter(
-        post_id=platform_post.post_id, queue__social_account_id=platform_post.social_account_id
-    )
+    match = Q(platform_post=platform_post)
+    if (
+        not PlatformPost.all_objects.filter(
+            post_id=platform_post.post_id,
+            social_account_id=platform_post.social_account_id,
+        )
+        .exclude(pk=platform_post.pk)
+        .exists()
+    ):
+        match |= Q(
+            platform_post__isnull=True,
+            needs_output_resolution=False,
+            post_id=platform_post.post_id,
+            queue__social_account_id=platform_post.social_account_id,
+        ) & ~Q(queue_id__in=QueueEntry.objects.filter(platform_post=platform_post).values("queue_id"))
+    return QueueEntry.objects.filter(match)
 
 
 def _platform_post_for(post, social_account):
@@ -194,6 +198,26 @@ def _platform_post_for(post, social_account):
     if len(copies) > 1:
         raise AmbiguousOutputError()
     return copies[0] if copies else None
+
+
+def entry_output(entry):
+    if entry.platform_post_id:
+        return entry.platform_post
+    if entry.needs_output_resolution:
+        raise AmbiguousOutputError("This queue entry has no confirmed output. Resolve it before changing its slot.")
+    return _platform_post_for(entry.post, entry.queue.social_account)
+
+
+def _queue_output(post, queue, output):
+    from apps.composer.services import lock_copies
+
+    copies = lock_copies([post.pk], [output.pk] if output is not None else None)
+    matching = [copy for copy in copies if copy.social_account_id == queue.social_account_id]
+    if output is not None and not matching:
+        raise AmbiguousOutputError("Choose an active output of this queue's channel.")
+    if len(matching) > 1:
+        raise AmbiguousOutputError()
+    return matching[0] if matching else None
 
 
 def _is_protected(pp):
@@ -216,15 +240,62 @@ def _lock_channel(queue):
     list(SocialAccount.objects.select_for_update().filter(id=queue.social_account_id))
 
 
-def _ensure_entry(post, queue):
-    """Return the post's QueueEntry, creating it (appended) if absent."""
+def _entries_for(queue, post, output):
+    if output is None:
+        return queue.entries.filter(post=post, platform_post__isnull=True, needs_output_resolution=False)
+    return queue_entries_of(output).filter(queue=queue)
+
+
+def _ensure_entry(post, queue, output):
+    """Return the output's queue entry, creating it (appended) if absent."""
     from django.db.models import Max
 
-    entry = queue.entries.filter(post=post).first()
+    if queue.entries.filter(post=post, platform_post__isnull=True, needs_output_resolution=True).exists():
+        raise AmbiguousOutputError("Resolve the unassigned queue entry before planning this content.")
+    entry = _entries_for(queue, post, output).first()
     if entry is None:
         max_pos = queue.entries.aggregate(m=Max("position"))["m"]
-        entry = QueueEntry.objects.create(queue=queue, post=post, position=(max_pos or 0) + 1)
+        entry = QueueEntry.objects.create(queue=queue, post=post, platform_post=output, position=(max_pos or 0) + 1)
+    elif output is not None and entry.platform_post_id is None:
+        entry.platform_post = output
+        entry.save(update_fields=["platform_post"])
     return entry
+
+
+def resolve_legacy_entry(entry, output, user):
+    """Bind a legacy row after an authorized user explicitly confirms its output.
+
+    The caller must obtain explicit confirmation. Recheck scheduling permission
+    on the entry's workspace and content inside the transaction.
+    The historical slot is preserved; no child's publication date is changed.
+    """
+    from django.db import transaction
+
+    with transaction.atomic():
+        queue = entry.queue
+        _lock_channel(queue)
+        if output is None:
+            raise AmbiguousOutputError("Choose a specific output to resolve this entry.")
+        if entry.post.workspace_id != queue.workspace_id:
+            raise AmbiguousOutputError("Choose an output of this queue's client.")
+        from django.core.exceptions import PermissionDenied
+
+        from apps.jrc_production.services import content_membership
+        from apps.members.permissions import can_schedule
+
+        membership = content_membership(entry.post.workspace, user)
+        if not can_schedule(membership):
+            raise PermissionDenied("You cannot plan content for this client.")
+        pp = _queue_output(entry.post, queue, output)
+        entry = QueueEntry.objects.select_for_update().filter(pk=entry.pk, queue=queue).first()
+        if entry is None or entry.platform_post_id is not None or not entry.needs_output_resolution:
+            raise AmbiguousOutputError("This queue entry does not need resolution.")
+        if pp is None or queue.entries.filter(platform_post=pp).exists():
+            raise AmbiguousOutputError("Choose an output without an entry in this queue.")
+        entry.platform_post = pp
+        entry.needs_output_resolution = False
+        entry.save(update_fields=["platform_post", "needs_output_resolution"])
+        return entry
 
 
 def _write_slot(entry, pp, slot_dt, *, membership=None):
@@ -242,7 +313,7 @@ def _write_slot(entry, pp, slot_dt, *, membership=None):
         sync_post_scheduled_at(pp.post)
 
 
-def add_post_next_available(post, queue, *, membership=None):
+def add_post_next_available(post, queue, *, output=None, membership=None):
     """Place ``post`` into this queue's first open slot (upsert-aware).
 
     Comment §1 (Create · Next Available) and §4 (Edit · Next Available): if the
@@ -255,22 +326,22 @@ def add_post_next_available(post, queue, *, membership=None):
     with transaction.atomic():
         _lock_channel(queue)
 
-        pp = _platform_post_for(post, queue.social_account)
+        pp = _queue_output(post, queue, output)
         # A published/publishing post's schedule is history — never re-slot it
         # (mirrors the guard in prioritize/reorder; protects the reslot endpoint).
         if _is_protected(pp):
-            return queue.entries.filter(post=post).first()
+            return _entries_for(queue, post, pp).first()
         exclude = [pp.id] if pp is not None else []
         slot_dt = _next_available_slot(queue.social_account, exclude_pp_ids=exclude)
         if slot_dt is None:
             raise QueueFullError(f"Queue {queue.id} has no open slot within the scheduling horizon.")
 
-        entry = _ensure_entry(post, queue)
+        entry = _ensure_entry(post, queue, pp)
         _write_slot(entry, pp, slot_dt, membership=membership)
         return entry
 
 
-def prioritize(post, queue, *, membership=None):
+def prioritize(post, queue, *, output=None, membership=None):
     """Place ``post`` at the queue's earliest slot, laddering others up by one.
 
     Comment §2: if the earliest upcoming slot is free, ``post`` takes it and
@@ -284,7 +355,7 @@ def prioritize(post, queue, *, membership=None):
         _lock_channel(queue)
 
         now = timezone.now()
-        pp = _platform_post_for(post, queue.social_account)
+        pp = _queue_output(post, queue, output)
 
         # This queue's movable entries (exclude `post`, exclude protected), each
         # keyed on the ``PlatformPost.scheduled_at`` the publisher fires on — NOT
@@ -292,9 +363,11 @@ def prioritize(post, queue, *, membership=None):
         # ``reschedule_post`` can leave stale and divergent (then the ladder would
         # mis-place the post or double-book a slot another post really holds).
         movable = []  # (entry, pp, current_slot_dt)
-        for e in queue.entries.exclude(post=post).select_related("post"):
+        for e in queue.entries.exclude(pk__in=_entries_for(queue, post, pp)).select_related(
+            "post", "queue", "platform_post"
+        ):
             try:
-                p = _platform_post_for(e.post, queue.social_account)
+                p = entry_output(e)
             except AmbiguousOutputError:
                 continue  # JR Content (P2-B14): stays where it is, like a post the queue cannot move
             if p is None or _is_protected(p) or p.scheduled_at is None or p.scheduled_at <= now:
@@ -306,7 +379,7 @@ def prioritize(post, queue, *, membership=None):
         if not candidates:
             raise QueueFullError(f"Queue {queue.id} has no posting slots within the horizon.")
 
-        entry = _ensure_entry(post, queue)
+        entry = _ensure_entry(post, queue, pp)
         target = candidates[0]
 
         # Slot 0 is free among the queue's own entries.
@@ -366,15 +439,16 @@ def remove_from_queue(entry):
     """
     from django.db import transaction
 
-    from apps.composer.services import lock_copies, sync_post_scheduled_at, transition_platform_post
+    from apps.composer.services import sync_post_scheduled_at, transition_platform_post
 
     with transaction.atomic():
         post = entry.post
         queue = entry.queue
         _lock_channel(queue)
-        # JR Content (P1-B37): the copy's state under the publisher's lock order, never a stale read.
-        lock_copies([post.pk])
-        pp = _platform_post_for(post, queue.social_account)
+        entry = QueueEntry.objects.filter(pk=entry.pk).first()
+        if entry is None:
+            return
+        pp = _queue_output(post, queue, entry_output(entry))
         # Clear the schedule for any non-protected child (scheduled OR failed),
         # not just 'scheduled', so a removed failed post stops rendering on the
         # calendar at its past attempt time. Published/publishing stay (history).
@@ -386,10 +460,10 @@ def remove_from_queue(entry):
 
 def reslot_to_next_available(entry, *, membership=None):
     """Free this entry's slot and move it to the queue's next gap."""
-    return add_post_next_available(entry.post, entry.queue, membership=membership)
+    return add_post_next_available(entry.post, entry.queue, output=entry_output(entry), membership=membership)
 
 
-def add_to_queue(post, queue, priority=False, *, membership=None):
+def add_to_queue(post, queue, priority=False, *, output=None, membership=None):
     """Add a post to a queue (back-compat dispatcher).
 
     Routes to the stable-slot ops: ``prioritize`` (top of queue) or
@@ -398,8 +472,8 @@ def add_to_queue(post, queue, priority=False, *, membership=None):
     need their resolved service swapped, not their wiring.
     """
     if priority:
-        return prioritize(post, queue, membership=membership)
-    return add_post_next_available(post, queue, membership=membership)
+        return prioritize(post, queue, output=output, membership=membership)
+    return add_post_next_available(post, queue, output=output, membership=membership)
 
 
 def reorder_queue(queue, ordered_entry_ids, *, membership=None):
@@ -418,10 +492,10 @@ def reorder_queue(queue, ordered_entry_ids, *, membership=None):
 
         ordered = []
         for eid in ordered_entry_ids:
-            e = queue.entries.filter(id=eid).select_related("post").first()
+            e = queue.entries.filter(id=eid).select_related("post", "queue", "platform_post").first()
             if e is None:
                 continue
-            p = _platform_post_for(e.post, queue.social_account)
+            p = entry_output(e)
             if _is_protected(p):
                 continue
             ordered.append((e, p))
@@ -489,7 +563,7 @@ def repair_future_published_scheduled_at(*, workspace_id=None, apply=True):
 
     rows = []
     post_ids = set()
-    queue_targets = []
+    queue_entry_targets = []
     for pp in affected:
         rows.append(
             {
@@ -503,24 +577,9 @@ def repair_future_published_scheduled_at(*, workspace_id=None, apply=True):
             }
         )
         post_ids.add(pp.post_id)
-        queue_targets.append((pp.post_id, pp.social_account_id, pp.published_at))
-
-    # The bug stamped the same future slot onto the matching QueueEntry
-    # (queue.social_account == pp.social_account); queue_detail renders it, and
-    # the published-status guard now keeps assign_queue_slots from ever
-    # recomputing a published entry. Snap those stale timestamps back too — same
-    # ``> published_at`` signature, so a correctly null/past entry is left alone.
-    queue_entry_targets = [
-        (
-            published_at,
-            QueueEntry.objects.filter(
-                post_id=post_id,
-                queue__social_account_id=social_account_id,
-                assigned_slot_datetime__gt=published_at,
-            ),
+        queue_entry_targets.append(
+            (pp.published_at, queue_entries_of(pp).filter(assigned_slot_datetime__gt=pp.published_at))
         )
-        for post_id, social_account_id, published_at in queue_targets
-    ]
     queue_entry_count = 0
 
     if apply and rows:

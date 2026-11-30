@@ -35,6 +35,7 @@ from django.utils import timezone
 from apps.common.db import in_worker_thread, release_idle_connection
 from apps.common.worker import SHUTDOWN_REQUESTED
 from apps.composer.models import PlatformPost, Post
+from apps.composer.output_formats import CUSTOM_FORMAT_PREFIX
 from apps.composer.services import publish_blocker, usable_media_types
 from apps.credentials.models import resolve_platform_credentials
 from apps.media_library.storage import download_to_path
@@ -449,6 +450,7 @@ class PublishEngine:
             .exclude(retry_count__gt=0, next_retry_at__gt=now)
             # JR Content: manual/custom channels wait for manual publication.
             .exclude(social_account__jrc_channel__kind__in=["manual", "custom"])
+            .exclude(output_format__startswith=CUSTOM_FORMAT_PREFIX)
             # Never publish a post that has any platform on hold — a client hold
             # parks the whole post out of the publish path even if a sibling
             # platform is already scheduled.
@@ -582,6 +584,8 @@ class PublishEngine:
 
         Returns dict: {"success": bool, "platform_post_id": str, "error": str}
         """
+        if platform_post.output_format.startswith(CUSTOM_FORMAT_PREFIX):
+            return {"success": False, "error": "This output format is published manually."}
         start_time = time.monotonic()
         account = platform_post.social_account
 
@@ -1121,11 +1125,10 @@ class PublishEngine:
             author = platform_post.post.author
             if not author:
                 return
-            platform = platform_post.social_account.get_platform_display()
             notify(
                 author,
                 EventType.POST_FAILED,
-                title=f"{platform} post failed to publish",
+                title=f"{platform_post.output_title} failed to publish",
                 body=platform_post.publish_error,
                 data={
                     "post_id": str(platform_post.post_id),
@@ -1199,6 +1202,7 @@ class PublishEngine:
                 next_retry_at__lte=now,
             )
             .exclude(social_account__jrc_channel__kind__in=["manual", "custom"])
+            .exclude(output_format__startswith=CUSTOM_FORMAT_PREFIX)
             .exclude(post_id__in=PlatformPost.objects.filter(status=PlatformPost.Status.ON_HOLD).values("post_id"))
             .select_related("social_account", "post")
         )

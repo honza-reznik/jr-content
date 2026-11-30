@@ -43,7 +43,7 @@ Context: posts, workspace.
                     <div class="flex flex-wrap gap-x-3 gap-y-1">
                         {% for pp in post.platform_posts.all %}
                         <span class="inline-flex items-center gap-1 rounded-[5px] px-1 text-xs" style="background:{{ pp.social_account.jrc_accent_color }};color:{{ pp.social_account.jrc_accent_text_color }}" title="{{ pp.output_title }}{% if pp.content_item_count %} · {{ pp.content_item_count }} item{{ pp.content_item_count|pluralize }}{% endif %}">
-                            {% include "jrc_channels/icon.html" with account=pp.social_account %}{{ pp.format_name }}{% if pp.content_item_count %} · {{ pp.content_item_count }} item{{ pp.content_item_count|pluralize }}{% endif %}
+                            {% include "jrc_channels/icon.html" with account=pp.social_account %}{{ pp.display_name }}{% if pp.content_item_count %} · {{ pp.content_item_count }} item{{ pp.content_item_count|pluralize }}{% endif %}
                         </span>
                         {% empty %}<span class="text-xs text-stone-500">No channel</span>{% endfor %}
                     </div>

@@ -171,15 +171,17 @@ def test_trash_and_restore_keep_all_saved_work(content, channel, user):
     assert restored.jrc_texts.get().versions.exists()
 
 
-def test_remove_last_output_and_reserved_pair(content, channel, user):
+def test_remove_last_output_and_add_same_format_before_restore(content, channel, user):
     output = content.platform_posts.get()
     remove_content_channel(content, output.pk, user)
     assert Post.objects.filter(pk=content.pk).exists()
     assert not content.platform_posts.exists()
-    with pytest.raises(ValidationError, match="in Trash"):
-        add_content_channel(content, channel.pk, user)
+    new_output = add_content_channel(content, channel.pk, user)
     manage_output_trash(output.pk, user)
-    assert content.platform_posts.get().pk == output.pk
+    output.refresh_from_db()
+    assert output.display_name == "Reel 1"
+    assert new_output.display_name == "Reel 2"
+    assert set(content.platform_posts.values_list("pk", flat=True)) == {output.pk, new_output.pk}
 
 
 def test_output_survives_parent_trash_roundtrip(content, user):
