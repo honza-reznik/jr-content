@@ -965,7 +965,8 @@ def may_edit_shared_proposal(post, membership):
     if not can_change_dates(membership, post):
         return False
     if not is_client(membership):
-        return True
+        # A custom client can move a single output without editing the shared content.
+        return membership.workspace_role != "client" or membership.effective_permissions.get("create_posts", False)
     prefetch_related_objects(
         [post], Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel"))
     )

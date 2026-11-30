@@ -133,8 +133,7 @@ def fixed_permission(role, key, *, custom=False):
     The built-in owner always may do everything and the viewer audience never changes content
     (the workflow refuses it whatever the grant says). Workspace users are managed only by
     organization owners/admins and the built-in client role, so the user actions of every other
-    role are off. Custom roles keep the audience of their assignment (before P2-B52 also owner or
-    viewer); workflow restrictions also apply to custom assignments.
+    role are off. A custom role with an explicit audience inherits that audience's fixed actions.
     """
     if key in MEMBER_ACTIONS and (custom or role not in {"client", "owner"}):
         return False
@@ -217,4 +216,6 @@ def custom_audience(custom: CustomRole, role=None):
 
 def custom_permissions(custom: CustomRole, role=None):
     audience = custom_audience(custom, role)
-    return apply_fixed(audience, complete_permissions(audience, custom.permissions, custom=True), custom=True)
+    grants = complete_permissions(audience, custom.permissions, custom=True)
+    # Older assignments use their stored audience for workflow checks while retaining their explicit grants.
+    return apply_fixed(custom_audience(custom), grants, custom=True)

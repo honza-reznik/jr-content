@@ -833,7 +833,9 @@ def content_detail(request, workspace_id, post_id):
                 raise PermissionDenied(message)
         date_target = str(variant.pk)
         output_key = date_target
-        date_form = PublicationDateForm(request.POST, auto_id=f"date-{variant.pk}-%s")
+        date_form = PublicationDateForm(
+            request.POST, auto_id=f"date-{variant.pk}-%s", require_future=action == "set_date"
+        )
         with timezone.override(ZoneInfo(workspace.effective_timezone)):
             valid = date_form.is_valid()
         if valid:
@@ -1251,11 +1253,12 @@ def content_detail(request, workspace_id, post_id):
                 and account.jrc_channel.kind in {"manual", "custom"}
             )
             date_action = ""
+            can_commit_proposed_date = proposed_date and may_schedule and not schedule_blocker
             if scheduled_at and drop_refusal(variant, membership, date_only=True) is None:
                 date_action = "change_proposed_output_date" if proposed_date else "change_output_date"
             if (
                 not date_action
-                and not scheduled_at
+                and (not scheduled_at or (can_commit_proposed_date and scheduled_at > timezone.now()))
                 and variant.status != "scheduled"
                 and may_schedule
                 and not schedule_blocker
@@ -1276,7 +1279,7 @@ def content_detail(request, workspace_id, post_id):
                     "can_schedule": bool(date_action),
                     "date_action": date_action,
                     "proposed_date": proposed_date,
-                    "can_commit_proposed_date": proposed_date and may_schedule and not schedule_blocker,
+                    "can_commit_proposed_date": can_commit_proposed_date and date_action != "set_date",
                     "schedule_blocker": schedule_blocker if may_schedule and publication is None else "",
                     "date_open": date_target == str(variant.pk)
                     or (request.GET.get("change_date") == "1" and variant == output),

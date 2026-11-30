@@ -16,8 +16,12 @@ class PublicationDateForm(forms.Form):
         ),
     )
 
+    def __init__(self, *args, require_future=True, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.require_future = require_future
+
     def clean_scheduled_at(self):
         value = self.cleaned_data["scheduled_at"]
-        if value <= timezone.now():
+        if self.require_future and value <= timezone.now():
             raise forms.ValidationError("Choose a future publication date and time.")
         return value

@@ -34,13 +34,13 @@ def can_schedule(membership):
 
 
 def can_change_dates(membership, post, *, output=False):
-    """Check the date grant and the planning boundary for individual outputs."""
+    """Check the date grant and authorship. Team output edits also need planning rights."""
     if not _active_workspace_member(membership) or membership.workspace.pk != post.workspace_id:
         return False
     if membership.workspace_role == "viewer":
         return False
     permissions = membership.effective_permissions
-    if output and not (is_client(membership) or permissions.get("publish_directly", False)):
+    if output and membership.workspace_role != "client" and not can_schedule(membership):
         return False
     return permissions.get("change_dates", False) and (
         is_client(membership) or membership.user_id == post.author_id or permissions.get("edit_others_posts", False)

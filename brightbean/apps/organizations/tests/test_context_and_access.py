@@ -44,8 +44,13 @@ def access(role, client, settings):
         user.save(update_fields=["last_workspace_id"])
     target = User.objects.create_user(email="target@example.invalid")
     membership = OrgMembership.objects.create(user=target, organization=org, org_role="member")
+    inviter = User.objects.create_user(email="inviter@example.invalid")
+    OrgMembership.objects.create(user=inviter, organization=org, org_role="owner")
     invitation = Invitation.objects.create(
-        organization=org, email="invite@example.invalid", expires_at=timezone.now() + timedelta(days=1)
+        organization=org,
+        invited_by=inviter,
+        email="invite@example.invalid",
+        expires_at=timezone.now() + timedelta(days=1),
     )
     account = create_manual_channel(workspace, "custom", "Local channel")
     key = ApiKey.objects.create(
@@ -190,8 +195,11 @@ def test_invited_signup_keeps_other_organizations_and_does_not_provision(setting
     OrgMembership.objects.create(user=user, organization=other, org_role="member")
     org = Organization.objects.create(name="Inviting team")
     workspace = Workspace.objects.create(organization=org, name="Invited workspace")
+    inviter = User.objects.create_user(email="inviter@example.invalid")
+    OrgMembership.objects.create(user=inviter, organization=org, org_role="owner")
     invite = Invitation.objects.create(
         organization=org,
+        invited_by=inviter,
         email=user.email,
         workspace_assignments=[{"workspace_id": str(workspace.pk), "role": "client"}],
         expires_at=timezone.now() + timedelta(days=1),
@@ -546,8 +554,11 @@ def test_real_invited_registration_has_only_inviting_organization(client, settin
     settings.SIGNUP_MODE = "invite"
     org = Organization.objects.create(name="Inviting")
     workspace = Workspace.objects.create(organization=org, name="Inviting workspace")
+    inviter = User.objects.create_user(email="inviter@example.invalid")
+    OrgMembership.objects.create(user=inviter, organization=org, org_role="owner")
     invitation = Invitation.objects.create(
         organization=org,
+        invited_by=inviter,
         email="signup@example.invalid",
         expires_at=timezone.now() + timedelta(days=1),
         workspace_assignments=[{"workspace_id": str(workspace.pk), "role": role}],

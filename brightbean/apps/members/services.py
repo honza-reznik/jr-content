@@ -264,17 +264,31 @@ def create_invitation(org, email, org_role, workspace_assignments, invited_by, *
         expires_at=timezone.now() + timedelta(days=INVITE_EXPIRY_DAYS),
         send_count=already_sent,
     )
-    _validated_invitation_assignments(invitation)
+    assignments = _validated_invitation_assignments(invitation)
     if workspace is None:
-        audit(org, effective_inviter, "org_invited", {
-            "invitation": str(invitation.pk), "email": email, "org_role": org_role,
-            "assignments": workspace_assignments,
-        })
-    for assignment in workspace_assignments:
-        audit(org, effective_inviter, "workspace_invited", {
-            "invitation": str(invitation.pk), "email": email,
-            "role": assignment.get("custom_role_id", assignment.get("role", "viewer")),
-        }, workspace=Workspace.objects.get(pk=assignment["workspace_id"], organization=org))
+        audit(
+            org,
+            effective_inviter,
+            "org_invited",
+            {
+                "invitation": str(invitation.pk),
+                "email": email,
+                "org_role": org_role,
+                "assignments": workspace_assignments,
+            },
+        )
+    for assigned_workspace, role, custom, _workspace_invite in assignments:
+        audit(
+            org,
+            effective_inviter,
+            "workspace_invited",
+            {
+                "invitation": str(invitation.pk),
+                "email": email,
+                "role": str(custom.pk) if custom else role,
+            },
+            workspace=assigned_workspace,
+        )
 
     if not _send_invite_email(invitation):
         # The invitation row is kept on purpose: it is valid, it shows up in the
@@ -332,7 +346,7 @@ def _validated_invitation_assignments(invitation):
     from django.core.exceptions import PermissionDenied, ValidationError
 
     from .permission_management import assignable_role, workspace_manager
-    from .permission_policy import builtin_overrides, builtin_permissions
+    from .permission_policy import MEMBER_ACTIONS, builtin_overrides, builtin_permissions
 
     inviter = invitation.invited_by
     org = invitation.organization
@@ -362,15 +376,25 @@ def _validated_invitation_assignments(invitation):
                 raise ValueError(unavailable) from exc
         else:
             membership = effective_workspace_membership(inviter, workspace)
-            if (not membership or role not in WS_ROLE_LEVEL or assignment.get("custom_role_id")
-                or WS_ROLE_LEVEL[role] > _inviter_workspace_level(inviter, org, workspace.pk)):
+            if (
+                not membership
+                or role not in WS_ROLE_LEVEL
+                or assignment.get("custom_role_id")
+                or WS_ROLE_LEVEL[role] > WS_ROLE_LEVEL.get(membership.workspace_role, 0)
+            ):
                 raise ValueError(unavailable)
             if not membership.is_org_access:
-                # Preserve the legacy manager-to-member flow, but never delegate new grants.
-                if membership.workspace_role != "manager" or membership.custom_role_id or role in {"owner", "manager"}:
+                if (
+                    membership.workspace_role not in {"manager", "owner"}
+                    or membership.custom_role_id
+                    or role in {"owner", "manager"}
+                ):
                     raise ValueError(unavailable)
+                # The existing client invite includes the built-in client's workspace user actions.
+                client_actions = MEMBER_ACTIONS if role == "client" else set()
                 grants = builtin_permissions(role, builtin_overrides(org.pk))
-                if any(granted and not membership.effective_permissions.get(key) for key, granted in grants.items()):
+                own = membership.effective_permissions
+                if any(granted and not own.get(key) and key not in client_actions for key, granted in grants.items()):
                     raise ValueError(unavailable)
         assignments.append((workspace, role, custom, bool(assignment.get("workspace_invite"))))
     return assignments
@@ -423,9 +447,16 @@ def accept_invitation(invitation, user, *, require_email_match=True):
     )
 
     if created or not any(a[3] for a in assignments):
-        audit(invitation.organization, user, "org_invite_accepted", {
-            "invitation": str(invitation.pk), "role": org_membership.org_role, "membership_added": created,
-        })
+        audit(
+            invitation.organization,
+            user,
+            "org_invite_accepted",
+            {
+                "invitation": str(invitation.pk),
+                "role": org_membership.org_role,
+                "membership_added": created,
+            },
+        )
 
     # Create workspace memberships
     for workspace, role, custom, _workspace_invite in assignments:
@@ -463,9 +494,17 @@ def _audit_workspace_invitation(invitation, actor, action, before, after):
 
     workspace_ids = {a["workspace_id"] for a in invitation.workspace_assignments}
     if not workspace_ids or not any(a.get("workspace_invite") for a in invitation.workspace_assignments):
-        audit(invitation.organization, actor, action.replace("workspace_", "org_", 1), {
-            "invitation": str(invitation.pk), "email": invitation.email, "before": before, "after": after,
-        })
+        audit(
+            invitation.organization,
+            actor,
+            action.replace("workspace_", "org_", 1),
+            {
+                "invitation": str(invitation.pk),
+                "email": invitation.email,
+                "before": before,
+                "after": after,
+            },
+        )
     for workspace in Workspace.objects.filter(organization=invitation.organization, pk__in=workspace_ids):
         audit(
             invitation.organization,

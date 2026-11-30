@@ -14,8 +14,8 @@ from .access import FULL_ACCESS_ORG_ROLES, effective_workspace_membership
 from .models import CustomRole, Invitation, OrgMembership, PermissionChange, RolePermissionPolicy, WorkspaceMembership
 from .permission_policy import (
     MATRIX_KEYS,
-    builtin_permissions,
     builtin_overrides,
+    builtin_permissions,
     custom_audience,
     custom_permissions,
     default_permissions,
@@ -29,11 +29,28 @@ ADMIN_ROLES = frozenset({"owner", "manager"})
 CLIENT_ASSIGNABLE_ROLES = frozenset({"editor", "contributor", "viewer", "client"})
 # Only the original content workflow grants may be delegated beyond the client's own grants.
 # A matrix edit must never turn this exception into a new administrative capability.
-CLIENT_CONTENT_DELEGATION = frozenset({
-    "create_content", "create_posts", "edit_others_posts", "move_stage", "move_to_trash",
-    "restore_from_trash", "purge_trash", "approve_posts", "request_changes", "publish_directly",
-    "mark_published", "change_dates", "upload_media", "edit_media", "delete_media", "manage_media",
-})
+CLIENT_CONTENT_DELEGATION = frozenset(
+    {
+        "create_content",
+        "create_posts",
+        "edit_others_posts",
+        "move_stage",
+        "move_to_trash",
+        "restore_from_trash",
+        "purge_trash",
+        "approve_posts",
+        "request_changes",
+        "publish_directly",
+        "mark_published",
+        "change_dates",
+        "upload_media",
+        "edit_media",
+        "delete_media",
+        "manage_media",
+        "use_inbox",
+        "reply_from_inbox",
+    }
+)
 
 
 AUDIT_LABELS = {
@@ -196,7 +213,8 @@ def ensure_workspace_owner_remains(membership, new_role=None):
     if (
         membership.workspace_role == "owner"
         and new_role != "owner"
-        and not active_workspace_owners().filter(workspace_id=membership.workspace_id)
+        and not active_workspace_owners()
+        .filter(workspace_id=membership.workspace_id)
         .exclude(pk=membership.pk)
         .exists()
     ):
@@ -206,7 +224,9 @@ def ensure_workspace_owner_remains(membership, new_role=None):
 def ensure_organization_owner_remains(membership, message):
     if (
         membership.org_role == OrgMembership.OrgRole.OWNER
-        and not OrgMembership.objects.filter(organization_id=membership.organization_id, org_role="owner", user__is_active=True)
+        and not OrgMembership.objects.filter(
+            organization_id=membership.organization_id, org_role="owner", user__is_active=True
+        )
         .exclude(pk=membership.pk)
         .exists()
     ):
@@ -284,9 +304,7 @@ def _role_name(organization, name, *, exclude=None):
 def pending_role_invitations(organization, custom_id):
     return [
         invite
-        for invite in Invitation.objects.filter(
-            organization=organization, accepted_at__isnull=True
-        )
+        for invite in Invitation.objects.filter(organization=organization, accepted_at__isnull=True)
         if any(a.get("custom_role_id") == str(custom_id) for a in invite.workspace_assignments)
     ]
 
