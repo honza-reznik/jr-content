@@ -6,6 +6,13 @@
     const panel = document.querySelector("[data-approval-output]");
     if (!panel || panel.dataset.ready) return;
     panel.dataset.ready = "1";
+    const outputTabs = panel.parentElement.querySelector(".jrc-output-tabs");
+    const selectedOutput = outputTabs?.querySelector('[aria-current="page"]');
+    if (selectedOutput) {
+        const tabBounds = selectedOutput.getBoundingClientRect();
+        const stripBounds = outputTabs.getBoundingClientRect();
+        outputTabs.scrollLeft += Math.max(0, tabBounds.right - stripBounds.right);
+    }
     const stage = panel.querySelector("[data-approval-stage]");
     const items = Array.from(panel.querySelectorAll("[data-approval-item]"));
     const dialog = panel.parentElement.querySelector("[data-approval-preview-dialog]");
