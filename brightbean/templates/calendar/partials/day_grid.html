@@ -15,7 +15,7 @@ Context: day_slots, target_date, workspace.
         <!-- Slots and posts in this hour (the drop target: chips are its direct
              children so SortableJS can manage them) -->
         <div class="flex-1 p-2 flex flex-col justify-center gap-1 cal-drop"
-             data-date="{{ cell.compose_date }}" data-time="{{ cell.compose_time }}" {% if target_date > today or is_today and cell.hour > current_hour %}data-drop-datetime="{{ cell.drop_datetime }}"{% endif %}>
+             data-date="{{ cell.compose_date }}" data-time="{{ cell.compose_time }}" data-drop-datetime="{{ cell.drop_datetime }}">
             {% if not is_past_day and not is_today or not is_past_day and cell.hour >= current_hour %}
             <a href="{% url 'jrc_production:new_content' %}?client={{ workspace.id }}&date={{ cell.compose_date }}&time={{ cell.compose_time }}" class="cal-add-btn cal-add-btn--inline" style="position:static; margin:0 auto;" title="Create post" aria-label="Create post">
                 <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>

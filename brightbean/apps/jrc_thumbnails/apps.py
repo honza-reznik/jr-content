@@ -8,4 +8,6 @@ class JrcThumbnailsConfig(AppConfig):
     verbose_name = "JR Content channel thumbnails"
 
     def ready(self):
-        from . import signals  # noqa: F401
+        # django-background-tasks imports '<INSTALLED_APPS entry>.tasks' and cannot discover an
+        # entry naming an AppConfig class; without this the worker never runs the preview task.
+        from . import signals, tasks  # noqa: F401

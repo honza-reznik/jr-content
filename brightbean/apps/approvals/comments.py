@@ -452,8 +452,15 @@ def read_comment_version(comment, user):
     if not can_view_comment(comment, user):
         raise PermissionError("Comment not found.")
     if comment.thumbnail_version_id:
+        from apps.jrc_thumbnails.services import preview_url
+
         version = comment.thumbnail_version
-        return {"number": version.number, "image": version.image.url, "text": f"Thumbnail V{version.number}"}
+        # The bounded preview: the original is served only by the download view, under its own rules.
+        return {
+            "number": version.number,
+            "image": preview_url(version, comment.post.workspace_id, large=True),
+            "text": f"Thumbnail V{version.number}",
+        }
     if comment.text_version_id:
         version = comment.text_version
         text = (

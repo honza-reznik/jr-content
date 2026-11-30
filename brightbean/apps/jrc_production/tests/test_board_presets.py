@@ -55,6 +55,10 @@ def test_shared_view_management_for_team_and_client_and_read_only_for_viewer(wor
 
     shared = create_preset(client, workspace, "For all", "shared", properties="category,author")
     assert shared.owner_id is None
+    assert b"Save for all" in client.get(BOARD, {"client": workspace.pk}).content
+    assert b"Save as new view" in client.get(BOARD, {"client": workspace.pk}).content
+    # P2-B45: board-presets.js recognises a shared view by this attribute, not by its accessible text.
+    assert b'data-preset-scope="shared"' in client.get(BOARD, {"client": workspace.pk}).content
     assert change(editor, shared, "rename", name="Renewed").status_code == 200
     assert change(owner, shared, "update", properties="thumbnail,channels").status_code == 200
     assert change(client, shared, "default", enabled="1").status_code == 200
@@ -62,6 +66,7 @@ def test_shared_view_management_for_team_and_client_and_read_only_for_viewer(wor
     assert page.context["active_preset"] == shared
     assert b'data-board-properties="thumbnail channels"' in page.content
     assert b'aria-label="Save as new view"' in page.content
+    assert b"Save for all" not in page.content
     assert b"Everyone in this client" not in page.content
     assert b'aria-label="View options"' not in page.content
     assert change(viewer, shared, "create", scope="shared").status_code == 403
@@ -302,3 +307,64 @@ def test_session_properties_survive_a_move_without_javascript(workspace, user):
     assert http.get(BOARD, {"view": "board"}).status_code == 200
     assert http.post(SAVE, properties).status_code == 204
     assert "properties" not in http.session[BOARD_QUERY_KEY]
+
+
+def test_save_for_me_updates_personal_preset_after_switching_views(workspace, user):
+    http = board(user, workspace)
+    preset = create_preset(http, workspace, "My view", "personal", properties="thumbnail", only_mine="1")
+    assert http.get(BOARD, {"view": "board"}).status_code == 200
+
+    rejected = change(http, preset, "save_personal_properties", properties="unknown")
+    assert rejected.status_code == 400
+    preset.refresh_from_db()
+    assert preset.properties == ["thumbnail"]
+    saved = change(http, preset, "save_personal_properties", properties="category")
+    assert saved.status_code == 200 and saved.json()["saved"] is True
+    page = board(user, workspace).get(BOARD, {"view": preset.pk})
+    assert page.context["visible_properties"] == "category"
+    assert page.context["board_filter_form"].cleaned_data["only_mine"]
+
+
+def test_save_for_me_for_shared_and_builtin_views_is_private(workspace, user):
+    owner = board(user, workspace)
+    viewer_user = member(workspace, "viewer")
+    viewer = board(viewer_user, workspace)
+    shared = create_preset(owner, workspace, "Shared", "shared", properties="thumbnail")
+    owner_private = create_preset(owner, workspace, "Private", "personal", properties="author")
+
+    assert change(viewer, owner_private, "save_personal_properties", properties="category").status_code == 404
+    assert change(viewer, shared, "save_personal_properties", properties="").json() == {"saved": True}
+    assert viewer.post(
+        SAVE,
+        {"workspace": workspace.pk, "id": "board", "action": "save_personal_properties", "properties": "category"},
+    ).json() == {"saved": True}
+
+    fresh = board(viewer_user, workspace)
+    assert fresh.get(BOARD, {"view": shared.pk}).context["visible_properties"] == ""
+    assert fresh.get(BOARD, {"view": "board"}).context["visible_properties"] == "category"
+    assert owner.get(BOARD, {"view": shared.pk}).context["visible_properties"] == "thumbnail"
+    assert owner.get(BOARD, {"view": "board"}).context["visible_properties"] == " ".join(DEFAULT_PROPERTIES)
+
+
+def test_save_for_all_replaces_only_the_saving_users_override_for_that_view(workspace, user):
+    owner = board(user, workspace)
+    viewer = board(member(workspace, "viewer"), workspace)
+    shared = create_preset(owner, workspace, "Shared", "shared", properties="thumbnail")
+    other = create_preset(owner, workspace, "Other view", "shared", properties="thumbnail")
+
+    assert change(owner, shared, "save_personal_properties", properties="category").status_code == 200
+    assert change(owner, other, "save_personal_properties", properties="author").status_code == 200
+    assert change(viewer, shared, "save_personal_properties", properties="comments").status_code == 200
+    assert owner.get(BOARD, {"view": shared.pk}).context["visible_properties"] == "category"
+
+    rejected = change(owner, shared, "update", properties="invalid")
+    assert rejected.status_code == 400
+    assert owner.get(BOARD, {"view": shared.pk}).context["visible_properties"] == "category"
+
+    saved = change(owner, shared, "update", properties="channels")
+    assert saved.status_code == 200
+    url = saved.json()["url"]
+    assert owner.get(url).context["visible_properties"] == "channels"
+    assert board(user, workspace).get(url).context["visible_properties"] == "channels"
+    assert viewer.get(url).context["visible_properties"] == "comments"
+    assert owner.get(BOARD, {"view": other.pk}).context["visible_properties"] == "author"

@@ -72,6 +72,78 @@ def test_calendar_select_keeps_platform_icons_and_native_alpine_model():
     assert "data-jrc-select-leading" in html
 
 
+UNDO_PATH = 'd="M9 15 3 9m0 0 6-6M3 9h12a6 6 0 0 1 0 12h-3"'
+
+
+def test_select_arrow_is_a_centered_outline_svg():
+    from pathlib import Path
+
+    css = (Path(__file__).resolve().parents[1] / "static/jrc_ui/ui.css").read_text()
+    arrow = css.split(".jrc-select-arrow {", 1)[1].split("}", 1)[0]
+    assert "display: grid" in arrow and "place-items: center" in arrow
+    assert ".jrc-select-arrow svg" in css
+
+
+def test_server_and_script_undo_share_one_outline_icon():
+    """P2-B45: one Heroicons arrow-uturn-left for the Trash notice from the server and script toasts."""
+    from pathlib import Path
+
+    from django.template.loader import render_to_string
+
+    from apps.jrc_production.trash_views import trash_message
+
+    icon = render_to_string("jrc_ui/partials/undo_icon.html")
+    assert UNDO_PATH in icon and 'stroke-width="1.5"' in icon and 'class="jrc-undo-icon"' in icon
+    notice = str(trash_message("Output moved to Trash.", {"url": "/undo/", "token": "t"}))
+    assert UNDO_PATH in notice and "↶" not in notice
+    notices = render_to_string("jrc_ui/partials/notices.html", {"messages": []})
+    # The template sits next to the stack: inside it, it would count as a visible notice.
+    host = notices.split('<div id="jrc-notices"', 1)[1].split("</div>", 1)[0]
+    assert "<template" not in host
+    assert '<template id="jrc-undo-icon">' in notices and UNDO_PATH in notices
+    js = (Path(__file__).resolve().parents[1] / "static/jrc_ui/ui.js").read_text()
+    assert "getElementById('jrc-undo-icon')" in js
+    assert "↶" not in js and "M9 14 4 9" not in js
+
+
+def test_undo_wraps_below_the_text_only_when_the_text_column_gets_too_narrow():
+    """Static half of AK2; the measured layout (390 px, short and long text) is in the block record."""
+    import re
+    from pathlib import Path
+
+    css = (Path(__file__).resolve().parents[1] / "static/jrc_ui/ui.css").read_text()
+    assert re.search(r"\.jrc-toast \{[^}]*display: flex; flex-wrap: wrap;", css)
+    assert re.search(r"\.jrc-toast-content \{[^}]*flex: 1 1 10rem;", css)
+    assert re.search(r"\.jrc-toast-actions \{[^}]*margin-inline-start: auto;", css)
+    assert "flex-basis: 100%" not in css
+
+
+def test_undo_icon_takes_the_colour_of_the_notice_variant():
+    """P2-B45: the Undo icon is drawn in the variant tone (green success, red error); the text keeps its colour."""
+    import re
+    from pathlib import Path
+
+    css = (Path(__file__).resolve().parents[1] / "static/jrc_ui/ui.css").read_text()
+    assert re.search(r"\.jrc-undo-icon \{[^}]*color: var\(--jrc-notice-tone, currentColor\);", css)
+    assert ".jrc-toast[data-jrc-notice=success] { --jrc-notice-tone: #15803d;" in css
+    assert ".jrc-toast[data-jrc-notice=error] { --jrc-notice-tone: #b91c1c;" in css
+
+
+def test_calendar_sticky_rows_follow_the_notice_stack_instead_of_switching_off():
+    """P2-B45: the notice stack and the sticky calendar rows share one offset; nothing turns sticky off."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    layout = (root / "calendar/static/calendar/layout.css").read_text()
+    assert "position: static" not in layout
+    assert "main[data-jrc-app-main]:has(.calendar-layout) { overflow-anchor: none; }" in layout
+    css = (root / "jrc_ui/static/jrc_ui/ui.css").read_text()
+    assert "main[data-jrc-app-main] > .jrc-notices:has(> :not([hidden])) { margin-bottom: 0; padding-block:" in css
+    js = (root / "jrc_ui/static/jrc_ui/ui.js").read_text()
+    assert "host.style.top = desktop.matches ? `${-edge}px` : '';" in js
+    assert "`${host.offsetHeight - edge}px`" in js
+
+
 def test_every_used_accent_utility_has_a_shared_definition():
     """New utilities must not silently lose their client colour outside Tailwind."""
     import re

@@ -8,21 +8,37 @@ export const MEDIA_MD = '(min-width: 768px)'
 export const MEDIA_SM = '(min-width: 640px)'
 
 /**
- * One MediaQueryList per query string, shared by every caller. Without this,
+ * One MediaQueryList per window and query string, shared by every caller. Without this,
  * each mount allocates a fresh list and React re-subscribes on every render
  * whose `subscribe` identity changed.
  */
-const mediaQueryLists = new Map<string, MediaQueryList>()
+const mediaQueryLists = new WeakMap<Window, Map<string, MediaQueryList>>()
 
-function getMediaQueryList(query: string): MediaQueryList | null {
+function mediaWindow(useHost: boolean): Window {
+  try {
+    if (useHost && window.top?.matchMedia) return window.top
+  } catch {
+    // A cross-origin embed can only observe its own viewport.
+  }
+  return window
+}
+
+function getMediaQueryList(query: string, useHost: boolean): MediaQueryList | null {
   // Missing matchMedia (jsdom without the stub, ancient browser) is not an
   // error: fall through to `false`, which means "compact" for every min-width
   // query this app uses, and never subscribe.
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return null
-  let mql = mediaQueryLists.get(query)
+  if (typeof window === 'undefined') return null
+  const target = mediaWindow(useHost)
+  if (typeof target.matchMedia !== 'function') return null
+  let lists = mediaQueryLists.get(target)
+  if (!lists) {
+    lists = new Map()
+    mediaQueryLists.set(target, lists)
+  }
+  let mql = lists.get(query)
   if (!mql) {
-    mql = window.matchMedia(query)
-    mediaQueryLists.set(query, mql)
+    mql = target.matchMedia(query)
+    lists.set(query, mql)
   }
   return mql
 }
@@ -51,18 +67,18 @@ function getServerSnapshot(): boolean {
  * disagree — apps/web/tailwind.config.ts declares no `screens` override, so
  * both are Tailwind's defaults.
  */
-export function useMediaQuery(query: string): boolean {
+export function useMediaQuery(query: string, useHost = false): boolean {
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
-      const mql = getMediaQueryList(query)
+      const mql = getMediaQueryList(query, useHost)
       if (!mql) return () => {}
       mql.addEventListener('change', onStoreChange)
       return () => mql.removeEventListener('change', onStoreChange)
     },
-    [query],
+    [query, useHost],
   )
 
-  const getSnapshot = useCallback(() => getMediaQueryList(query)?.matches ?? false, [query])
+  const getSnapshot = useCallback(() => getMediaQueryList(query, useHost)?.matches ?? false, [query, useHost])
 
   return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)
 }
