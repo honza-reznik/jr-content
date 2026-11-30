@@ -1,5 +1,8 @@
 """P2-B52: permission delegation, invitation lifecycle and functional ownership."""
 
+# The pytest fixtures ``organization`` and ``workspace`` are imported from the sibling module.
+# ruff: noqa: F401, F811
+
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -22,7 +25,15 @@ from apps.members.permission_management import (
 from apps.members.permission_policy import fixed_permission
 from apps.members.permissions import can_change_dates, can_manage_trash, can_publish_directly, can_schedule
 from apps.members.services import accept_invitation, create_invitation, resend_invitation
-from apps.members.tests.test_permission_manager import browser, matrix_data, matrix_url, organization, user, users_url, workspace
+from apps.members.tests.test_permission_manager import (
+    browser,
+    matrix_data,
+    matrix_url,
+    organization,
+    user,
+    users_url,
+    workspace,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -32,21 +43,47 @@ def test_client_cannot_delegate_administrative_grants_added_to_builtin(organizat
     actor = user("client", organization, workspace, "client")
     admin = browser(user("admin", organization, org_role="owner"))
     if role != "owner" and role != "client":
-        assert admin.post(matrix_url(organization), matrix_data(organization, [
-            (role, "manage_workspace_settings", True), ("client", "manage_workspace_settings", False),
-        ])).status_code == 302
+        assert (
+            admin.post(
+                matrix_url(organization),
+                matrix_data(
+                    organization,
+                    [
+                        (role, "manage_workspace_settings", True),
+                        ("client", "manage_workspace_settings", False),
+                    ],
+                ),
+            ).status_code
+            == 302
+        )
     else:
-        assert admin.post(matrix_url(organization), matrix_data(organization, [
-            ("client", "manage_workspace_settings", False),
-        ])).status_code == 302
+        assert (
+            admin.post(
+                matrix_url(organization),
+                matrix_data(
+                    organization,
+                    [
+                        ("client", "manage_workspace_settings", False),
+                    ],
+                ),
+            ).status_code
+            == 302
+        )
     manager = effective_workspace_membership(actor, workspace)
     assert may_assign(manager, role) is (role == "client")
     if role != "client":
         target = user("target", organization, workspace, role)
         client = browser(actor)
-        assert client.post(users_url(workspace), {
-            "action": "remove", "member": target.workspace_memberships.get().pk,
-        }).status_code == 403
+        assert (
+            client.post(
+                users_url(workspace),
+                {
+                    "action": "remove",
+                    "member": target.workspace_memberships.get().pk,
+                },
+            ).status_code
+            == 403
+        )
 
 
 def test_builtin_invite_is_revalidated_after_matrix_change(organization, workspace):
@@ -54,11 +91,22 @@ def test_builtin_invite_is_revalidated_after_matrix_change(organization, workspa
     invitee = user("invitee", organization)
     admin = browser(user("admin", organization, org_role="owner"))
     with patch("apps.members.services._send_invite_email", return_value=True):
-        invitation = create_invitation(organization, invitee.email, "member", [{"role": "editor"}], actor,
-                                       workspace=workspace)
-    assert admin.post(matrix_url(organization), matrix_data(organization, [
-        ("editor", "manage_workspace_settings", True), ("client", "manage_workspace_settings", False),
-    ])).status_code == 302
+        invitation = create_invitation(
+            organization, invitee.email, "member", [{"role": "editor"}], actor, workspace=workspace
+        )
+    assert (
+        admin.post(
+            matrix_url(organization),
+            matrix_data(
+                organization,
+                [
+                    ("editor", "manage_workspace_settings", True),
+                    ("client", "manage_workspace_settings", False),
+                ],
+            ),
+        ).status_code
+        == 302
+    )
     with pytest.raises(ValueError, match="no longer available"):
         accept_invitation(invitation, invitee)
     assert not invitee.workspace_memberships.exists()
@@ -71,8 +119,17 @@ def test_custom_viewer_fixed_permissions_match_real_actions(organization, worksp
     viewer = user("viewer", organization, workspace, "viewer")
     role = CustomRole.objects.create(organization=organization, name="Observer", base_role="viewer")
     WorkspaceMembership.objects.filter(user=viewer, workspace=workspace).update(custom_role=role)
-    keys = ["create_content", "approve_posts", "request_changes", "publish_directly", "mark_published",
-            "change_dates", "move_to_trash", "restore_from_trash", "purge_trash"]
+    keys = [
+        "create_content",
+        "approve_posts",
+        "request_changes",
+        "publish_directly",
+        "mark_published",
+        "change_dates",
+        "move_to_trash",
+        "restore_from_trash",
+        "purge_trash",
+    ]
     assert all(fixed_permission("viewer", key, custom=True) is False for key in keys)
     data = matrix_data(organization, [(str(role.pk), key, True) for key in keys])
     assert admin.post(matrix_url(organization), data).status_code == 302
@@ -104,19 +161,36 @@ def test_api_action_grants_require_scope_and_current_role(organization, workspac
     membership = effective_workspace_membership(actor, workspace)
     for scopes in ({}, {"view_analytics": True}):
         key = _KeyMembership(membership, scopes)
-        assert not any(key.effective_permissions.get(k) for k in (
-            "create_content", "move_stage", "mark_published", "change_dates", "move_to_trash",
-        ))
+        assert not any(
+            key.effective_permissions.get(k)
+            for k in (
+                "create_content",
+                "move_stage",
+                "mark_published",
+                "change_dates",
+                "move_to_trash",
+            )
+        )
         with patch("apps.api.routers.content.enforce_http_rate_limits"), pytest.raises(HttpError) as exc:
-            stage_move(SimpleNamespace(workspace_membership=key), workspace.pk,
-                       StageMove(stage="script", expected_stage="idea"))
+            stage_move(
+                SimpleNamespace(workspace_membership=key),
+                workspace.pk,
+                StageMove(stage="script", expected_stage="idea"),
+            )
         assert exc.value.status_code == 403
     assert _KeyMembership(membership, {"approve_posts": True}).effective_permissions["move_stage"]
-    assert not _KeyMembership(membership, {"approve_posts": True, "move_stage": False}).effective_permissions["move_stage"]
+    assert not _KeyMembership(membership, {"approve_posts": True, "move_stage": False}).effective_permissions[
+        "move_stage"
+    ]
     assert not _KeyMembership(membership, {"approve_posts": True}).effective_permissions["mark_published"]
     admin = browser(user("admin", organization, org_role="owner"))
-    assert admin.post(matrix_url(organization), matrix_data(organization, [("client", "move_stage", False)])).status_code == 302
-    assert not _KeyMembership(effective_workspace_membership(actor, workspace), {"approve_posts": True}).effective_permissions["move_stage"]
+    assert (
+        admin.post(matrix_url(organization), matrix_data(organization, [("client", "move_stage", False)])).status_code
+        == 302
+    )
+    assert not _KeyMembership(
+        effective_workspace_membership(actor, workspace), {"approve_posts": True}
+    ).effective_permissions["move_stage"]
 
 
 @pytest.mark.parametrize("with_workspace", [False, True])
@@ -130,7 +204,9 @@ def test_legacy_invitation_audits_creation_and_acceptance(organization, workspac
         invitation = create_invitation(organization, invitee.email, "member", assignments, owner)
     accept_invitation(invitation, invitee)
     assert PermissionChange.objects.filter(organization=organization, actor=owner, action="org_invited").exists()
-    assert PermissionChange.objects.filter(organization=organization, actor=invitee, action="org_invite_accepted").exists()
+    assert PermissionChange.objects.filter(
+        organization=organization, actor=invitee, action="org_invite_accepted"
+    ).exists()
     if with_workspace:
         assert PermissionChange.objects.filter(workspace=workspace, action="workspace_invited").exists()
         assert PermissionChange.objects.filter(workspace=workspace, action="workspace_invite_accepted").exists()
@@ -174,8 +250,9 @@ def test_expired_invite_is_transferred_before_resend(organization, workspace, se
     invitee = user("invitee", organization)
     role = CustomRole.objects.create(organization=organization, name="Temporary role", base_role="editor")
     with patch("apps.members.services._send_invite_email", return_value=True):
-        invitation = create_invitation(organization, invitee.email, "member", [{"role": str(role.pk)}], admin,
-                                       workspace=workspace)
+        invitation = create_invitation(
+            organization, invitee.email, "member", [{"role": str(role.pk)}], admin, workspace=workspace
+        )
     Invitation.objects.filter(pk=invitation.pk).update(expires_at=timezone.now() - timedelta(days=1))
     data = {"action": "delete", "role": str(role.pk)}
     client = browser(admin)
@@ -203,7 +280,12 @@ def test_inactive_and_custom_nominal_owners_do_not_satisfy_owner_guard(organizat
     with pytest.raises(ValidationError, match="last organization owner"):
         ensure_organization_owner_remains(owner.org_memberships.get(), "last organization owner")
     admin = browser(user("admin", organization, org_role="admin"))
-    assert admin.post(users_url(workspace), {"action": "remove", "member": owner.workspace_memberships.get().pk}).status_code == 422
+    assert (
+        admin.post(
+            users_url(workspace), {"action": "remove", "member": owner.workspace_memberships.get().pk}
+        ).status_code
+        == 422
+    )
     user("backup-owner", organization, workspace, "owner", org_role="owner")
     ensure_workspace_owner_remains(owner.workspace_memberships.get())
     ensure_organization_owner_remains(owner.org_memberships.get(), "last organization owner")

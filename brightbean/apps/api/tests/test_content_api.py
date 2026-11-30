@@ -828,7 +828,10 @@ def test_shotlist_comments_respect_the_keys_channel_scope(key, content, user, wo
     assert api(key, "post", path, {"body": "Reply", "parent_id": str(hidden.pk)}).status_code == 404
     for parent in (None, str(visible.pk)):
         denied = api(
-            key, "post", path, {"body": "Note", "shotlist_version_id": str(hidden.shotlist_version_id), "parent_id": parent}
+            key,
+            "post",
+            path,
+            {"body": "Note", "shotlist_version_id": str(hidden.shotlist_version_id), "parent_id": parent},
         )
         assert denied.status_code == 422
         assert denied.json()["detail"] == "Text version not found."

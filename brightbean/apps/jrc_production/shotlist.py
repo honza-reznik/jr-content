@@ -87,7 +87,7 @@ def shotlist_choices(post, *, include_trashed=True):
 
     def orphan_label(value):
         if value.startswith(ARCHIVE_PREFIX):
-            key = value[len(ARCHIVE_PREFIX):]
+            key = value[len(ARCHIVE_PREFIX) :]
             label = OutputFormat(key).label if key in OutputFormat.values else key or "General"
             return f"Legacy shared shotlist · {label} (archived)"
         return OutputFormat(value).label if value in OutputFormat.values else value
@@ -104,7 +104,8 @@ def shotlist_formats(post):
 
     formats = set(post.platform_posts.values_list("output_format", flat=True))
     formats.update(
-        key for key in shotlist_choices(post)
+        key
+        for key in shotlist_choices(post)
         if key != GENERAL_KEY and not key.startswith(ARCHIVE_PREFIX) and not _is_output_key(key)
     )
     return sorted(formats, key=format_sort_key)
@@ -310,9 +311,7 @@ def move_item(post, item_id, user, *, index=None, offset=None, membership=None):
     item = _item(post, item_id)
     key = clean_format(post, list_key(item))
     ordered = [
-        other
-        for other in ShotlistItem.objects.select_for_update().filter(post_id=post.pk)
-        if list_key(other) == key
+        other for other in ShotlistItem.objects.select_for_update().filter(post_id=post.pk) if list_key(other) == key
     ]
     current = next(i for i, other in enumerate(ordered) if other.pk == item.pk)
     try:

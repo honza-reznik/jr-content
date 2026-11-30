@@ -59,9 +59,7 @@ def permission_matrix(request, org_id):
     custom_roles = list(CustomRole.objects.filter(organization=organization).order_by("name"))
     pending_assignments = [
         assignment.get("custom_role_id")
-        for invite in Invitation.objects.filter(
-            organization=organization, accepted_at__isnull=True
-        )
+        for invite in Invitation.objects.filter(organization=organization, accepted_at__isnull=True)
         for assignment in invite.workspace_assignments
     ]
     assigned_ids = {
@@ -201,13 +199,21 @@ def workspace_users(request, workspace_id):
         for member in members
     ]
     if manager.is_org_access:
-        implicit = OrgMembership.objects.filter(
-            organization=workspace.organization, org_role__in=FULL_ACCESS_ORG_ROLES
-        ).exclude(user_id__in=members.values("user_id")).select_related("user").order_by("user__name", "user__email")
-        rows.extend({
-            "member": member, "role_name": member.get_org_role_display(),
-            "protected": True, "org_access": True,
-        } for member in implicit)
+        implicit = (
+            OrgMembership.objects.filter(organization=workspace.organization, org_role__in=FULL_ACCESS_ORG_ROLES)
+            .exclude(user_id__in=members.values("user_id"))
+            .select_related("user")
+            .order_by("user__name", "user__email")
+        )
+        rows.extend(
+            {
+                "member": member,
+                "role_name": member.get_org_role_display(),
+                "protected": True,
+                "org_access": True,
+            }
+            for member in implicit
+        )
     permissions = manager.effective_permissions if not workspace.is_archived else {}
     choices = management.role_choices(workspace.organization, manager)
     choice_labels = dict(choices)
