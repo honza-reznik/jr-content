@@ -1,9 +1,25 @@
 "use strict";
 
-// P2-B51 (JRC-66): new content started by opening a section of the New content page. "Create content"
-// keeps it (open edits are saved first, as on a tab switch); "Cancel" and "← Content board" remove it:
-// deleted when nothing was saved, otherwise moved to Trash after a confirmation.
 (function () {
+    // The initial section buttons and Create content submit the same form.
+    // Keep the submitter enabled until native form serialization is complete.
+    const initial = document.getElementById("new-content-form");
+    if (initial) {
+        let submitting = false;
+        initial.addEventListener("submit", event => {
+            if (submitting) {
+                event.preventDefault();
+                return;
+            }
+            submitting = true;
+            initial.setAttribute("aria-busy", "true");
+        });
+        window.addEventListener("pageshow", () => {
+            submitting = false;
+            initial.removeAttribute("aria-busy");
+        });
+    }
+
     const actions = document.querySelector("[data-new-actions]");
     if (!actions) return;
     const finish = actions.querySelector("[data-new-finish]");
@@ -14,19 +30,36 @@
 
     document.addEventListener("jrc:panel-ready", event => { if (event.detail?.tab) tab.value = event.detail.tab; });
 
+    function setBusy(value) {
+        busy = value;
+        actions.setAttribute("aria-busy", String(value));
+        actions.querySelectorAll("button[type=submit]").forEach(button => { button.disabled = value; });
+    }
+
     function showError(text) {
         window.jrcUI.message(error, text, "error");
         error.hidden = false;
     }
 
+    async function saveEdits() {
+        return !window.jrcAutosave || await window.jrcAutosave.canLeave();
+    }
+
     finish.addEventListener("submit", async event => {
         event.preventDefault();
         if (busy) return;
-        busy = true;
+        setBusy(true);
+        error.hidden = true;
+        let leaving = false;
         try {
-            if (window.jrcAutosave && !(await window.jrcAutosave.canLeave())) return;
+            if (!(await saveEdits())) return;
             HTMLFormElement.prototype.submit.call(finish);
-        } finally { busy = false; }
+            leaving = true;
+        } catch {
+            showError("Could not save your edits. Try again.");
+        } finally {
+            if (!leaving) setBusy(false);
+        }
     });
 
     async function send(trash) {
@@ -41,28 +74,49 @@
 
     async function cancel() {
         if (busy) return;
-        busy = true;
+        setBusy(true);
         error.hidden = true;
+        let leaving = false;
         try {
+            if (!(await saveEdits())) return;
             let {status, data} = await send(false);
             if (status === 200 && data.confirm) {
                 if (!(await window.jrcUI.confirm(data.confirm))) return;
+                // Save edits made while the confirmation was visible as well.
+                if (!(await saveEdits())) return;
                 ({status, data} = await send(true));
             }
             if (status === 200 && data.url) {
                 window.location.assign(data.url);
+                leaving = true;
                 return;
             }
             showError(data.error || "The new content was not removed. Reload the page and try again.");
         } catch {
             showError("The new content was not removed. Check the connection and try again.");
-        } finally { busy = false; }
+        } finally {
+            if (!leaving) setBusy(false);
+        }
     }
 
     discard.addEventListener("submit", event => { event.preventDefault(); cancel(); });
-    document.querySelector("[data-new-leave]")?.addEventListener("click", event => {
+    // Leaving the editor is not consent to cancel a draft.
+    document.querySelector("[data-new-leave]")?.addEventListener("click", async event => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
-        cancel();
+        if (busy) return;
+        const url = event.currentTarget.href;
+        setBusy(true);
+        let leaving = false;
+        try {
+            if (!(await saveEdits())) return;
+            window.location.assign(url);
+            leaving = true;
+        } catch {
+            showError("Could not save your edits. Try again.");
+        } finally {
+            if (!leaving) setBusy(false);
+        }
     });
+    window.addEventListener("pageshow", () => setBusy(false));
 })();

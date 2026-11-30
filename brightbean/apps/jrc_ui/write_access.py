@@ -10,8 +10,10 @@ from uuid import UUID
 
 from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.http import Http404, HttpResponseNotAllowed
 from django.shortcuts import get_object_or_404
+from django.urls import Resolver404, resolve
 
 from apps.members.permissions import require_authored_content
 
@@ -409,6 +411,63 @@ def _require_author(request, membership, kind, kwargs):
     require_authored_content(membership.effective_permissions, request.user.pk, obj.author_id)
 
 
+def _pending_posts(kwargs):
+    from apps.composer.models import Post
+
+    return Post.objects.filter(
+        pk=kwargs["post_id"], workspace_id=kwargs["workspace_id"],
+        jrc_production__pending_creation=True, trashed_at__isnull=True,
+    )
+
+
+def _check_pending_content(request, kwargs):
+    """Pending content is private on browser routes naming the parent explicitly.
+
+    Batch/indirect IDs and non-browser callers must enforce the same rule in
+    their respective services; this is not a substitute for service checks.
+    """
+    if not {"workspace_id", "post_id"} <= kwargs.keys() or not request.user.is_authenticated:
+        return
+    from apps.composer.models import Post
+    from apps.jrc_production.models import PostProduction
+    from apps.jrc_production.services import can_create_content
+    from apps.members.access import effective_workspace_membership
+
+    post = _pending_posts(kwargs).select_related("workspace").first()
+    if post is None:
+        if getattr(request, "_jrc_pending_write", False):
+            # A concurrent Cancel may have removed it from the active manager.
+            get_object_or_404(
+                Post.objects, pk=kwargs["post_id"], workspace_id=kwargs["workspace_id"], trashed_at__isnull=True
+            )
+        return
+    membership = effective_workspace_membership(request.user, post.workspace)
+    if membership is None or post.workspace.is_archived or post.author_id != request.user.pk:
+        raise Http404
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        # The middleware holds this lock until the response is produced. Take
+        # locks in the same order as finish/discard; re-read state after waiting.
+        if getattr(request, "_jrc_pending_write", False):
+            post = get_object_or_404(
+                Post.objects.select_for_update(of=("self",)).select_related("workspace"),
+                pk=post.pk, workspace_id=kwargs["workspace_id"], trashed_at__isnull=True,
+            )
+            production = get_object_or_404(PostProduction.objects.select_for_update(), post_id=post.pk)
+            if not production.pending_creation:
+                return
+            membership = effective_workspace_membership(request.user, post.workspace)
+            if membership is None or post.workspace.is_archived or post.author_id != request.user.pk:
+                raise Http404
+        if not can_create_content(membership):
+            raise PermissionDenied("You cannot create content.")
+        if request.resolver_match.view_name in {
+            "jrc_production:move", "jrc_production:mark_published", "jrc_production:approval_decision",
+            "composer:transition_platform_post", "composer:post_delete",
+            "approvals:approve", "approvals:request_changes", "approvals:reject", "approvals:resume",
+        }:
+            raise PermissionDenied("Create the content first.")
+
+
 class WriteAccessMiddleware:
     """Cover normal, HTMX and unsafe non-POST requests through one gate."""
 
@@ -416,9 +475,28 @@ class WriteAccessMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
+        # Only writes to a pending draft need this outer transaction. The usual
+        # view middleware (including CSRF/RBAC) still runs inside get_response.
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            try:
+                match = resolve(request.path_info, urlconf=getattr(request, "urlconf", None))
+            except Resolver404:
+                match = None
+            if (
+                match
+                and {"workspace_id", "post_id"} <= match.kwargs.keys()
+                and _pending_posts(match.kwargs).exists()
+            ):
+                request._jrc_pending_write = True
+                with transaction.atomic():
+                    response = self.get_response(request)
+                    if response.status_code >= 400:
+                        transaction.set_rollback(True)
+                    return response
         return self.get_response(request)
 
     def process_view(self, request, view_func, view_args, view_kwargs):
+        _check_pending_content(request, view_kwargs)
         if request.method in {"GET", "HEAD", "OPTIONS"}:
             return None
         match = request.resolver_match

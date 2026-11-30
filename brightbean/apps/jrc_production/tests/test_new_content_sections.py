@@ -1,9 +1,15 @@
 """P2-B51 (JRC-66): greyed sections of the New content page open the detail's own section of new content."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Barrier
+from uuid import uuid4
 from urllib.parse import urlencode
 
 import pytest
+from django.core.exceptions import ValidationError
+from django.db import close_old_connections, connection
+from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
@@ -11,8 +17,7 @@ from apps.accounts.models import User
 from apps.composer.models import Post
 from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production import new_content
-from apps.jrc_production.models import ShotlistItem
-from apps.jrc_production.services import create_content
+from apps.jrc_texts.models import TextDocument, TextVersion
 from apps.jrc_production.views import TABS
 from apps.members.models import WorkspaceMembership
 
@@ -104,59 +109,214 @@ def test_create_content_keeps_it_and_opens_the_ordinary_detail(http, workspace):
     assert http.post(action("discard", post)).status_code == 404
 
 
-def test_cancel_deletes_new_content_without_saved_work(http, workspace, channel):
+def test_cancel_removes_empty_draft_from_active_content_but_preserves_recovery(http, workspace, channel):
     post = open_section(http, workspace, "content", channels=[channel.pk])
     response = http.post(action("discard", post), **XHR)
-    assert response.status_code == 200 and response.json()["url"] == reverse(BOARD) + f"?client={workspace.pk}"
-    assert not Post.objects.filter(pk=post.pk).exists()
-
-
-def test_cancel_without_javascript_returns_to_the_board(http, workspace):
-    post = open_section(http, workspace, "history")
-    response = http.post(action("discard", post))
-    assert response.status_code == 302 and response.url == reverse(BOARD) + f"?client={workspace.pk}"
-    assert not Post.objects.filter(pk=post.pk).exists()
-
-
-def test_cancel_asks_before_moving_saved_work_to_trash(http, workspace):
-    post = open_section(http, workspace, "concept", description="Saved concept")
-    response = http.post(action("discard", post), **XHR)
-    assert response.status_code == 200 and "already has saved work" in response.json()["confirm"]
-    assert Post.objects.get(pk=post.pk).trashed_at is None
+    assert response.status_code == 200 and "confirm" in response.json()
+    assert Post.objects.filter(pk=post.pk).exists()
     response = http.post(action("discard", post), {"trash": "1"}, **XHR)
+    assert response.status_code == 200 and response.json()["url"] == reverse(BOARD) + f"?client={workspace.pk}"
+    assert Post._base_manager.get(pk=post.pk).trashed_at is not None
+    assert not new_content.resumable(post.author, workspace).filter(pk=post.pk).exists()
+
+
+@pytest.mark.parametrize("description", ["", "Saved concept"])
+def test_cancel_without_javascript_requires_confirmation(http, workspace, description):
+    post = open_section(http, workspace, "concept", description=description)
+    response = http.post(action("discard", post))
     assert response.status_code == 200
+    assert b'name="trash" value="1"' in response.content
+    assert b'csrfmiddlewaretoken' in response.content
+    assert Post.objects.get(pk=post.pk).trashed_at is None
+    response = http.post(action("discard", post), {"trash": "1"})
+    assert response.status_code == 302 and response.url == reverse(BOARD) + f"?client={workspace.pk}"
     assert Post._base_manager.get(pk=post.pk).trashed_at is not None
 
 
-def test_saved_work_counts_shotlist_changes_but_not_the_automatic_thumbnail_item(workspace, user):
-    post = create_content(workspace, "Empty", user)
-    assert not new_content.has_saved_work(post)
-    ShotlistItem.objects.filter(post=post).update(is_done=True)
-    assert new_content.has_saved_work(post)
+def test_caption_only_is_preserved_in_trash(http, workspace, channel):
+    post = open_section(http, workspace, "caption", channels=[channel.pk])
+    variant = post.platform_posts.get()
+    latest = TextVersion.objects.filter(
+        document__platform_post=variant, document__kind=TextDocument.Kind.CAPTION, state="final"
+    ).order_by("-number").first()
+    response = http.post(detail(post, "?tab=caption"), {
+        "action": "save_caption", "platform_post": str(variant.pk),
+        "caption": "Caption without media", "base_version": str(latest.pk) if latest else "",
+    })
+    assert response.status_code == 302
+    assert TextVersion._base_manager.filter(document__post=post, text="Caption without media").exists()
+    assert "confirm" in http.post(action("discard", post), **XHR).json()
+    response = http.post(action("discard", post), {"trash": "1"}, **XHR)
+    assert response.status_code == 200
+    assert Post._base_manager.get(pk=post.pk).trashed_at is not None
+    assert TextVersion._base_manager.filter(document__post=post, text="Caption without media").exists()
 
 
-def test_only_the_author_sees_it_as_new_and_can_cancel(http, client, workspace, user):
+@pytest.mark.parametrize("tab", TABS)
+def test_all_sections_use_the_existing_detail_panel(http, workspace, channel, tab):
+    post = open_section(http, workspace, tab, channels=[channel.pk])
+    response = http.get(detail(post, f"?tab={tab}"), HTTP_X_JRC_TAB="1")
+    assert response.status_code == 200 and response["X-JRC-Tab"] == tab
+    assert f'data-tab="{tab}"'.encode() in response.content
+
+
+def test_only_the_author_can_open_or_finish_or_cancel_pending_content(http, client, workspace, user):
     post = open_section(http, workspace, "concept")
     other = User.objects.create_user(email="other@example.invalid", password="x", tos_accepted_at=timezone.now())
     WorkspaceMembership.objects.create(workspace=workspace, user=other, workspace_role="owner")
     client.force_login(other)
-    assert client.post(action("discard", post)).status_code == 404
-    assert client.get(detail(post, "?tab=concept")).context["new_draft"] is False
-    assert Post.objects.filter(pk=post.pk).exists()
+    assert client.post(action("discard", post), {"trash": "1"}).status_code == 404
+    assert client.post(action("finish", post)).status_code == 404
+    assert client.get(detail(post, "?tab=concept")).status_code == 404
+    board = client.get(reverse(BOARD), {"client": workspace.pk})
+    assert board.context["total"] == 0
+    page = client.get(reverse(NEW), {"client": workspace.pk})
+    assert not page.context["resumable_drafts"].filter(pk=post.pk).exists()
+    assert Post.objects.filter(pk=post.pk, jrc_production__pending_creation=True).exists()
 
 
-def test_abandoned_new_content_is_removed_when_still_empty(http, workspace):
+@pytest.mark.parametrize("operation", ["finish", "discard"])
+def test_current_create_permission_is_required_inside_transition(http, workspace, monkeypatch, operation):
+    post = open_section(http, workspace, "concept")
+    monkeypatch.setattr(new_content, "can_create_content", lambda membership: False)
+    assert http.post(action(operation, post), {"trash": "1"}).status_code == 403
+    assert Post.objects.filter(pk=post.pk, jrc_production__pending_creation=True).exists()
+
+
+@pytest.mark.parametrize("operation", ["finish", "discard"])
+def test_membership_revoked_before_transition(http, workspace, monkeypatch, operation):
+    post = open_section(http, workspace, "concept")
+    # Simulate the membership lookup under the lifecycle lock, independently
+    # of the earlier browser middleware check.
+    monkeypatch.setattr(new_content, "effective_workspace_membership", lambda *args: None)
+    assert http.post(action(operation, post), {"trash": "1"}).status_code == 404
+    assert Post.objects.filter(pk=post.pk, jrc_production__pending_creation=True).exists()
+
+
+@pytest.mark.parametrize("operation", ["finish", "discard"])
+def test_wrong_workspace_and_csrf_do_not_change_draft(http, workspace, user, operation):
+    post = open_section(http, workspace, "concept")
+    wrong = reverse(f"jrc_production:{operation}_new_content", kwargs={
+        "workspace_id": uuid4(), "post_id": post.pk,
+    })
+    assert http.post(wrong, {"trash": "1"}).status_code in {403, 404}
+    strict = Client(enforce_csrf_checks=True)
+    strict.force_login(user)
+    assert strict.post(action(operation, post), {"trash": "1"}).status_code == 403
+    assert Post.objects.filter(pk=post.pk, jrc_production__pending_creation=True).exists()
+
+
+def test_reads_and_multiple_tabs_never_discard_or_finish_a_draft(http, workspace):
     empty = open_section(http, workspace, "concept", title="Left empty")
     worked = open_section(http, workspace, "concept", title="Left with work", description="Kept")
-    # The board waits: the content may still be filled in another tab.
-    http.get(reverse(BOARD), {"client": workspace.pk})
-    assert Post.objects.filter(pk=empty.pk).exists()
     Post.objects.filter(pk__in=[empty.pk, worked.pk]).update(created_at=timezone.now() - timedelta(hours=1))
-    http.get(reverse(BOARD), {"client": workspace.pk})
-    assert not Post.objects.filter(pk=empty.pk).exists()
-    # Content with saved work stays and becomes ordinary content.
-    assert http.get(detail(worked, "?tab=concept")).context["new_draft"] is False
-    # Starting new content again removes the previous empty one right away.
-    fresh = open_section(http, workspace, "content", title="Started again")
-    http.get(reverse(NEW), {"client": workspace.pk})
-    assert not Post.objects.filter(pk=fresh.pk).exists()
+    for _ in range(2):
+        board = http.get(reverse(BOARD), {"client": workspace.pk})
+        assert board.status_code == 200 and board.context["total"] == 0
+        page = http.get(reverse(NEW), {"client": workspace.pk})
+        assert set(page.context["resumable_drafts"].values_list("pk", flat=True)) == {empty.pk, worked.pk}
+        assert http.get(detail(empty, "?tab=content")).context["new_draft"] is True
+        assert http.get(detail(worked, "?tab=concept")).context["new_draft"] is True
+    assert Post.objects.filter(pk__in=[empty.pk, worked.pk], jrc_production__pending_creation=True).count() == 2
+
+
+def test_creation_and_pending_marker_roll_back_together(http, workspace, monkeypatch):
+    def fail(post):
+        raise ValidationError("Test failure while marking draft.")
+
+    monkeypatch.setattr(new_content, "remember", fail)
+    response = http.post(reverse(CREATE), {
+        "workspace": workspace.pk, "origin": "page", "title": "Atomic draft", "open_tab": "concept",
+    })
+    assert response.status_code == 400
+    assert not Post._base_manager.filter(workspace=workspace, title="Atomic draft").exists()
+
+
+def test_pending_workflow_actions_require_finish(http, workspace, channel):
+    post = open_section(http, workspace, "content", channels=[channel.pk])
+    for name in ("move", "mark_published", "approval_decision"):
+        url = reverse(f"jrc_production:{name}", kwargs={"workspace_id": workspace.pk, "post_id": post.pk})
+        assert http.post(url, {"stage": "review", "decision": "approve"}).status_code == 403
+    variant = post.platform_posts.get()
+    assert http.post(detail(post, "?tab=publish"), {
+        "action": "set_date", "platform_post": str(variant.pk),
+    }).status_code == 403
+    assert Post.objects.filter(pk=post.pk, jrc_production__pending_creation=True).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("operations", [("finish", "discard"), ("discard", "discard")])
+def test_concurrent_lifecycle_transitions_are_serialized(http, workspace, user, operations):
+    if connection.vendor != "postgresql":
+        pytest.skip("This test requires PostgreSQL row locks.")
+    post = open_section(http, workspace, "concept")
+    start = Barrier(2)
+
+    def perform(operation):
+        close_old_connections()
+        try:
+            browser = Client()
+            browser.force_login(user)
+            start.wait(timeout=15)
+            return browser.post(action(operation, post), {"trash": "1"}, **XHR).status_code
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(perform, operation) for operation in operations]
+        statuses = sorted(f.result(timeout=30) for f in futures)
+    stored = Post._base_manager.get(pk=post.pk)
+    assert not stored.jrc_production.pending_creation
+    if stored.trashed_at is None:
+        assert statuses == [302, 404]
+    else:
+        assert statuses == [200, 404]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_caption_and_cancel_cannot_lose_a_successful_save(http, workspace, user, channel):
+    if connection.vendor != "postgresql":
+        pytest.skip("This test requires PostgreSQL row locks.")
+    post = open_section(http, workspace, "caption", channels=[channel.pk])
+    variant = post.platform_posts.get()
+    latest = TextVersion.objects.filter(
+        document__platform_post=variant, document__kind=TextDocument.Kind.CAPTION, state="final"
+    ).order_by("-number").first()
+    payload = {
+        "action": "save_caption", "platform_post": str(variant.pk),
+        "caption": "Concurrent caption", "base_version": str(latest.pk) if latest else "",
+    }
+    start = Barrier(2)
+
+    def perform(cancel):
+        close_old_connections()
+        try:
+            browser = Client()
+            browser.force_login(user)
+            start.wait(timeout=15)
+            if cancel:
+                return browser.post(action("discard", post), {"trash": "1"}, **XHR).status_code
+            return browser.post(detail(post, "?tab=caption"), payload).status_code
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        saving = pool.submit(perform, False)
+        cancelling = pool.submit(perform, True)
+        saved, cancelled = saving.result(timeout=30), cancelling.result(timeout=30)
+    assert cancelled == 200
+    assert Post._base_manager.get(pk=post.pk).trashed_at is not None
+    assert saved in {302, 404}
+    if saved == 302:
+        assert TextVersion._base_manager.filter(document__post=post, text="Concurrent caption").exists()
+
+
+@pytest.mark.parametrize("stage", ["review", "ready", "approved", "published"])
+def test_opening_a_section_cannot_start_approval_or_publication(http, workspace, channel, stage):
+    response = http.post(reverse(CREATE), {
+        "workspace": workspace.pk, "origin": "page", "title": "External stage",
+        "open_tab": "content", "stage": stage, "channels": [str(channel.pk)],
+        "publish_at": "2027-01-15T12:00",
+    })
+    assert response.status_code == 400
+    assert not Post._base_manager.filter(workspace=workspace, title="External stage").exists()

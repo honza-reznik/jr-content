@@ -26,7 +26,7 @@
 {% endif %}
 <div class="mx-auto w-full max-w-5xl pb-8">
     {% if new_draft %}
-    {# P2-B51: leaving new content that was not created yet is Cancel (removes it when nothing was saved). #}
+    {# P2-B51: leaving preserves a draft; Cancel explicitly moves it to Trash. #}
     <a href="{{ board_url }}" class="inline-flex items-center gap-2 text-sm font-medium text-stone-500 hover:text-stone-800 mb-5" data-new-leave>
         <span aria-hidden="true">←</span> Content board
     </a>
@@ -93,6 +93,9 @@
         </div>
     </header>
 
+    {% if new_draft %}
+    <p class="mt-4 text-sm text-stone-600">This draft is saved but not created yet. You can resume it from New content. Create it before approval or publication.</p>
+    {% endif %}
     {% include "jrc_production/_section_tabs.html" %}
 
     <div id="content-panel" data-content-panel>{% include "jrc_production/_detail_panel.html" %}</div>

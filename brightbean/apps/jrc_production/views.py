@@ -280,7 +280,7 @@ def _board_context(request):
     board_query = urlencode(params)
     if request.session.get(BOARD_QUERY_KEY) != board_query:
         request.session[BOARD_QUERY_KEY] = board_query
-    posts = Post.objects.filter(workspace_id=selected or None)
+    posts = Post.objects.filter(workspace_id=selected or None).exclude(jrc_production__pending_creation=True)
     if channel == "none":
         posts = posts.exclude(pk__in=PlatformPost.objects.values("post_id"))
     elif channel:
@@ -365,7 +365,6 @@ def _board_context(request):
 @login_required
 @require_GET
 def board(request):
-    new_content_drafts.discard_abandoned(request, min_age=new_content_drafts.ABANDONED_AFTER)
     try:
         context = _board_context(request)
     except ValidationError as exc:
@@ -472,11 +471,12 @@ def _new_content_page(request, *, values=None, error="", status=200):
         chosen_outputs.append(f"{account_id}:{output_format}")
     return render(
         request,
-        "jrc_production/content_new.html",
+        "jrc_production/content_new_resumable.html",
         {
             **options,
             "values": values,
             "chosen_channels": chosen_outputs,
+            "resumable_drafts": new_content_drafts.resumable(request.user, options["fixed"]["workspace"]),
             "error": error,
             "board_url": _board_url(request),
             # P2-B51 (JRC-66): greyed sections; opening one creates the content (``create``, ``open_tab``).
@@ -502,8 +502,6 @@ def new_content(request):
     if request.GET.get("client"):
         # Links from a client's calendar name it; the page then opens in that client (P2-B13).
         open_workspace(request, request.GET["client"])
-    # P2-B51: starting new content again leaves earlier unfinished new content; remove it if still empty.
-    new_content_drafts.discard_abandoned(request)
     return _new_content_page(request, values=values)
 
 
@@ -554,18 +552,29 @@ def create(request):
         # The window sends outputs (channel:format); the New content page channels (default format).
         "channels": request.POST.getlist("outputs") + request.POST.getlist("channels"),
     }
+    open_tab = request.POST.get("open_tab", "")
+    pending = from_page and open_tab in TABS
     try:
-        post = create_content(
-            workspace,
-            values["title"],
-            request.user,
-            social_account_ids=values["channels"],
-            description=values["description"],
-            stage=values["stage"],
-            publish_at=_publish_at(workspace, values["publish_at"]),
-            script=values["script"],
-            shotlist=values["shotlist"].splitlines(),
-        )
+        # Approval and scheduling may have external effects; they are not draft operations.
+        if pending and (
+            values["stage"] not in ProductionStage.values
+            or values["stage"] in {PipelineStage.READY, PipelineStage.APPROVED, PipelineStage.PUBLISHED, "review"}
+        ):
+            raise ValidationError("Create the content before starting review or planning publication.")
+        with transaction.atomic():
+            post = create_content(
+                workspace,
+                values["title"],
+                request.user,
+                social_account_ids=values["channels"],
+                description=values["description"],
+                stage=values["stage"],
+                publish_at=_publish_at(workspace, values["publish_at"]),
+                script=values["script"],
+                shotlist=values["shotlist"].splitlines(),
+            )
+            if pending:
+                new_content_drafts.remember(post)
     except ValidationError as exc:
         error = " ".join(exc.messages)
         if from_page:
@@ -575,11 +584,7 @@ def create(request):
         messages.error(request, error)
         return redirect(_safe_next(request) or reverse("jrc_production:board") + f"?client={workspace.id}")
     detail_url = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.id, "post_id": post.id})
-    open_tab = request.POST.get("open_tab", "")
-    if from_page and open_tab in TABS:
-        # P2-B51 (JRC-66): opening a section creates the content now, so the section is the detail's own
-        # component. Until "Create content" or "Cancel" the detail shows it as new content.
-        new_content_drafts.remember(post)
+    if pending:
         return redirect(detail_url + tab_query(open_tab))
     if from_page:
         # The page opens the new content itself; the notice says where it went.
@@ -611,6 +616,7 @@ def create(request):
 def move(request, workspace_id, post_id):
     workspace = get_object_or_404(Workspace, pk=workspace_id, is_archived=False)
     post = get_object_or_404(Post, pk=post_id, workspace=workspace)
+    new_content_drafts.require_created(post)
     try:
         scheduled_at = None
         if request.POST.get("scheduled_at"):
@@ -801,6 +807,11 @@ def content_detail(request, workspace_id, post_id):
         ),
         pk=post_id,
     )
+    pending = new_content_drafts.is_pending(post)
+    if pending and post.author_id != request.user.pk:
+        raise Http404
+    if pending and request.method == "POST" and not can_create_content(membership):
+        raise PermissionDenied("You cannot create content.")
     active_tab = request.GET.get("tab", "")
     if active_tab == "video":
         active_tab = "content"
@@ -824,6 +835,7 @@ def content_detail(request, workspace_id, post_id):
     date_error = ""
     action = request.POST.get("action")
     if request.method == "POST" and action in {"set_date", "change_proposed_output_date", "change_output_date"}:
+        new_content_drafts.require_created(post)
         if action == "set_date" and not can_schedule(membership):
             raise PermissionDenied("You cannot schedule content.")
         active_tab = "publish"
@@ -1171,6 +1183,8 @@ def content_detail(request, workspace_id, post_id):
             can_view_internal_notes=can_view_internal_notes,
             return_to=return_to,
         )
+        if pending:
+            approval_ctx["can_decide"] = False
     script_sections = []
     if active_tab == "script":
         # P2-B14: one script with a section per format of the content (shown when it has several).
@@ -1191,11 +1205,11 @@ def content_detail(request, workspace_id, post_id):
             return_to=return_to,
         )
     publish_channels = []
-    can_publish = can_publish_directly(membership)
+    can_publish = not pending and can_publish_directly(membership)
     client_role = is_client(membership)
     can_edit_proposal = may_edit_shared_proposal(post, membership) and can_change_proposal(post)
     change_date_url = ""
-    if client_role and not can_edit_proposal:
+    if not pending and client_role and not can_edit_proposal:
         timing = post.publication_timing
         target = next(
             (
@@ -1250,12 +1264,12 @@ def content_detail(request, workspace_id, post_id):
             # what is offered and for the reasons shown next to an unavailable action.
             schedule_blocker = publication_blocker(variant)
             may_schedule = (
-                can_schedule(membership)
+                not pending and can_schedule(membership)
                 and getattr(getattr(account, "jrc_channel", None), "is_enabled", False)
                 and account.jrc_channel.kind in {"manual", "custom"}
             )
             date_action = ""
-            if scheduled_at and drop_refusal(variant, membership, date_only=True) is None:
+            if not pending and scheduled_at and drop_refusal(variant, membership, date_only=True) is None:
                 date_action = "change_proposed_output_date" if proposed_date else "change_output_date"
             if (
                 not date_action
@@ -1325,7 +1339,7 @@ def content_detail(request, workspace_id, post_id):
     from .board_actions import stage_moves as allowed_stage_moves
 
     # P2-B25 (JRC-48): the Stage field offers what a drag on the board would.
-    stage_moves = [] if fragment else allowed_stage_moves(post, membership)
+    stage_moves = [] if fragment or pending else allowed_stage_moves(post, membership)
     response = render(
         request,
         "jrc_production/_detail_panel.html" if fragment else "jrc_production/content_detail.html",
@@ -1339,7 +1353,7 @@ def content_detail(request, workspace_id, post_id):
             "pipeline_stage_label": PipelineStage(pipeline_stage(post)).label,
             "stage_choices": PipelineStage.choices,
             "stage_moves": stage_moves,
-            "can_approve_stage": can_approve_now(post, membership, stage_moves),
+            "can_approve_stage": not pending and can_approve_now(post, membership, stage_moves),
             "active_tab": active_tab,
             "text_colors": TEXT_COLORS,
             "highlight_colors": HIGHLIGHT_COLORS,
@@ -1391,8 +1405,9 @@ def content_detail(request, workspace_id, post_id):
     )
     # The panel and the page share one address: a cache must never answer one with the other.
     patch_vary_headers(response, ["X-JRC-Tab"])
-    if fragment:
+    if pending or fragment:
         add_never_cache_headers(response)
+    if fragment:
         response["X-JRC-Tab"] = active_tab
     return response
 
@@ -1711,6 +1726,7 @@ def shotlist_action(request, workspace_id, post_id):
 def mark_published(request, workspace_id, post_id):
     workspace = get_object_or_404(Workspace, pk=workspace_id)
     post = get_object_or_404(Post, pk=post_id, workspace=workspace)
+    new_content_drafts.require_created(post)
     try:
         mark_published_manually(
             post,
@@ -1820,6 +1836,7 @@ def approval_decision(request, workspace_id, post_id):
     the buttons on the page only mirror ``can_decide``.
     """
     workspace, post = _comment_post_for_member(request, workspace_id, post_id)
+    new_content_drafts.require_created(post)
     decision = request.POST.get("decision", "")
     expected_stage = request.POST.get("expected_stage", "")
     try:
