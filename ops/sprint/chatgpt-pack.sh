@@ -40,6 +40,16 @@ napiš ho do seznamu „Chybí soubory“ a pokračuj s tím, co máš. Přidej/
 3. Seznam „Chybí soubory“ (pokud něco), „Jak ověřit“ (které testy spustit).
 T
 fi
+if [ "$mode" = code ] && [ -s "$OUT/$id-review-vystup.md" ]; then
+  echo
+  echo "## Nálezy k opravě (tvoje předchozí kontrola)"
+  echo
+  echo "Oprav všechny nálezy **VYSOKÁ** a **STŘEDNÍ** (NÍZKÉ jen pokud jsou triviální). Ke každé VYSOKÉ/STŘEDNÍ přidej regresní test"
+  echo "(pytest, nové testy klidně do nového souboru). Kde oprava vyžaduje rozhodnutí produktu, zvol bezpečnější variantu a napiš to"
+  echo "do shrnutí. Přiložené soubory níže jsou aktuální verze z větve bloku (po předchozích změnách)."
+  echo
+  cat "$OUT/$id-review-vystup.md"
+fi
 echo
 echo "## Zadání bloku"
 echo
@@ -49,8 +59,8 @@ echo "## Odpovědi a pravidla kola"
 echo
 sed -n '/^## Odpovědi Honzy (29. 11./,/^## Bloky kola 4/p' "$KB/vyvoj/tickety-kolo4-2026-11-29.md"
 if [ "$mode" = review ]; then
-  echo; echo "## Diff větve blok/$id proti main"; echo; echo '```diff'
-  git -C "$WT" diff -U12 main...HEAD -- . ':!*.lock' ':!*package-lock.json' ':!*.png' ':!*.jpg' ':!*.webp' ':!*.mp4' ':!**/dist/**'
+  echo; echo "## Diff větve blok/$id proti ${BASE:-main}"; echo; echo '```diff'
+  git -C "$WT" diff -U12 "${BASE:-main}"...HEAD -- . ':!*.lock' ':!*package-lock.json' ':!*.png' ':!*.jpg' ':!*.webp' ':!*.mp4' ':!**/dist/**'
   git -C "$WT" diff -U12 -- . ':!*.lock' ':!**/dist/**'
   echo '```'
 else
