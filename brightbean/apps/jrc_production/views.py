@@ -1202,6 +1202,7 @@ def content_detail(request, workspace_id, post_id):
                 variant
                 for variant in post.platform_posts.all()
                 if timing.at is not None
+                and variant.is_reschedulable
                 and variant.publication_timing == timing
                 and drop_refusal(variant, membership, date_only=True) is None
             ),
@@ -1238,8 +1239,8 @@ def content_detail(request, workspace_id, post_id):
             caption = carousel_output["caption"]
             content = [row["item"] for row in carousel_output["items"]]
             timing = variant.publication_timing
-            proposed_date = timing.proposed
-            scheduled_at = timing.at
+            proposed_date = not publication and timing.proposed
+            scheduled_at = publication.published_at if publication else timing.at
             if scheduled_at:
                 scheduled_at = timezone.localtime(scheduled_at, ZoneInfo(workspace.effective_timezone or "UTC"))
             video_final = bool(
