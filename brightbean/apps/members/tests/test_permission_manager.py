@@ -638,6 +638,48 @@ def test_workspace_client_sees_generic_invitation_limit_across_workspaces(organi
     ]
 
 
+def test_resending_an_older_workspace_invitation_uses_the_shared_address_limit(organization, workspace, settings):
+    settings.INVITE_MAX_SENDS = 3
+    settings.INVITE_RESEND_COOLDOWN_SECONDS = 0
+    other = Workspace.objects.create(organization=organization, name="Other workspace")
+    third = Workspace.objects.create(organization=organization, name="Third workspace")
+    person = user("admin", organization, org_role="admin")
+    admin = browser(person)
+    third_client = browser(user("third-client", organization, third, "client"))
+    invitee = user("invitee", organization)
+    invite = {"action": "invite", "email": invitee.email, "role": "viewer"}
+    assert admin.post(users_url(workspace), invite).status_code == 302
+    older = Invitation.objects.get(email=invite["email"])
+    assert admin.post(users_url(other), invite).status_code == 302
+    org_header = {"X-JRC-Organization-Id": str(organization.pk)}
+    assert admin.post(reverse("members:resend_invite", args=[older.pk]), headers=org_header).status_code == 302
+
+    older.refresh_from_db()
+    assert older.send_count == 3
+    response = third_client.post(users_url(third), invite)
+    assert response.status_code == 422
+    assert b"This invitation cannot be sent right now." in response.content
+    accept_invitation(older, invitee)
+    assert third_client.post(users_url(third), invite).status_code == 422
+    assert Invitation.objects.filter(email=invite["email"]).count() == 2
+
+
+def test_accepting_workspace_invitation_audits_an_existing_membership(organization, workspace):
+    admin = browser(user("admin", organization, org_role="admin"))
+    invitee = user("invitee", organization)
+    invite = {"action": "invite", "email": invitee.email, "role": "viewer"}
+    assert admin.post(users_url(workspace), invite).status_code == 302
+    invitation = Invitation.objects.get(email=invitee.email)
+    membership = WorkspaceMembership.objects.create(user=invitee, workspace=workspace, workspace_role="editor")
+
+    accept_invitation(invitation, invitee)
+
+    membership.refresh_from_db()
+    assert membership.workspace_role == "editor"
+    accepted = PermissionChange.objects.get(action="workspace_invite_accepted", workspace=workspace, actor=invitee)
+    assert accepted.details == {"invitation": str(invitation.pk), "role": "editor", "membership_added": False}
+
+
 def test_resending_and_revoking_a_workspace_invitation_audits_the_state(organization, workspace, settings):
     settings.INVITE_RESEND_COOLDOWN_SECONDS = 0
     person = user("admin", organization, org_role="admin")

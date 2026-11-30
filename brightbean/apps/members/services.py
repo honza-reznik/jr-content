@@ -290,19 +290,18 @@ def create_invitation(org, email, org_role, workspace_assignments, invited_by, *
 def _recent_send_count(org, email) -> int:
     """How many times this address has been mailed about this org lately.
 
-    Bounded by the invitation lifetime rather than counting forever: the loop
-    worth stopping happens in minutes, while an invitation that quietly expired
-    months ago should not bar someone from being invited today.
+    Counters carry the previous total forward. Pick the highest recent total:
+    an older invitation may have been resent after a newer one was created,
+    and accepting either invitation does not undo the sends.
     """
     since = timezone.now() - timedelta(days=INVITE_EXPIRY_DAYS)
     return (
         Invitation.objects.filter(
             organization=org,
             email=email,
-            accepted_at__isnull=True,
             created_at__gte=since,
         )
-        .order_by("-created_at")
+        .order_by("-send_count")
         .values_list("send_count", flat=True)
         .first()
         or 0
@@ -397,19 +396,20 @@ def accept_invitation(invitation, user, *, require_email_match=True):
 
     # Create workspace memberships
     for workspace, role, custom, workspace_invite in assignments:
-        _, added = WorkspaceMembership.objects.get_or_create(
+        membership, added = WorkspaceMembership.objects.get_or_create(
             user=user,
             workspace=workspace,
             defaults={"workspace_role": role, "custom_role": custom},
         )
-        if workspace_invite and added:
+        if workspace_invite:
             audit(
                 invitation.organization,
                 user,
                 "workspace_invite_accepted",
                 {
                     "invitation": str(invitation.pk),
-                    "role": str(custom.pk) if custom else role,
+                    "role": str(membership.custom_role_id or membership.workspace_role),
+                    "membership_added": added,
                 },
                 workspace=workspace,
             )
@@ -471,9 +471,12 @@ def resend_invitation(invitation, *, actor=None):
     _ensure_can_accept(invitation.email)
 
     max_sends = getattr(settings, "INVITE_MAX_SENDS", 3)
-    if invitation.send_count >= max_sends:
+    # Other workspaces can have a pending invite for the same address. The
+    # organization lock serializes sends across those rows as well as this one.
+    already_sent = max(invitation.send_count, _recent_send_count(invitation.organization, invitation.email))
+    if already_sent >= max_sends:
         raise ValueError(
-            f"This invitation has already been sent {invitation.send_count} times. "
+            f"This address has already been sent {already_sent} invitations for this organization. "
             "Check the address with them directly rather than sending it again."
         )
 
@@ -495,7 +498,8 @@ def resend_invitation(invitation, *, actor=None):
     before = {"expires_at": invitation.expires_at.isoformat(), "send_count": invitation.send_count}
     invitation.token = secrets.token_urlsafe(32)
     invitation.expires_at = timezone.now() + timedelta(days=INVITE_EXPIRY_DAYS)
-    invitation.save(update_fields=["token", "expires_at"])
+    invitation.send_count = already_sent
+    invitation.save(update_fields=["token", "expires_at", "send_count"])
     # An older email still waiting in the queue carries the link that has just stopped working.
     cancel_pending(invitation_id=str(invitation.pk))
 
