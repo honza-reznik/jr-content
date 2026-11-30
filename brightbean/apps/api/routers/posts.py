@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import uuid
 
+from django.core.exceptions import PermissionDenied
 from django.http import Http404, HttpRequest
 from django.shortcuts import get_object_or_404
 from ninja import Router
@@ -39,11 +40,13 @@ from apps.api.schemas import (
     ScheduleRequest,
     UpdatePostRequest,
 )
+from apps.composer.managers import prefetch_labeled_outputs
 from apps.composer.models import PlatformPost, Post
 from apps.composer.services import (
     can_change_proposal,
     copies_to_schedule,
     create_post,
+    lock_copies,
     media_change_blocker,
     record_title_change,
     set_post_proposal,
@@ -51,6 +54,8 @@ from apps.composer.services import (
     transition_platform_post,
     usable_media_types,
 )
+from apps.members.access import effective_workspace_membership
+from apps.members.permissions import can_change_dates, require_output_date_change
 from apps.social_accounts.models import SocialAccount
 
 router = Router(tags=["posts"])
@@ -79,6 +84,12 @@ def _require_schedule(request: HttpRequest) -> None:
 
     if not can_schedule(getattr(request, "workspace_membership", None)):
         raise HttpError(403, "Permission denied: publish_directly")
+
+
+def _require_date_change(request, post, *, output=False):
+    membership = effective_workspace_membership(request.user, post.workspace)
+    if not can_change_dates(membership, post, output=output):
+        raise HttpError(403, "Permission denied: change_dates")
 
 
 def _resolve_account(request: HttpRequest, social_account_id: uuid.UUID) -> SocialAccount:
@@ -146,7 +157,7 @@ def _get_workspace_post(request: HttpRequest, post_id: uuid.UUID, *, for_write=F
     IDs to a partial-scope bearer.
     """
     post = get_object_or_404(
-        Post.objects.prefetch_related("platform_posts__social_account"),
+        Post.objects.prefetch_related(prefetch_labeled_outputs()),
         id=post_id,
         workspace_id=request.api_key.workspace_id,  # type: ignore[attr-defined]
     )
@@ -355,17 +366,6 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
     if not post.is_editable:
         raise HttpError(409, f"Post is not editable in status {post.status}.")
 
-    # Re-timing a scheduled post is publish-budget behaviour: pushing
-    # ``scheduled_at`` into the past makes the publisher fire the post on
-    # its very next poll (~15 s), and pushing it far into the future buries
-    # admin-scheduled content. Either is a privilege escalation for a key
-    # that doesn't hold ``publish_directly`` — the create / schedule routes
-    # and every MCP transition tool gate this exact mutation on that
-    # permission, and the PATCH route must do the same to stay consistent.
-    # Codex PR #53 security review (round 4) caught this gap.
-    if payload.scheduled_at is not None and post.platform_posts.filter(status="scheduled").exists():
-        _require_schedule(request)
-
     # ---- Validate-everything-first.
     #
     # Codex review found two bugs in the previous implementation:
@@ -406,6 +406,18 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
 
     with transaction.atomic():
         before = reviewed_content(post)
+        if payload.scheduled_at is not None or payload.proposed_publish_at is not None:
+            post = _get_workspace_post(request, post_id, for_write=True)
+        if payload.scheduled_at is not None:
+            has_schedule = bool(post.scheduled_at) or any(
+                pp.status == PlatformPost.Status.SCHEDULED or pp.scheduled_at for pp in post.platform_posts.all()
+            )
+            if has_schedule:
+                # A key with an edit scope alone cannot re-time a publisher job.
+                _require_schedule(request)
+            _require_date_change(request, post, output=has_schedule)
+        if payload.proposed_publish_at is not None:
+            _require_date_change(request, post)
         old_title = post.title
         update_fields: list[str] = []
         if payload.caption is not None:
@@ -421,9 +433,6 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
             post.internal_notes = payload.internal_notes
             update_fields.append("internal_notes")
         if payload.proposed_publish_at is not None:
-            # reviewed_content has locked the parent. Re-read its dates before
-            # deciding whether the PATCH can change the proposal.
-            post.refresh_from_db(fields=["scheduled_at", "proposed_publish_at"])
             if not can_change_proposal(post):
                 # Same rule and message as the content detail header: a
                 # proposal cannot replace a committed publication schedule.
@@ -496,16 +505,6 @@ def schedule(request, post_id: uuid.UUID, payload: ScheduleRequest):
     # is checked per copy in ``transition_platform_post``). A single-account
     # key produces one child, but defensively we apply the transition to all
     # of them so we don't half-schedule.
-    drafts = copies_to_schedule(post)
-    if not drafts:
-        raise HttpError(409, "No draft or approved platform posts to schedule.")
-
-    # Quota check is per-account, so we evaluate it once per child before
-    # we touch any state. Doing the checks first means an over-quota
-    # account fails the whole route with 429 — no partial commit.
-    for pp in drafts:
-        check_platform_quota(pp.social_account)
-
     # Wrap the per-child transitions in a single outer atomic so a
     # mid-loop ValueError rolls back any earlier ``scheduled`` commits.
     # Without this, child 1 could be persisted as ``scheduled`` while
@@ -515,6 +514,18 @@ def schedule(request, post_id: uuid.UUID, payload: ScheduleRequest):
     from django.db import transaction
 
     with transaction.atomic():
+        lock_copies([post.pk])
+        post = _get_workspace_post(request, post_id, for_write=True)
+        drafts = copies_to_schedule(post)
+        if not drafts:
+            raise HttpError(409, "No draft or approved platform posts to schedule.")
+        membership = effective_workspace_membership(request.user, post.workspace)
+        try:
+            for pp in drafts:
+                require_output_date_change(membership, pp, payload.scheduled_at)
+                check_platform_quota(pp.social_account)
+        except PermissionDenied as exc:
+            raise HttpError(403, str(exc)) from exc
         for pp in drafts:
             try:
                 transition_platform_post(pp, "scheduled", scheduled_at=payload.scheduled_at)

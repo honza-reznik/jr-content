@@ -1,4 +1,5 @@
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
@@ -9,7 +10,13 @@ from apps.approvals import services as approvals
 from apps.approvals.models import PostComment
 from apps.calendar.drag import drop_refusal
 from apps.composer.models import PlatformPost, Post
-from apps.composer.services import can_change_proposal, children_are_locked, set_post_proposal, sync_post_scheduled_at
+from apps.composer.services import (
+    can_change_proposal,
+    children_are_locked,
+    require_publishable,
+    set_post_proposal,
+    sync_post_scheduled_at,
+)
 from apps.jrc_channels.models import ChannelProfile
 from apps.members.access import effective_workspace_membership
 from apps.members.note_visibility import note_audience
@@ -23,6 +30,7 @@ from apps.members.permissions import (
     is_client,
     is_planned,
     release_blocker,
+    require_output_date_change,
     review_available,
 )
 
@@ -72,13 +80,14 @@ def latest_phase_tab(post):
     from apps.jrc_texts.models import TextDocument, TextVersion
 
     from .models import ShotlistItem
+    from .shotlist import active_items_filter
 
     if {variant.status for variant in post.platform_posts.all()} & _WAITING_FOR_APPROVAL:
         return "approval"
     if pipeline_stage(post) in _APPROVED_OR_LATER:
         return "publish"
     # The thumbnail line belongs to every shotlist; the content has a shotlist once it has a shot.
-    lines = list(post.jrc_shotlist_items.values_list("kind", "is_done"))
+    lines = list(post.jrc_shotlist_items.filter(active_items_filter()).values_list("kind", "is_done"))
     if any(kind == ShotlistItem.Kind.ITEM for kind, _done in lines):
         return "content" if all(done for _kind, done in lines) else "shotlist"
     has_script = (
@@ -104,9 +113,11 @@ def initial_stages(membership):
     if not can_create_content(membership):
         return []
     workspace = membership.workspace
-    stages = list(ProductionStage.values)
-    if review_available(workspace):
-        stages.append(PipelineStage.REVIEW)
+    stages = [ProductionStage.IDEA]
+    if membership.effective_permissions.get("move_stage", False):
+        stages = list(ProductionStage.values)
+        if review_available(workspace):
+            stages.append(PipelineStage.REVIEW)
     if can_schedule(membership) and not release_blocker(workspace, PlatformPost.Status.DRAFT):
         stages.append(PipelineStage.READY)
     return stages
@@ -123,38 +134,41 @@ def _chosen_outputs(workspace, choices):
     """
     from apps.composer import output_formats
 
+    choices = [parse_output_choice(value) for value in choices]
+    if not choices:
+        return []
+    try:
+        account_ids = [UUID(account_id) for account_id, _ in choices]
+    except ValueError:
+        raise ValidationError("Choose enabled channels of this client.") from None
     channels = list(
-        ChannelProfile.objects.filter(social_account__workspace=workspace, is_enabled=True)
+        ChannelProfile.objects.filter(
+            social_account__workspace=workspace, social_account_id__in=account_ids, is_enabled=True
+        )
+        .select_for_update(of=("self",))
         .select_related("social_account")
         .order_by("created_at", "social_account_id")
     )
     # The formats a channel offers are set in its settings (P2-B26).
     by_id = {str(channel.social_account_id): channel.social_account for channel in channels}
     wanted = []
-    for value in choices:
-        account_id, _, output_format = str(value).partition(":")
+    for account_id, output_format in choices:
         account = by_id.get(account_id)
         if account is None:
             raise ValidationError("Choose enabled channels of this client.")
         output_format = output_format or output_formats.channel_default(account)
         if output_format not in output_formats.channel_formats(account):
             raise ValidationError("Choose a format this channel offers.")
-        if (account.pk, output_format) not in wanted:
-            wanted.append((account.pk, output_format))
+        wanted.append((account.pk, output_format))
     order = {channel.social_account_id: index for index, channel in enumerate(channels)}
     wanted.sort(key=lambda pair: (order[pair[0]], output_formats.format_sort_key(pair[1])))
     return [(by_id[str(account_id)], output_format) for account_id, output_format in wanted]
 
 
-def output_options(workspace, taken=()):
-    """Enabled channel + format pairs of a client, for choosing outputs (P2-B14, P2-B23).
-
-    The "+" of the output tags on the detail (``addable_outputs``, without the ``taken`` ones) and
-    the New content window offer the same list.
-    """
+def output_options(workspace):
+    """Enabled channel and format pairs, including formats already present on the content."""
     from apps.composer import output_formats
 
-    taken = set(taken)
     options = []
     channels = list(
         ChannelProfile.objects.filter(social_account__workspace=workspace, is_enabled=True)
@@ -165,8 +179,6 @@ def output_options(workspace, taken=()):
     for channel in channels:
         account = channel.social_account
         for output_format, name in output_formats.channel_formats(account).items():
-            if (account.pk, output_format) in taken:
-                continue
             options.append(
                 {
                     "value": f"{account.pk}:{output_format}",
@@ -333,12 +345,8 @@ def _lock_channel_content(post, user):
 
 
 @transaction.atomic
-def add_content_channel(post, account_id, user, output_format=""):
-    """Add one output (channel + format), using the channel's configured default when omitted.
-
-    P2-B14: a channel may carry several outputs of one content, one per format (YouTube · Video and
-    YouTube · Shorts). Adding an output that already exists returns it instead of a duplicate.
-    """
+def add_content_channel(post, account_id, user, output_format="", *, allow_duplicate=True):
+    """Add an output using the configured default when the format is omitted."""
     from apps.composer import output_formats
     from apps.composer.services import add_platform_post
 
@@ -354,33 +362,26 @@ def add_content_channel(post, account_id, user, output_format=""):
     output_format = output_format or output_formats.channel_default(channel.social_account)
     if output_format not in output_formats.channel_formats(channel.social_account):
         raise ValidationError("Choose a format this channel offers.")
-    existing = post.platform_posts.filter(social_account_id=account_id, output_format=output_format).first()
-    if existing:
-        return existing
-    if PlatformPost.all_objects.filter(post=post, social_account_id=account_id, output_format=output_format).exists():
-        raise ValidationError("This output is in Trash. Restore it before adding it again.")
-    if post.platform_posts.filter(social_account_id=account_id).exists():
-        from apps.calendar.models import QueueEntry
+    if not allow_duplicate:
+        existing = (
+            post.platform_posts.filter(social_account_id=account_id, output_format=output_format)
+            .order_by("output_number")
+            .first()
+        )
+        if existing is not None:
+            return existing
+    from apps.calendar.services import queue_entries_of
 
-        # A queue entry names the content and the channel only; with a second output on the channel it
-        # could no longer tell which output it plans (P2-B14 review).
-        if QueueEntry.objects.filter(post_id=post.pk, queue__social_account_id=account_id).exists():
-            raise ValidationError(
-                "This content is in the channel's posting queue. Take it out of the queue before adding "
-                "another output of the channel."
-            )
+    channel_outputs = list(post.platform_posts.filter(social_account_id=account_id)[:2])
+    if len(channel_outputs) == 1:
+        prior = channel_outputs[0]
+        queue_entries_of(prior).filter(platform_post__isnull=True).update(platform_post=prior)
     first_output = not post.platform_posts.exists()
     variant = add_platform_post(post, channel.social_account, output_format=output_format)
     if first_output:
-        # The shotlist written before the content had an output is the list of its first format, and
-        # stays with that format when more formats are added later (P2-B14).
-        from .models import ShotlistItem
-        from .shotlist import adopt_unformatted_versions
+        from .shotlist import adopt_unformatted_shotlist
 
-        adopt_unformatted_versions(post, output_format)
-        ShotlistItem.objects.filter(post=post, kind=ShotlistItem.Kind.ITEM, output_format="").update(
-            output_format=output_format
-        )
+        adopt_unformatted_shotlist(post, variant)
     post.save(update_fields=["updated_at"])
     return variant
 
@@ -404,11 +405,28 @@ def _channel_labels(channels):
 
 
 def addable_outputs(post):
-    """Enabled channel + format pairs the content does not have yet, for the "+" of the output tags."""
-    # Outputs moved to Trash (P2-B26) still hold their channel + format; they are restored, not added again.
-    return output_options(
-        post.workspace, PlatformPost.all_objects.filter(post=post).values_list("social_account_id", "output_format")
-    )
+    return output_options(post.workspace)
+
+
+@transaction.atomic
+def rename_output(post, output_id, user, name, *, membership=None):
+    post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
+    real_membership = content_membership(post.workspace, user)
+    if not can_manage_channels(post, real_membership) or (
+        membership is not None and not can_manage_channels(post, membership)
+    ):
+        raise PermissionDenied("You cannot rename outputs for this content.")
+    try:
+        output = post.platform_posts.get(pk=output_id)
+    except (PlatformPost.DoesNotExist, ValidationError):
+        raise ValidationError("Choose an output of this content.") from None
+    name = (name or "").strip()
+    if len(name) > 100:
+        raise ValidationError("Keep the output name under 100 characters.")
+    output.output_name = name
+    output.save(update_fields=["output_name", "updated_at"])
+    post.save(update_fields=["updated_at"])
+    return output
 
 
 def parse_output_choice(value):
@@ -438,11 +456,10 @@ def content_membership(workspace, user):
 
 
 def can_create_content(membership):
-    # Local content only. Do not grant clients upstream publishing/media permissions.
-    return is_client(membership) or membership.effective_permissions.get("create_posts", False)
+    return membership.effective_permissions.get("create_content", False)
 
 
-def can_decide(post, membership, statuses=None, *, approving=False):
+def can_decide(post, membership, statuses=None, *, approving=False, requesting_changes=False):
     """May this member approve or request changes right now (F7-B02)?
 
     One rule for both decisions, used by ``available_moves`` and the Approval card. Single-stage
@@ -458,7 +475,10 @@ def can_decide(post, membership, statuses=None, *, approving=False):
     if not statuses or not statuses <= {"pending_review", "pending_client", "approved"}:
         return False
     pending = statuses - {"approved"}
-    return bool(pending) and all(can_decide_at_step(membership, step, approving=approving) for step in pending)
+    return bool(pending) and all(
+        can_decide_at_step(membership, step, approving=approving, requesting_changes=requesting_changes)
+        for step in pending
+    )
 
 
 # P2-B23 (JRC-6): one rule says both whether a move is offered and, when it is not, why. Each
@@ -489,7 +509,8 @@ class _MoveFacts:
         self.statuses = {pp.status for pp in self.children}
         self.stage = pipeline_stage(post)
         permissions = membership.effective_permissions
-        self.may_create = can_create_content(membership)
+        self.may_create = permissions.get("create_posts", False) or is_client(membership)
+        self.may_move = permissions.get("move_stage", False)
         self.can_edit = self.may_create and (
             post.author_id == membership.user_id or permissions.get("edit_others_posts", False)
         )
@@ -498,6 +519,8 @@ class _MoveFacts:
     def allowed(self, stage):
         """The transitions the service authorizes (formerly the body of ``available_moves``)."""
         statuses, children, can_edit = self.statuses, self.children, self.can_edit
+        if (stage in ProductionStage.values or stage == PipelineStage.REVIEW) and not self.may_move:
+            return False
         if stage in ProductionStage.values:
             if self.planned_locked:
                 # P1-B36: back to a production stage turns planned copies into drafts (their time
@@ -639,6 +662,8 @@ def _move_refusal(facts, stage):
             f"Your role ({_role_name(membership)}) can view content but not change it. "
             "Ask an owner or a manager for a role that can edit content."
         )
+    if not facts.may_move:
+        return f"Your role ({_role_name(membership)}) cannot move content between stages."
     if not facts.can_edit:
         return (
             f"Only {_person(facts.post.author)} (the author) or someone who may edit other people's content "
@@ -753,6 +778,19 @@ def publication_blocker(child):
     return ""
 
 
+def posting_slot_blocker(child):
+    reason = publication_blocker(child)
+    if reason or child.is_manual_output:
+        return reason
+    if child.social_account.needs_reconnect:
+        return "Reconnect this channel before scheduling an output."
+    try:
+        require_publishable(child)
+    except ValueError as exc:
+        return str(exc)
+    return ""
+
+
 @transaction.atomic
 def request_content_changes(post, user, comment, *, expected_stage):
     """Send content in review back to the team with a required comment (F7-B02).
@@ -766,12 +804,12 @@ def request_content_changes(post, user, comment, *, expected_stage):
     children = list(post.platform_posts.select_for_update(of=("self",)).order_by("pk"))
     if pipeline_stage(post) != expected_stage:
         raise ValidationError("This content changed. Refresh the page and try again.")
-    if not membership.effective_permissions.get("approve_posts", False):
+    if not membership.effective_permissions.get("request_changes", False):
         raise PermissionDenied("You cannot request changes for this content.")
     statuses = {pp.status for pp in children}
     if not statuses & {"pending_review", "pending_client"}:
         raise ValidationError("This content is not waiting for a decision.")
-    if not can_decide(post, membership, statuses):
+    if not can_decide(post, membership, statuses, requesting_changes=True):
         raise PermissionDenied("You cannot request changes at this step.")
     comment = (comment or "").strip()
     if not comment:
@@ -833,8 +871,9 @@ def move_content(post, stage, user, *, expected_stage, scheduled_at=None, commen
             # of media for automatic providers). Keep its state machine and aggregate
             # scheduling service; the approval workflow was checked by available_moves.
             profile = getattr(child.social_account, "jrc_channel", None)
-            if profile is None or profile.kind not in {ChannelProfile.Kind.MANUAL, ChannelProfile.Kind.CUSTOM}:
+            if profile is None or not child.is_manual_output:
                 raise ValidationError("The board can plan manual channels only.")
+            require_output_date_change(membership, child, scheduled_at)
             child.transition_to("scheduled")
             child.scheduled_at = scheduled_at
             child.save(update_fields=[*PlatformPost.TRANSITION_FIELDS, "scheduled_at", "updated_at"])
@@ -849,8 +888,18 @@ def move_content(post, stage, user, *, expected_stage, scheduled_at=None, commen
 
 
 @transaction.atomic
-def set_publication_date(post, platform_post_id, user, scheduled_at):
-    """Plan one manual copy using the board's scheduling permission and state rules."""
+def set_publication_date(post, platform_post_id, user, scheduled_at=None, *, queue=None):
+    """Plan one output in a posting slot, or set a manual output's date directly."""
+    from apps.calendar.services import (
+        AmbiguousOutputError,
+        QueueFullError,
+        _lock_channel,
+        add_post_next_available,
+        queue_entries_of,
+    )
+
+    if queue is not None:
+        _lock_channel(queue)
     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
     membership = content_membership(post.workspace, user)
     if not can_schedule(membership):
@@ -863,16 +912,30 @@ def set_publication_date(post, platform_post_id, user, scheduled_at):
     )
     if child is None:
         raise ValidationError("Choose a channel of this content.")
+    if queue is None:
+        require_output_date_change(membership, child, scheduled_at)
     profile = getattr(child.social_account, "jrc_channel", None)
-    if (
-        profile is None
-        or not profile.is_enabled
-        or profile.kind not in {ChannelProfile.Kind.MANUAL, ChannelProfile.Kind.CUSTOM}
-    ):
+    if not getattr(profile, "is_enabled", True):
+        raise ValidationError("Choose an enabled channel.")
+    if queue is None and not child.is_manual_output:
         raise ValidationError("Choose an enabled manual channel.")
-    reason = publication_blocker(child)
+    reason = posting_slot_blocker(child) if queue is not None else publication_blocker(child)
     if reason:
         raise ValidationError(f"This channel cannot be planned yet. {reason}")
+    if queue is not None:
+        if (
+            not queue.is_active
+            or queue.workspace_id != post.workspace_id
+            or queue.social_account_id != child.social_account_id
+        ):
+            raise ValidationError("Choose an active posting queue for this output's channel.")
+        try:
+            entry = add_post_next_available(post, queue, output=child, membership=membership)
+        except QueueFullError as exc:
+            raise ValidationError("This queue has no open posting slot.") from exc
+        except AmbiguousOutputError as exc:
+            raise ValidationError(str(exc)) from exc
+        scheduled_at = entry.assigned_slot_datetime
     if scheduled_at is None or timezone.is_naive(scheduled_at) or scheduled_at <= timezone.now():
         raise ValidationError("Choose a future publication date and time.")
     previous = pipeline_stage(post)
@@ -880,6 +943,7 @@ def set_publication_date(post, platform_post_id, user, scheduled_at):
         child.transition_to(PlatformPost.Status.SCHEDULED)
     child.scheduled_at = scheduled_at
     child.save(update_fields=[*PlatformPost.TRANSITION_FIELDS, "scheduled_at", "updated_at"])
+    queue_entries_of(child).update(assigned_slot_datetime=scheduled_at)
     sync_post_scheduled_at(post)
     post.refresh_from_db()
     current = pipeline_stage(post)
@@ -893,6 +957,7 @@ def set_publication_date(post, platform_post_id, user, scheduled_at):
 @transaction.atomic
 def mark_published_manually(post, platform_post_id, user, *, post_url=""):
     """Record a team's manual publication for one approved channel copy."""
+    from apps.calendar.services import queue_entries_of
 
     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
     membership = content_membership(post.workspace, user)
@@ -936,6 +1001,7 @@ def mark_published_manually(post, platform_post_id, user, *, post_url=""):
     child.transition_to(PlatformPost.Status.PUBLISHING)
     child.transition_to(PlatformPost.Status.PUBLISHED)
     child.save(update_fields=[*PlatformPost.TRANSITION_FIELDS, "updated_at"])
+    queue_entries_of(child).delete()
     from apps.composer.services import sync_post_scheduled_at
 
     sync_post_scheduled_at(post)
@@ -950,17 +1016,17 @@ def mark_published_manually(post, platform_post_id, user, *, post_url=""):
 
 def may_edit_shared_proposal(post, membership):
     """The detail header edits the content's shared proposal."""
-    if membership.workspace_role == "viewer":
+    if not can_change_dates(membership, post):
         return False
     if not is_client(membership):
-        return can_rename_content(post, membership)
+        # A custom client can move a single output without editing the shared content.
+        return membership.workspace_role != "client" or membership.effective_permissions.get("create_posts", False)
     prefetch_related_objects(
         [post], Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel"))
     )
     timing = post.publication_timing
     return (
-        can_change_dates(membership, post)
-        and timing.proposed
+        timing.proposed
         and timing.at is not None
         and all(drop_refusal(output, membership, date_only=True) is None for output in post.platform_posts.all())
     )

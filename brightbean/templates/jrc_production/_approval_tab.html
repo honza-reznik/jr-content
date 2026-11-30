@@ -55,13 +55,15 @@
 <section class="mt-5 rounded-xl border border-accent-200 bg-accent-50/50 p-4 sm:p-5" aria-label="Your decision" data-approval-decision>
     <h3 class="font-semibold text-stone-900">Your decision</h3>
     <p class="mt-1 text-sm text-stone-600">{% if approval_on_behalf %}It is the client's turn. As an owner or admin of the organization you can approve it on behalf of the client; the history records it so.{% elif approval_two_stage and not is_client %}This is the team's check. The client approves after you.{% else %}Approve it as it is, or tell the team what to change.{% endif %}</p>
-    <div class="mt-4 grid gap-4{% if approval_can_request_changes %} md:grid-cols-2{% endif %}">
+    <div class="mt-4 grid gap-4{% if approval_can_request_changes and approval_can_approve %} md:grid-cols-2{% endif %}">
+        {% if approval_can_approve %}
         <form method="post" action="{% url 'jrc_production:approval_decision' workspace_id=workspace.id post_id=post.id %}"{% if approval_on_behalf %} data-jrc-confirm="Approve this content on behalf of the client? The decision will be recorded under your name."{% endif %}>
             {% csrf_token %}
             <input type="hidden" name="decision" value="approve">
             <input type="hidden" name="expected_stage" value="{{ pipeline_stage }}">
             <button type="submit" class="w-full rounded-lg bg-accent-500 px-4 py-3 text-sm font-semibold text-on-accent hover:bg-accent-600 focus:outline-none focus:ring-2 focus:ring-accent-300">{% if approval_on_behalf %}Approve on behalf of the client{% else %}Approve{% endif %}</button>
         </form>
+        {% endif %}
         {% if approval_can_request_changes %}
         <form method="post" action="{% url 'jrc_production:approval_decision' workspace_id=workspace.id post_id=post.id %}">
             {% csrf_token %}

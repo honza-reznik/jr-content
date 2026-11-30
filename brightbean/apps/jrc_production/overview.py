@@ -11,7 +11,7 @@ only what a client sees" is gone.
 """
 
 from django.contrib.auth.decorators import login_required
-from django.db.models import Count, Prefetch, Q
+from django.db.models import Prefetch
 from django.http import Http404, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, render
 from django.views.decorators.http import require_GET
@@ -25,6 +25,7 @@ from apps.workspaces.models import Workspace
 
 from .models import PipelineStage
 from .services import pipeline_stage
+from .shotlist import with_shotlist_progress
 
 OVERVIEW_ROLES = (OrgMembership.OrgRole.OWNER, OrgMembership.OrgRole.ADMIN)
 
@@ -78,12 +79,7 @@ def overview_board(request):
         if not shown:
             return HttpResponseBadRequest("Choose a client of this organization.")
     posts = list(
-        Post.objects.filter(workspace__in=shown)
-        .select_related("workspace", "jrc_production")
-        .annotate(
-            shotlist_total=Count("jrc_shotlist_items", distinct=True),
-            shotlist_done=Count("jrc_shotlist_items", filter=Q(jrc_shotlist_items__is_done=True), distinct=True),
-        )
+        with_shotlist_progress(Post.objects.filter(workspace__in=shown).select_related("workspace", "jrc_production"))
         .prefetch_related(
             Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel"))
         )
@@ -137,7 +133,6 @@ def _latest_text(post, kind, platform_post=None):
 @require_GET
 def overview_content(request, post_id):
     """A read-only summary of one content for the overview (any client of the organization)."""
-    from apps.composer.output_formats import OutputFormat
     from apps.jrc_video.models import VideoVersion
 
     from . import shotlist as shotlist_services
@@ -172,14 +167,13 @@ def overview_content(request, post_id):
         if comment.parent_comment_id:
             replies.setdefault(comment.parent_comment_id, []).append(comment)
     threads = [{"comment": c, "replies": replies.get(c.pk, [])} for c in comments if not c.parent_comment_id]
-    # P2-B14: one shotlist per format of the outputs (one list when the content has no output).
-    formats = shotlist_services.shotlist_formats(post)
+    formats = shotlist_services.shotlist_choices(post)
     shotlists = [
         {
-            "label": OutputFormat(value).label if value in OutputFormat.values else value,
+            "label": label,
             "items": shotlist_services.items_for(post, value, formats=formats),
         }
-        for value in formats or [""]
+        for value, label in (formats or {"": ""}).items()
     ]
     return render(
         request,
@@ -203,6 +197,8 @@ def overview_content(request, post_id):
                 .order_by(
                     "video__platform_post__social_account__account_name",
                     "video__platform_post__output_format",
+                    "video__platform_post__created_at",
+                    "video__platform_post_id",
                     "-number",
                 )
             ),

@@ -78,8 +78,10 @@
             <a class="channel-link" href="{{ channel.profile.profile_url }}" target="_blank" rel="noopener noreferrer">Open profile <span aria-hidden="true">↗</span><span class="sr-only"> for {{ channel.profile.display_name|default:channel.account.account_name }} (opens in a new tab)</span></a>
             {% else %}<p class="profile-help">No profile link added.</p>{% endif %}
             {% if not channel.profile.is_enabled %}<p class="profile-help">Hidden from new post selections. Existing posts are kept.</p>{% endif %}
-            {% if can_manage_channels %}
+            {% if can_manage_formats %}
             {% include "jrc_channels/formats.html" %}
+            {% endif %}
+            {% if can_manage_channels %}
             <div class="channel-actions">
                 <form method="post" action="{% url 'jrc_channels:toggle' workspace_id=workspace.id account_id=channel.account.pk %}">
                     {% csrf_token %}

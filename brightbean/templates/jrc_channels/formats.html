@@ -16,6 +16,13 @@
       {% if not forloop.last %}<button class="profile-button" name="action" value="down" aria-label="Move {{ row.name }} down">↓</button>{% endif %}
       <button class="profile-button" name="action" value="remove" {% if channel.formats|length == 1 %}disabled{% endif %}>Remove</button>
     </form>
+    {% if row.custom %}
+    <form method="post" action="{{ formats_url }}" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:end">
+      {% csrf_token %}<input type="hidden" name="format" value="{{ row.format }}">
+      <label class="profile-field">Format name <input name="name" value="{{ row.name }}" maxlength="100" required></label>
+      <button class="profile-button" name="action" value="rename_custom">Rename</button>
+    </form>
+    {% endif %}
   </div>
   {% endfor %}
   {% if channel.available_formats %}
@@ -32,4 +39,18 @@
   </form>
   {% for row in channel.available_formats %}{% if row.used %}<p class="profile-help">{{ row.name }} (removed) · used by {{ row.used }} outputs</p>{% endif %}{% endfor %}
   {% endif %}
+  <details class="channel-editor">
+    <summary>+ Add custom format</summary>
+    <form method="post" action="{{ formats_url }}" class="profile-field" style="margin-top:12px">
+      {% csrf_token %}<input type="hidden" name="action" value="add_custom">
+      <label for="custom-format-name-{{ channel.account.pk }}">Format name</label>
+      <input id="custom-format-name-{{ channel.account.pk }}" name="name" maxlength="100" required>
+      <label for="custom-format-type-{{ channel.account.pk }}">Content type</label>
+      <select id="custom-format-type-{{ channel.account.pk }}" name="allows_images">
+        <option value="0">Video</option><option value="1">Video + images</option>
+      </select>
+      <p class="profile-help">Custom formats are published manually.</p>
+      <button class="profile-button" type="submit">Add custom format</button>
+    </form>
+  </details>
 </details>

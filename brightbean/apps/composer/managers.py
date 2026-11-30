@@ -1,6 +1,35 @@
 from apps.common.managers import WorkspaceScopedManager
 
 
+def with_output_siblings(queryset):
+    """Load the labels' sibling data, including outputs in Trash, with each row."""
+    from django.contrib.postgres.expressions import ArraySubquery
+    from django.db.models import OuterRef
+    from django.db.models.functions import JSONObject
+
+    from apps.composer.models import PlatformPost
+
+    siblings = PlatformPost.all_objects.filter(
+        post_id=OuterRef("post_id"), social_account_id=OuterRef("social_account_id")
+    ).order_by()
+    return queryset.annotate(
+        _output_siblings=ArraySubquery(
+            siblings.values(row=JSONObject(id="pk", name="output_name", format="output_format", number="output_number"))
+        )
+    )
+
+
+def prefetch_labeled_outputs():
+    from django.db.models import Prefetch
+
+    from apps.composer.models import PlatformPost
+
+    return Prefetch(
+        "platform_posts",
+        queryset=with_output_siblings(PlatformPost.objects.select_related("social_account__jrc_channel")),
+    )
+
+
 def with_content_item_counts(queryset):
     """Load active carousel sizes with the outputs instead of querying once per card."""
     from django.db.models import Count, Q

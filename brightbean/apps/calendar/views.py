@@ -11,14 +11,15 @@ from zoneinfo import ZoneInfo
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Prefetch, Q, QuerySet
-from django.http import HttpResponse, JsonResponse
+from django.db.models import Count, Exists, OuterRef, Prefetch, Q, QuerySet
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
 from apps.common.validators import is_valid_hex_color
-from apps.composer.managers import with_content_item_counts
+from apps.composer.managers import prefetch_labeled_outputs, with_content_item_counts
 from apps.composer.models import ContentCategory, PlatformPost, Post
+from apps.composer.output_formats import is_custom_format
 from apps.jrc_thumbnails.models import ChannelThumbnail
 from apps.jrc_ui.undo import undo_token
 from apps.members.access import effective_workspace_membership
@@ -523,7 +524,6 @@ def _publish_tab_counts(workspace, request):
     reading "12" over a channel-filtered list of 3 is exactly the drift the
     out-of-band refresh exists to prevent.
     """
-    from django.db.models import Exists, OuterRef
 
     def _pp(**kwargs):
         return _apply_pp_publish_filters(
@@ -691,7 +691,10 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
                     to_attr="thumbnail_previews",
                 )
             )
-            .annotate(effective_at=Coalesce("scheduled_at", "post__scheduled_at"))
+            .annotate(
+                effective_at=Coalesce("scheduled_at", "post__scheduled_at"),
+                output_in_queue=Exists(QueueEntry.objects.filter(platform_post_id=OuterRef("pk"))),
+            )
             .order_by("effective_at", "-post__created_at")
         )
         platform_posts = _apply_pp_publish_filters(platform_posts, request)
@@ -743,7 +746,6 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
     # to the team under "All".
     from collections import defaultdict
 
-    from django.db.models import Count, Exists, OuterRef, Q
     from django.utils.http import urlencode
 
     from apps.approvals.comments import get_visible_comments
@@ -785,6 +787,7 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
     membership = getattr(request, "workspace_membership", None)
     perms = membership.effective_permissions if membership else {}
     can_approve = perms.get("approve_posts", False)
+    can_request_changes = perms.get("request_changes", False)
     comments_by_post = defaultdict(list)
     for comment in get_visible_comments(posts, request.user, workspace):
         comments_by_post[comment.post_id].append(comment)
@@ -820,6 +823,8 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
         "posts": posts,
         "status_filter": status_filter,
         "can_approve": can_approve,
+        "can_request_changes": can_request_changes,
+        "can_review": can_approve or can_request_changes,
         "approval_filter_qs": filter_qs,
         "all_count": counts["all"],
         "pending_review_count": counts["pending_review"],
@@ -1350,9 +1355,10 @@ def publish_tab_sent(request, workspace_id):
 
 @login_required
 @require_POST
+@transaction.atomic
 def reschedule_post(request, workspace_id):
     """Save calendar dates or handle the legacy schedule/retry request for one output."""
-    from apps.composer.services import require_publishable, sync_post_scheduled_at
+    from apps.composer.services import lock_copies, require_publishable, sync_post_scheduled_at
 
     workspace = _get_workspace(request, workspace_id)
     if request.POST.get("date_only") == "1":
@@ -1375,6 +1381,9 @@ def reschedule_post(request, workspace_id):
         id=platform_post_id,
         post__workspace=workspace,
     )
+    if not lock_copies([pp.post_id], [pp.pk]):
+        raise Http404
+    pp.refresh_from_db()
     post = pp.post
 
     # The legacy endpoint can schedule and retry, so it needs the planning and approval rights.
@@ -1700,6 +1709,8 @@ def bulk_platform_action(request, workspace_id):
         # the bar keeps the selection on failure so they can be deselected.
         # Rows already ``scheduled`` are left alone — they were committed
         # before, and publishing now only moves them in time.
+        if any(is_custom_format(pp.output_format) for pp in pps):
+            return JsonResponse({"error": "Custom output formats are published manually."}, status=400)
         promoting = [pp for pp in pps if promotes_to_scheduled(pp)]
         media_by_post = media_types_by_post({pp.post_id for pp in promoting})
         blocked = []
@@ -2054,10 +2065,28 @@ def queue_detail(request, workspace_id, queue_id):
     # Slot datetime is the source of truth for order now (positions can be sparse
     # after gap-fills); show entries chronologically, unslotted ones last.
     entries = (
-        queue.entries.select_related("post__author")
-        .prefetch_related("post__platform_posts__social_account")
+        queue.entries.filter(post__workspace=workspace)
+        .select_related("platform_post__social_account__jrc_channel")
+        .prefetch_related(
+            Prefetch(
+                "post", queryset=Post.all_objects.select_related("author").prefetch_related(prefetch_labeled_outputs())
+            )
+        )
         .order_by(F("assigned_slot_datetime").asc(nulls_last=True), "position")
     )
+    may_schedule = can_schedule(effective_workspace_membership(request.user, workspace))
+    taken = {entry.platform_post_id for entry in entries if entry.platform_post_id}
+    if may_schedule:
+        for entry in entries:
+            if entry.needs_output_resolution:
+                entry.output_choices = sorted(
+                    (
+                        output
+                        for output in entry.post.platform_posts.all()
+                        if output.social_account_id == queue.social_account_id and output.pk not in taken
+                    ),
+                    key=lambda output: output.output_sort_key,
+                )
 
     return render(
         request,
@@ -2096,13 +2125,36 @@ def queue_reorder(request, workspace_id, queue_id):
     from .services import AmbiguousOutputError, reorder_queue
 
     try:
-        reorder_queue(queue, entry_ids)
+        reorder_queue(queue, entry_ids, membership=request.workspace_membership)
     except AmbiguousOutputError as exc:
         return JsonResponse({"error": str(exc)}, status=400)
 
     if request.htmx:
         return HttpResponse(status=204, headers={"HX-Trigger": "queueReordered"})
     return JsonResponse({"reordered": True})
+
+
+@login_required
+@require_POST
+def queue_entry_resolve(request, workspace_id, queue_id, entry_id):
+    from .services import AmbiguousOutputError, resolve_legacy_entry
+
+    workspace = _get_workspace(request, workspace_id)
+    entry = get_object_or_404(
+        QueueEntry, id=entry_id, queue_id=queue_id, queue__workspace=workspace, post__workspace=workspace
+    )
+    try:
+        output_id = uuid.UUID(request.POST.get("output", ""))
+    except ValueError:
+        return JsonResponse({"error": "Choose an output of this content."}, status=400)
+    output = get_object_or_404(
+        PlatformPost.objects, pk=output_id, post_id=entry.post_id, social_account_id=entry.queue.social_account_id
+    )
+    try:
+        resolve_legacy_entry(entry, output, request.user)
+    except AmbiguousOutputError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    return redirect("calendar:queue_detail", workspace_id=workspace.pk, queue_id=queue_id)
 
 
 @login_required
@@ -2120,12 +2172,12 @@ def queue_entry_remove(request, workspace_id, queue_id, entry_id):
         .first()
     )
     if entry is not None:
-        from .services import AmbiguousOutputError, _platform_post_for, remove_from_queue
+        from .services import AmbiguousOutputError, entry_output, remove_from_queue
 
         # Removing an entry takes its post out of the plan (P1-B36): same rule as bulk Draft. An entry
         # whose channel copy is not planned (any more) takes nothing out of the plan (P1-B37).
         try:
-            copy = _platform_post_for(entry.post, entry.queue.social_account)
+            copy = entry_output(entry)
         except AmbiguousOutputError as exc:  # JR Content (P2-B14): which output it plans is unknown
             return JsonResponse({"error": str(exc)}, status=400)
         if (
@@ -2156,7 +2208,7 @@ def queue_entry_reslot(request, workspace_id, queue_id, entry_id):
     from .services import AmbiguousOutputError, QueueFullError, reslot_to_next_available
 
     try:
-        reslot_to_next_available(entry)
+        reslot_to_next_available(entry, membership=request.workspace_membership)
     except QueueFullError:
         return JsonResponse({"error": "No open slot within the scheduling horizon."}, status=409)
     except AmbiguousOutputError as exc:  # JR Content (P2-B14)

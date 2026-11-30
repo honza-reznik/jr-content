@@ -16,14 +16,15 @@ from django.utils import timezone
 
 from apps.approvals.edits import return_edited_to_review, reviewed_content
 from apps.composer.models import PlatformPost, Post
+from apps.jrc_production.detail_navigation import channel_enabled, ordered_outputs
 from apps.jrc_production.notifications import notify_text_version
 from apps.jrc_production.services import content_membership
 from apps.members.access import effective_workspace_membership
 from apps.members.models import WorkspaceMembership
 from apps.members.permissions import can_manage_trash, can_move_to_trash
 
-from .content import normalize_content
-from .models import TextDocument, TextVersion, TextVersionEvent
+from .content import assign_output_headings, normalize_content, output_heading_ids
+from .models import TextDocument, TextVersion, TextVersionEvent, WorkspaceTextColors
 
 
 class ConflictError(Exception):
@@ -47,12 +48,29 @@ def can_edit_text(post, membership):
     )
 
 
+def script_output_sections(post, *, include_trashed=False):
+    from apps.composer.output_formats import OutputFormat
+
+    return [
+        {
+            "id": str(output.pk),
+            "label": output.output_title + (" (in Trash)" if output.trashed_at else ""),
+            "legacyLabel": OutputFormat(output.output_format).label
+            if output.output_format in OutputFormat.values
+            else "",
+        }
+        for output in ordered_outputs(post, include_trashed=include_trashed)
+    ]
+
+
 def _authorize(document, user, *, write=False):
     if document.post.trashed_at is not None:
         raise PermissionDenied("This content is in Trash. Restore it before opening its texts.")
     if document.platform_post_id and not PlatformPost.objects.filter(pk=document.platform_post_id).exists():
         raise PermissionDenied("This output is in Trash. Restore it before opening its texts.")
     membership = content_membership(document.post.workspace, user)
+    if write and document.platform_post_id and not channel_enabled(document.platform_post.social_account):
+        raise PermissionDenied("Enable this channel before editing its caption.")
     if write and not can_edit_text(document.post, membership):
         raise PermissionDenied("You cannot edit texts for this post.")
     return membership
@@ -110,6 +128,7 @@ def create_document(
     markdown=None,
     source="editor",
     initial_draft=False,
+    output_headings=None,
 ):
     post = Post.objects.select_for_update().select_related("workspace").get(pk=post_id)
     # Authorize before validating any channel-specific data.
@@ -122,6 +141,9 @@ def create_document(
     if source not in TextVersion.Source.values:
         raise ValidationError("Choose a valid version source.")
     normalized, text = normalize_content(content=content, markdown=markdown, plain=format == "plain")
+    if output_headings is not None:
+        _assign_script_headings(document, normalized, output_headings)
+    _validate_output_sections(document, normalized)
     document.save()
     if initial_draft:
         start_draft(document.pk, user, source=source)
@@ -260,10 +282,124 @@ def _draft(version_id, user, expected_revision, *, recover_orphan=False):
     return draft
 
 
-def _set_content(draft, content, markdown):
-    draft.content, draft.text = normalize_content(
+def _assign_script_headings(document, content, heading_ids, previous_ids=()):
+    if document.kind != TextDocument.Kind.SCRIPT:
+        raise ValidationError("Only a script can have output headings.")
+    allowed = {str(pk) for pk in PlatformPost.all_objects.filter(post_id=document.post_id).values_list("pk", flat=True)}
+    assign_output_headings(content, heading_ids, allowed.union(previous_ids))
+
+
+def _validate_output_sections(document, content, previous=None):
+    """Validate relationships, not just the syntactic editor schema.
+
+    Removed output IDs may survive only if they were already in a trusted base.
+    Deleting an output heading is not a text edit: without a dedicated confirmed
+    section-removal action it would silently reassign its following paragraphs.
+    """
+    previous_ids = set(output_heading_ids(previous or {}).values())
+    allowed = set()
+    if document.kind == TextDocument.Kind.SCRIPT:
+        allowed = {
+            str(pk)
+            for pk in PlatformPost.all_objects.filter(
+                post_id=document.post_id,
+                social_account__workspace_id=document.post.workspace_id,
+            ).values_list("pk", flat=True)
+        } | previous_ids
+    seen = set()
+
+    def visit(node, depth):
+        output_id = (node.get("attrs") or {}).get("outputId")
+        if output_id:
+            if depth != 1 or node.get("type") != "heading" or output_id not in allowed or output_id in seen:
+                raise ValidationError("Choose distinct top-level headings for outputs of this script.")
+            seen.add(output_id)
+        for child in node.get("content", []):
+            visit(child, depth + 1)
+
+    visit(content, 0)
+    if previous_ids - seen:
+        raise ValidationError("Output sections cannot be removed while editing the script.")
+
+
+def project_script(post, content, *, include_trashed=False):
+    """Project current section labels without modifying saved versions.
+
+    Plain Markdown and historical untagged headings are kept. Only unambiguous
+    exact legacy headings are adopted, never guessed between multiple outputs.
+    """
+    from copy import deepcopy
+
+    content = deepcopy(content or {"type": "doc", "content": [{"type": "paragraph"}]})
+    outputs = script_output_sections(post, include_trashed=include_trashed)
+    blocks = content.get("content", [])
+    tagged = set(output_heading_ids(content).values())
+    candidates = {}
+    for row in outputs:
+        if row["id"] not in tagged:
+            for title in set([row["label"], row["legacyLabel"]]) - {""}:
+                candidates.setdefault(title, []).append(row["id"])
+
+    def title(node):
+        return "".join(child.get("text", "") for child in node.get("content", []))
+
+    def heading(output_id, label):
+        return {
+            "type": "heading",
+            "attrs": {"level": 2, "outputId": output_id},
+            "content": [{"type": "text", "text": label}],
+        }
+
+    introduction = []
+    sections = {}
+    section = introduction
+    for block in blocks:
+        if block.get("type") == "heading":
+            attrs = block.get("attrs", {})
+            output_id = attrs.get("outputId")
+            matches = candidates.get(title(block).strip(), [])
+            if not output_id and attrs.get("level") == 2 and len(matches) == 1:
+                output_id = matches[0]
+            if output_id and output_id not in sections:
+                section = [block]
+                sections[output_id] = section
+                continue
+        section.append(block)
+    current = []
+    for row in outputs:
+        _, *body = sections.pop(row["id"], [None])
+        current.extend([heading(row["id"], row["label"]), *(body or [{"type": "paragraph"}])])
+    for output_id, (original, *body) in sections.items():
+        label = re.sub(r" \((in Trash|removed)\)$", "", title(original))
+        current.extend([heading(output_id, f"{label} (removed)"), *body])
+    if (
+        current
+        and len(introduction) == 1
+        and introduction[0].get("type") == "paragraph"
+        and not introduction[0].get("content")
+    ):
+        introduction = []
+    content["content"] = (introduction + current) or [{"type": "paragraph"}]
+    return content
+
+
+def _set_content(draft, content, markdown, output_headings=None):
+    normalized, text = normalize_content(
         content=content, markdown=markdown, plain=draft.document.format == TextDocument.Format.PLAIN
     )
+    if output_headings is not None:
+        _assign_script_headings(draft.document, normalized, output_headings, output_heading_ids(draft.content).values())
+    elif markdown is not None and draft.document.kind == TextDocument.Kind.SCRIPT:
+        if text == draft.text:
+            normalized = draft.content
+        elif output_heading_ids(draft.content):
+            _, projected_text = normalize_content(content=project_script(draft.document.post, draft.content))
+            if text == projected_text:
+                normalized, text = draft.content, draft.text
+            else:
+                raise ValidationError("Include output_headings when editing Markdown with output sections.")
+    _validate_output_sections(draft.document, normalized, draft.content)
+    draft.content, draft.text = normalized, text
     draft.revision += 1
     draft.draft_heartbeat_at = timezone.now()
 
@@ -277,9 +413,9 @@ def update_draft(version_id, user, *, expected_revision, content=None, markdown=
 
 
 @transaction.atomic
-def save(version_id, user, *, expected_revision, content=None, markdown=None):
+def save(version_id, user, *, expected_revision, content=None, markdown=None, output_headings=None):
     draft = _draft(version_id, user, expected_revision)
-    _set_content(draft, content, markdown)
+    _set_content(draft, content, markdown, output_headings)
     base = draft.based_on
     if base is not None and draft.content == base.content:
         draft.delete()
@@ -319,9 +455,11 @@ def save_caption(post_id, platform_post_id, user, text, *, base_version_id=None,
     before = reviewed_content(post)
     variant = (
         PlatformPost.objects.select_for_update(of=("self",))
-        .select_related("social_account")
+        .select_related("social_account__jrc_channel")
         .get(pk=platform_post_id, post=post)
     )
+    if not channel_enabled(variant.social_account):
+        raise ValidationError("Enable this channel before editing its caption.")
     saved, changed = _save_caption_version(post, variant, user, text, base_version_id, source)
     return CaptionSave(saved, changed, return_edited_to_review(post, before))
 
@@ -483,6 +621,7 @@ def _autosave(document, user, *, content, text, base_version_id, revision, devic
         reference = base.content
     else:
         reference, _ = normalize_content(markdown="", plain=document.format == TextDocument.Format.PLAIN)
+    _validate_output_sections(document, content, reference)
     if content == reference:
         return AutosaveResult(base, False, False, concurrent, [])
     if latest is not None and latest.content == content and latest.created_by_id == user.pk and latest.device == device:
@@ -575,10 +714,12 @@ def autosave_caption(post_id, platform_post_id, user, text, *, base_version_id, 
     before = reviewed_content(post)
     variant = (
         PlatformPost.objects.select_for_update(of=("self",))
-        .select_related("social_account")
+        .select_related("social_account__jrc_channel")
         .get(pk=platform_post_id, post=post)
     )
     account = variant.social_account
+    if not channel_enabled(account):
+        raise ValidationError("Enable this channel before editing its caption.")
     if account.caption_wire_length(text) > account.char_limit:
         raise ValidationError(f"Caption exceeds the {account.char_limit}-character limit.")
     document = TextDocument.objects.filter(platform_post=variant, kind=TextDocument.Kind.CAPTION).first()
@@ -699,7 +840,7 @@ def _action_version(version_id, user, *, action):
     )
     trashed = action in {"restore", "purge"}
     membership = _authorize(document, user, write=not trashed and action != "trash")
-    if (trashed and not can_manage_trash(membership, document.post)) or (
+    if (trashed and not can_manage_trash(membership, document.post, permanently=action == "purge")) or (
         action == "trash" and not can_move_to_trash(document.post, membership)
     ):
         raise PermissionDenied("You cannot change Trash for this content.")
@@ -798,3 +939,33 @@ def manage_version_trash(version_id, user, *, permanently=False):
         # Restoring retains the version's number; restoring the newest also restores its text.
         _sync_caption(version.document)
     return version.document.post
+
+
+_HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
+
+
+def workspace_text_colors(workspace_id):
+    """The custom text colors of a workspace by slot (P2-B50); empty slots are not listed."""
+    row = WorkspaceTextColors.objects.filter(workspace_id=workspace_id).only("colors").first()
+    return list(row.colors) if row else []
+
+
+def add_workspace_text_color(workspace_id, color):
+    """Store a custom color in the first free slot, or over the oldest one when all slots are used."""
+    if not isinstance(color, str) or not _HEX_COLOR.fullmatch(color):
+        raise ValidationError("Enter a color as six hex digits, for example #1a2b3c.")
+    color = color.lower()
+    with transaction.atomic():
+        WorkspaceTextColors.objects.get_or_create(workspace_id=workspace_id)
+        row = WorkspaceTextColors.objects.select_for_update().get(workspace_id=workspace_id)
+        colors = list(row.colors)
+        if color in colors:
+            return colors
+        if len(colors) < WorkspaceTextColors.SLOTS:
+            colors.append(color)
+        else:
+            colors[row.cursor % WorkspaceTextColors.SLOTS] = color
+            row.cursor = (row.cursor + 1) % WorkspaceTextColors.SLOTS
+        row.colors = colors
+        row.save(update_fields=["colors", "cursor", "updated_at"])
+    return colors

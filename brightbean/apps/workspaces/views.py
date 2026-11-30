@@ -1,12 +1,13 @@
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.http import Http404
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_http_methods, require_POST
 
 from apps.members.access import effective_workspace_membership
-from apps.members.decorators import require_org_role, require_workspace_role
+from apps.members.decorators import require_org_role
 from apps.members.models import OrgMembership, WorkspaceMembership
 
 from .models import Workspace
@@ -51,7 +52,6 @@ def workspace_create(request):
 
 
 @login_required
-@require_workspace_role("manager")
 @require_http_methods(["GET", "POST"])
 def workspace_settings(request, workspace_id):
     try:
@@ -67,9 +67,14 @@ def workspace_settings(request, workspace_id):
         WorkspaceMembership.WorkspaceRole.OWNER,
         WorkspaceMembership.WorkspaceRole.MANAGER,
     )
+    can_edit = membership.effective_permissions.get("manage_workspace_settings", False)
+    if not can_edit:
+        raise PermissionDenied("Workspace settings permission required.")
 
     if request.method == "POST":
         action = request.POST.get("action")
+        if action in {"archive_workspace", "unarchive_workspace", "delete_workspace"} and not is_owner_or_manager:
+            raise PermissionDenied("Only a workspace owner or manager can archive or delete a workspace.")
 
         if action == "archive_workspace" and is_owner_or_manager:
             with transaction.atomic():
@@ -160,7 +165,6 @@ def workspace_settings(request, workspace_id):
 
 
 @login_required
-@require_workspace_role("manager")
 @require_http_methods(["GET", "POST"])
 def approvals_settings(request, workspace_id):
     try:
@@ -172,15 +176,11 @@ def approvals_settings(request, workspace_id):
     if not membership:
         raise Http404
 
-    is_owner_or_manager = membership.workspace_role in (
-        WorkspaceMembership.WorkspaceRole.OWNER,
-        WorkspaceMembership.WorkspaceRole.MANAGER,
-    )
+    is_owner_or_manager = membership.effective_permissions.get("manage_workspace_settings", False)
+    if not is_owner_or_manager:
+        raise PermissionDenied("Workspace settings permission required.")
 
     if request.method == "POST":
-        if not is_owner_or_manager:
-            raise Http404
-
         mode = request.POST.get("approval_workflow_mode", "")
         valid_modes = Workspace.ApprovalWorkflowMode.values
         if mode not in valid_modes:

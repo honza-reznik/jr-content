@@ -45,9 +45,10 @@ from apps.jrc_production.services import (
     move_refusal,
     pipeline_stage,
     remove_content_channel,
+    rename_output,
 )
 from apps.jrc_texts import services as text_services
-from apps.jrc_texts.content import MAX_CONTENT_BYTES
+from apps.jrc_texts.content import MAX_CONTENT_BYTES, normalize_content, output_heading_ids
 from apps.jrc_texts.models import TextDocument, TextVersion
 from apps.members.permissions import content_delete_blocker
 
@@ -79,10 +80,24 @@ class _KeyMembership:
         self.custom_role_id = membership.custom_role_id
         # P2-B30: the access of an organization owner/admin (approving on behalf of the client) as in the UI.
         self.is_org_access = membership.is_org_access
+        from apps.members.permission_policy import ACTION_SCOPES, LEGACY_CLIENT_ACTION_SCOPES
+        from apps.members.permissions import is_client
+
+        grants = membership.effective_permissions
         self.effective_permissions = {
-            key: bool(value and key_permissions.get(key, False))
-            for key, value in membership.effective_permissions.items()
+            key: bool(value and key_permissions.get(key, False)) for key, value in grants.items()
         }
+        for action, scope in ACTION_SCOPES.items():
+            legacy_scope = LEGACY_CLIENT_ACTION_SCOPES.get(action) if is_client(membership) else None
+            # An explicitly present action scope (including False) takes precedence.
+            scoped = key_permissions.get(action, key_permissions.get(legacy_scope or scope, False))
+            self.effective_permissions[action] = bool(grants.get(action, False) and scoped)
+        if (
+            self.workspace_role not in {"client", "viewer"}
+            and "move_to_trash" not in key_permissions
+            and key_permissions.get("create_posts")
+        ):
+            self.effective_permissions["move_to_trash"] = bool(grants.get("move_to_trash", False))
 
 
 def _membership(request: HttpRequest, post) -> _KeyMembership:
@@ -159,16 +174,32 @@ def _saved_versions(document):
 # ---------------------------------------------------------------------------
 
 
+class ScriptOutputSection(Schema):
+    id: uuid.UUID
+    label: str
+
+
 class ScriptResponse(Schema):
     post_id: uuid.UUID
     can_edit: bool = Field(description="Whether this key may write a new version.")
     version: VersionInfo | None = Field(description="The newest (or requested) saved version; null before the first.")
     markdown: str | None = Field(description="The text of `version` as Markdown.")
     versions: list[VersionInfo] = Field(description="All saved versions, newest first.")
+    output_sections: list[ScriptOutputSection] = Field(
+        default_factory=list, description="Script headings for active outputs, identified by output UUID."
+    )
+    output_headings: dict[int, uuid.UUID] = Field(
+        default_factory=dict, description="Saved script: zero-based index among top-level headings to output UUID."
+    )
 
 
 class ScriptWrite(Schema):
     markdown: str = Field(description="The whole new script as Markdown.", max_length=MAX_CONTENT_BYTES)
+    output_headings: dict[int, uuid.UUID] | None = Field(
+        None,
+        description="Map top-level heading indices (starting at 0) to output UUIDs when editing a script "
+        "with output sections. Move the UUID with its section when reordering headings.",
+    )
     base_version: uuid.UUID | None = Field(
         None,
         description=(
@@ -188,12 +219,24 @@ def _script_response(post, membership, selected_id=None, *, kind=TextDocument.Ki
             raise Http404()
     elif versions:
         shown = versions[0]
+    content = shown.content if shown else None
+    markdown = shown.text if shown else None
+    if kind == TextDocument.Kind.SCRIPT and selected_id is None:
+        projected = text_services.project_script(post, content)
+        if shown or output_heading_ids(projected):
+            content, markdown = normalize_content(content=projected)
     return ScriptResponse(
         post_id=post.pk,
         can_edit=text_services.can_edit_text(post, membership),
         version=_version_info(shown) if shown else None,
-        markdown=shown.text if shown else None,
+        markdown=markdown,
         versions=[_version_info(v) for v in versions],
+        output_headings=output_heading_ids(content) if content and kind == TextDocument.Kind.SCRIPT else {},
+        output_sections=[
+            ScriptOutputSection(id=row["id"], label=row["label"]) for row in text_services.script_output_sections(post)
+        ]
+        if kind == TextDocument.Kind.SCRIPT and selected_id is None
+        else [],
     )
 
 
@@ -244,7 +287,14 @@ def _save_rich_text(request, post_id: uuid.UUID, payload: ScriptWrite, kind: str
         if document is None:
             if payload.base_version is not None:
                 raise text_services.ConflictError(f"The {kind} has no saved version yet. Reload the text.")
-            text_services.create_document(post.pk, request.user, kind=kind, markdown=payload.markdown, source="api")
+            text_services.create_document(
+                post.pk,
+                request.user,
+                kind=kind,
+                markdown=payload.markdown,
+                source="api",
+                output_headings=payload.output_headings,
+            )
         else:
             base = (
                 document.versions.filter(pk=payload.base_version, state=TextVersion.State.FINAL).first()
@@ -257,7 +307,13 @@ def _save_rich_text(request, post_id: uuid.UUID, payload: ScriptWrite, kind: str
                 draft = text_services.start_draft(document.pk, request.user, source="api")
             else:
                 draft = text_services.edit(base.pk, request.user, source="api")
-            saved = text_services.save(draft.pk, request.user, expected_revision=0, markdown=payload.markdown)
+            saved = text_services.save(
+                draft.pk,
+                request.user,
+                expected_revision=0,
+                markdown=payload.markdown,
+                output_headings=payload.output_headings,
+            )
             if base is not None and saved.pk == base.pk:
                 status = 200
     result = _script_response(post, membership, kind=kind)
@@ -313,6 +369,7 @@ class CaptionResponse(Schema):
     social_account_id: uuid.UUID
     platform: str
     output_format: str = Field("", description="The output's format (long_form, short_form, story, post).")
+    output_label: str = ""
     can_edit: bool
     char_limit: int
     char_count: int = Field(description="Length by the channel's own counting rules (emoji = 1, LinkedIn escapes).")
@@ -365,6 +422,7 @@ def _caption_response(post, variant, membership) -> CaptionResponse:
         social_account_id=account.pk,
         platform=account.platform,
         output_format=variant.output_format,
+        output_label=variant.output_label,
         can_edit=text_services.can_edit_text(post, membership),
         char_limit=account.char_limit,
         char_count=account.caption_wire_length(text),
@@ -603,7 +661,13 @@ def _comment_info(comment) -> CommentInfo:
         section=comment_services.section_key(comment)[0],
         version_revision=comment.text_version.revision if comment.text_version_id else None,
         document_id=comment.text_version.document_id if comment.text_version_id else None,
-        platform_post_id=comment.text_version.document.platform_post_id if comment.text_version_id else None,
+        platform_post_id=(
+            comment.text_version.document.platform_post_id
+            if comment.text_version_id
+            else comment.shotlist_version.platform_post_id
+            if comment.shotlist_version_id
+            else None
+        ),
         output_format=comment.shotlist_version.output_format if comment.shotlist_version_id else "",
         text_version_id=comment.text_version_id,
         shotlist_version_id=comment.shotlist_version_id,
@@ -632,7 +696,10 @@ def comments_list(request, post_id: uuid.UUID):
     """Threads with replies. Clients and viewers never receive internal comments or replies to them."""
     enforce_http_rate_limits(request, is_write=False)
     post = _post(request, post_id)
-    result = [_comment_info(c) for c in comment_services.get_comments_for_post(post, request.user)]
+    comments = comment_services.get_comments_for_post(
+        post, request.user, allowed_account_ids=set(request.api_key.social_accounts.values_list("pk", flat=True))
+    )
+    result = [_comment_info(comment) for comment in comments]
     log_audit_entry(request, action="comment.read", target_id=post.id, status_code=200)
     return result
 
@@ -662,6 +729,7 @@ def comment_add(request, post_id: uuid.UUID, payload: CommentWrite):
             text_version_id=payload.text_version_id,
             shotlist_version_id=payload.shotlist_version_id,
             version_revision=payload.version_revision,
+            allowed_account_ids=set(request.api_key.social_accounts.values_list("pk", flat=True)),
         )
     except PermissionError as exc:
         raise HttpError(403, str(exc)) from exc
@@ -685,7 +753,9 @@ def comment_version_get(request, post_id: uuid.UUID, comment_id: uuid.UUID):
     post = _post(request, post_id)
     comment = get_object_or_404(post.comments, pk=comment_id)
     try:
-        return comment_services.read_comment_version(comment, request.user)
+        return comment_services.read_comment_version(
+            comment, request.user, allowed_account_ids=set(request.api_key.social_accounts.values_list("pk", flat=True))
+        )
     except (PermissionError, ValueError) as exc:
         raise HttpError(404, str(exc)) from exc
 
@@ -694,8 +764,10 @@ class ChannelWrite(Schema):
     social_account_id: uuid.UUID = Field(description="Enabled client channel in the key's account allowlist.")
     output_format: str = Field(
         "",
-        description="Format of the new output (long_form, short_form, story, post); empty = the channel default. "
-        "One channel may carry one output per format.",
+        description="Enabled built-in or custom format ID. Empty uses the channel default.",
+    )
+    allow_duplicate: bool = Field(
+        False, description="Create a new output even if the channel already has an active output of this format."
     )
 
 
@@ -711,7 +783,9 @@ def channel_add(request, post_id: uuid.UUID, payload: ChannelWrite):
         if not can_manage_channels(post, _membership(request, post)):
             raise HttpError(403, "You cannot change channels for this content.")
         with _http_errors():
-            add_content_channel(post, account.pk, request.user, payload.output_format)
+            add_content_channel(
+                post, account.pk, request.user, payload.output_format, allow_duplicate=payload.allow_duplicate
+            )
         post.refresh_from_db()
         log_audit_entry(request, action="content.channel.add", target_id=post.id, status_code=200)
         return _post_to_response(request, post)
@@ -721,7 +795,7 @@ def channel_add(request, post_id: uuid.UUID, payload: ChannelWrite):
     "/{post_id}/channels/{platform_post_id}",
     response=PostResponse,
     summary="Move one output to Trash, preserving its caption history, video, thumbnails and date",
-    description="Client keys need an explicit move_to_trash grant. Team keys can also use create_posts.",
+    description="The issuer needs Trash permission. Client keys need the move_to_trash scope.",
 )
 def channel_remove(request, post_id: uuid.UUID, platform_post_id: uuid.UUID):
     enforce_http_rate_limits(request, is_write=True)
@@ -737,4 +811,22 @@ def channel_remove(request, post_id: uuid.UUID, platform_post_id: uuid.UUID):
             remove_content_channel(post, platform_post_id, request.user)
         post.refresh_from_db()
         log_audit_entry(request, action="content.channel.remove", target_id=post.id, status_code=200)
+        return _post_to_response(request, post)
+
+
+class OutputRename(Schema):
+    name: str = Field(max_length=100, description="Output name. Send an empty string to restore its automatic name.")
+
+
+@router.patch("/{post_id}/channels/{platform_post_id}", response=PostResponse, summary="Rename one output")
+def channel_rename(request, post_id: uuid.UUID, platform_post_id: uuid.UUID, payload: OutputRename):
+    enforce_http_rate_limits(request, is_write=True)
+    _require_perm(request, "create_posts")
+    with transaction.atomic():
+        post = _post(request, post_id, lock=True)
+        _variant(request, post, platform_post_id)
+        with _http_errors():
+            rename_output(post, platform_post_id, request.user, payload.name, membership=_membership(request, post))
+        post.refresh_from_db()
+        log_audit_entry(request, action="content.channel.rename", target_id=post.id, status_code=200)
         return _post_to_response(request, post)

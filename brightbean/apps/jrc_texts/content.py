@@ -81,6 +81,29 @@ def _inline(node):
     return "".join(parts)
 
 
+def _headings(content):
+    return [node for node in _children(content) if node.get("type") == "heading"]
+
+
+def output_heading_ids(content):
+    return {
+        index: output_id
+        for index, node in enumerate(_headings(content))
+        if (output_id := (node.get("attrs") or {}).get("outputId"))
+    }
+
+
+def assign_output_headings(content, heading_ids, allowed_ids):
+    headings = _headings(content)
+    seen = set()
+    for index, output_id in heading_ids.items():
+        output_id = str(output_id)
+        if not 0 <= index < len(headings) or output_id not in allowed_ids or output_id in seen:
+            raise ValidationError("Choose distinct outputs of this script and valid top-level heading indices.")
+        seen.add(output_id)
+        headings[index]["attrs"]["outputId"] = output_id
+
+
 def _blocks(nodes):
     blocks = []
     for node in nodes if isinstance(nodes, list) else []:

@@ -43,6 +43,12 @@
 .channel-tag-name { min-width:0; padding:.25rem .5rem; overflow-wrap:anywhere; }
 .channel-tag-format { font-weight:600; }
 .channel-tag-remove { margin:0; display:flex; }
+.channel-tag-rename { position:relative; }
+.channel-tag-rename summary { display:grid; place-items:center; min-width:28px; min-height:28px; cursor:pointer; list-style:none; }
+.channel-tag-rename form { position:absolute; inset-inline-start:0; z-index:10; display:grid; gap:.5rem; width:min(15rem, 65vw); padding:.75rem; color:var(--foreground, #292524); background:var(--card, white); border:1px solid var(--border, #e7e5e4); border-radius:.5rem; box-shadow:0 6px 15px #0002; }
+.channel-tag-rename input { width:100%; color:inherit; }
+.channel-tag-rename button { justify-self:start; }
+@media (max-width:600px) { .channel-tag-rename form { position:fixed; inset:auto 1rem; width:auto; } }
 .channel-tag-remove button { min-width:28px; min-height:28px; border:0; border-left:1px solid #e7e5e4; border-radius:0 .375rem .375rem 0; background:transparent; color:inherit; font-size:1rem; line-height:1; cursor:pointer; }
 .channel-tag-remove button:hover, .channel-tag-remove button:focus-visible { background:#fee2e2; color:#b91c1c; }
 .channel-add-form { display:flex; flex-wrap:wrap; gap:.375rem; margin-top:.375rem; }
@@ -92,3 +98,5 @@
 }
 .content-created { overflow-wrap: anywhere; }
 .content-delete-button { min-height: 44px; }
+
+[data-output-heading], .caption-output { scroll-margin-top: 1.25rem; }

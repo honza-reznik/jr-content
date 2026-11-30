@@ -287,9 +287,11 @@ class PlatformPostSummary(Schema):
     id: uuid.UUID
     social_account_id: uuid.UUID
     platform: str
-    # JR Content (P2-B14): one channel may carry several outputs of a content, one per format.
     output_format: str = ""
+    output_name: str = ""
+    output_number: int | None = None
     output_label: str = ""
+    manual_publication: bool = False
     status: str
     scheduled_at: dt.datetime | None
     published_at: dt.datetime | None
@@ -307,7 +309,10 @@ class PlatformPostSummary(Schema):
             social_account_id=pp.social_account_id,
             platform=pp.social_account.platform,
             output_format=pp.output_format,
+            output_name=pp.output_name,
+            output_number=pp.output_number or None,
             output_label=pp.output_label,
+            manual_publication=pp.is_manual_output,
             status=pp.status,
             scheduled_at=pp.scheduled_at,
             published_at=pp.published_at,
@@ -364,7 +369,9 @@ class PostResponse(Schema):
         if "platform_posts" in getattr(post, "_prefetched_objects_cache", {}):
             children = post.platform_posts.all()
         else:
-            children = post.platform_posts.select_related("social_account")
+            from apps.composer.managers import with_output_siblings
+
+            children = with_output_siblings(post.platform_posts.select_related("social_account__jrc_channel"))
         platform_posts = [PlatformPostSummary.from_platform_post(pp) for pp in children]
         return cls(
             id=post.id,

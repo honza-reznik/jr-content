@@ -1,16 +1,21 @@
 # JR Content: přidáno 2026-11-14 (blok P2-B14), AGPL-3.0.
-"""Output formats: one channel may carry several outputs of one content, one per format.
+"""Built-in and channel-specific output formats.
 
 An *output* is a channel copy (``PlatformPost``) plus its format, e.g. YouTube · Video next to
 YouTube · Shorts, or Instagram · Reel next to Instagram · Story. Each output keeps its own video,
 caption, thumbnail and publication date because each is its own ``PlatformPost``.
 
-The stored value is generic (long form, short form, story, post), so production can group the work
-by format (the shotlist has one list per format) while each platform shows its own word for it
-(a YouTube short form is "Shorts", an Instagram one is a "Reel").
+Built-ins use the platform's own word for the format. Custom formats use a stable channel-specific
+ID and retain their name and media settings after removal so existing outputs can still use them.
 """
 
 from django.db import models
+
+CUSTOM_FORMAT_PREFIX = "custom_"
+
+
+def is_custom_format(value):
+    return isinstance(value, str) and value.startswith(CUSTOM_FORMAT_PREFIX)
 
 
 class OutputFormat(models.TextChoices):
@@ -89,7 +94,7 @@ def initial_channel_formats(platform):
     return [{"format": value, "allows_images": default_allows_images(value)} for value in formats_for(platform)]
 
 
-def channel_settings(account):
+def channel_settings(account, *, include_removed=False):
     """Ordered enabled formats; the first is the default. Non-JRC accounts keep upstream defaults."""
     from django.core.exceptions import ObjectDoesNotExist
 
@@ -103,14 +108,24 @@ def channel_settings(account):
     enabled = [
         {**row, "allows_images": row.get("allows_images", default_allows_images(row["format"]))}
         for row in rows
-        if row["format"] in names
+        if (row["format"] in names or (is_custom_format(row["format"]) and row.get("name")))
+        and (include_removed or not row.get("removed"))
     ]
     return enabled or initial_channel_formats(account.platform)
 
 
 def channel_formats(account):
     names = formats_for(account.platform)
-    return {row["format"]: names[row["format"]] for row in channel_settings(account)}
+    return {row["format"]: row.get("name") or names[row["format"]] for row in channel_settings(account)}
+
+
+def channel_format_name(account, output_format):
+    if is_custom_format(output_format):
+        return next(
+            (row["name"] for row in channel_settings(account, include_removed=True) if row["format"] == output_format),
+            "Custom format",
+        )
+    return format_name(account.platform, output_format)
 
 
 def channel_default(account):
@@ -118,7 +133,10 @@ def channel_default(account):
 
 
 def channel_allows_images(account, output_format):
-    return any(row["format"] == output_format and row["allows_images"] for row in channel_settings(account))
+    return any(
+        row["format"] == output_format and row["allows_images"]
+        for row in channel_settings(account, include_removed=is_custom_format(output_format))
+    )
 
 
 def default_format(platform):

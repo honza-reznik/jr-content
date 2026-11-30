@@ -11,13 +11,13 @@ from apps.approvals import comments as service
 from apps.approvals.models import PostComment
 from apps.composer.models import Post
 from apps.jrc_texts.models import TextDocument
-from apps.members.permissions import can_comment, can_moderate_comments
+from apps.members.permissions import can_comment, can_moderate_comments, can_view_trash
 
 from . import shotlist
 from .services import content_membership
 
 
-def panel_context(post, user, kind, *, platform_post="", output_format="", thumbnail_version=""):
+def panel_context(post, user, kind, *, platform_post="", output_format="", thumbnail_version="", visible_comments=None):
     membership = content_membership(post.workspace, user)
     version = None
     if kind == "thumbnails":
@@ -27,7 +27,8 @@ def panel_context(post, user, kind, *, platform_post="", output_format="", thumb
         version = get_object_or_404(ChannelThumbnail, pk=thumbnail_version, post=post, platform_post=copy)
         key = (kind, str(version.pk))
     elif kind == "shotlist":
-        output_format = shotlist.clean_format(post, output_format)
+        choices = shotlist.shotlist_choices(post, include_trashed=can_view_trash(membership))
+        output_format = shotlist.clean_format(post, output_format, choices)
         version = shotlist.current_version(post, output_format)
         key = (kind, output_format)
     elif kind in ("concept", "script", "caption"):
@@ -41,7 +42,9 @@ def panel_context(post, user, kind, *, platform_post="", output_format="", thumb
         key = (kind, str(document.pk)) if document else (kind, None)
     else:
         raise Http404("Section not found.")
-    comments = [c for c in service.get_comments_for_post(post, user) if service.section_key(c) == key]
+    if visible_comments is None:
+        visible_comments = service.get_comments_for_post(post, user)
+    comments = [c for c in visible_comments if service.section_key(c) == key]
     return {
         "post": post,
         "workspace": post.workspace,
