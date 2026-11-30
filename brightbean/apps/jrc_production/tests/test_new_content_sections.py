@@ -3,12 +3,12 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Barrier
-from uuid import uuid4
 from urllib.parse import urlencode
+from uuid import uuid4
 
 import pytest
 from django.core.exceptions import ValidationError
-from django.db import close_old_connections, connection
+from django.db import connection
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
@@ -17,8 +17,12 @@ from apps.accounts.models import User
 from apps.composer.models import Post
 from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production import new_content
-from apps.jrc_texts.models import TextDocument, TextVersion
+from apps.jrc_production.tests.test_composer_captions import (  # noqa: F401 (registers the PostgreSQL DNS fixture)
+    _thread_request,
+    concurrent_database,
+)
 from apps.jrc_production.views import TABS
+from apps.jrc_texts.models import TextDocument, TextVersion
 from apps.members.models import WorkspaceMembership
 
 pytestmark = pytest.mark.django_db
@@ -126,7 +130,7 @@ def test_cancel_without_javascript_requires_confirmation(http, workspace, descri
     response = http.post(action("discard", post))
     assert response.status_code == 200
     assert b'name="trash" value="1"' in response.content
-    assert b'csrfmiddlewaretoken' in response.content
+    assert b"csrfmiddlewaretoken" in response.content
     assert Post.objects.get(pk=post.pk).trashed_at is None
     response = http.post(action("discard", post), {"trash": "1"})
     assert response.status_code == 302 and response.url == reverse(BOARD) + f"?client={workspace.pk}"
@@ -136,13 +140,22 @@ def test_cancel_without_javascript_requires_confirmation(http, workspace, descri
 def test_caption_only_is_preserved_in_trash(http, workspace, channel):
     post = open_section(http, workspace, "caption", channels=[channel.pk])
     variant = post.platform_posts.get()
-    latest = TextVersion.objects.filter(
-        document__platform_post=variant, document__kind=TextDocument.Kind.CAPTION, state="final"
-    ).order_by("-number").first()
-    response = http.post(detail(post, "?tab=caption"), {
-        "action": "save_caption", "platform_post": str(variant.pk),
-        "caption": "Caption without media", "base_version": str(latest.pk) if latest else "",
-    })
+    latest = (
+        TextVersion.objects.filter(
+            document__platform_post=variant, document__kind=TextDocument.Kind.CAPTION, state="final"
+        )
+        .order_by("-number")
+        .first()
+    )
+    response = http.post(
+        detail(post, "?tab=caption"),
+        {
+            "action": "save_caption",
+            "platform_post": str(variant.pk),
+            "caption": "Caption without media",
+            "base_version": str(latest.pk) if latest else "",
+        },
+    )
     assert response.status_code == 302
     assert TextVersion._base_manager.filter(document__post=post, text="Caption without media").exists()
     assert "confirm" in http.post(action("discard", post), **XHR).json()
@@ -196,9 +209,13 @@ def test_membership_revoked_before_transition(http, workspace, monkeypatch, oper
 @pytest.mark.parametrize("operation", ["finish", "discard"])
 def test_wrong_workspace_and_csrf_do_not_change_draft(http, workspace, user, operation):
     post = open_section(http, workspace, "concept")
-    wrong = reverse(f"jrc_production:{operation}_new_content", kwargs={
-        "workspace_id": uuid4(), "post_id": post.pk,
-    })
+    wrong = reverse(
+        f"jrc_production:{operation}_new_content",
+        kwargs={
+            "workspace_id": uuid4(),
+            "post_id": post.pk,
+        },
+    )
     assert http.post(wrong, {"trash": "1"}).status_code in {403, 404}
     strict = Client(enforce_csrf_checks=True)
     strict.force_login(user)
@@ -225,9 +242,15 @@ def test_creation_and_pending_marker_roll_back_together(http, workspace, monkeyp
         raise ValidationError("Test failure while marking draft.")
 
     monkeypatch.setattr(new_content, "remember", fail)
-    response = http.post(reverse(CREATE), {
-        "workspace": workspace.pk, "origin": "page", "title": "Atomic draft", "open_tab": "concept",
-    })
+    response = http.post(
+        reverse(CREATE),
+        {
+            "workspace": workspace.pk,
+            "origin": "page",
+            "title": "Atomic draft",
+            "open_tab": "concept",
+        },
+    )
     assert response.status_code == 400
     assert not Post._base_manager.filter(workspace=workspace, title="Atomic draft").exists()
 
@@ -238,14 +261,22 @@ def test_pending_workflow_actions_require_finish(http, workspace, channel):
         url = reverse(f"jrc_production:{name}", kwargs={"workspace_id": workspace.pk, "post_id": post.pk})
         assert http.post(url, {"stage": "review", "decision": "approve"}).status_code == 403
     variant = post.platform_posts.get()
-    assert http.post(detail(post, "?tab=publish"), {
-        "action": "set_date", "platform_post": str(variant.pk),
-    }).status_code == 403
+    assert (
+        http.post(
+            detail(post, "?tab=publish"),
+            {
+                "action": "set_date",
+                "platform_post": str(variant.pk),
+            },
+        ).status_code
+        == 403
+    )
     assert Post.objects.filter(pk=post.pk, jrc_production__pending_creation=True).exists()
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("operations", [("finish", "discard"), ("discard", "discard")])
+@pytest.mark.usefixtures("concurrent_database")
 def test_concurrent_lifecycle_transitions_are_serialized(http, workspace, user, operations):
     if connection.vendor != "postgresql":
         pytest.skip("This test requires PostgreSQL row locks.")
@@ -253,14 +284,11 @@ def test_concurrent_lifecycle_transitions_are_serialized(http, workspace, user, 
     start = Barrier(2)
 
     def perform(operation):
-        close_old_connections()
-        try:
-            browser = Client()
-            browser.force_login(user)
+        def request(browser):
             start.wait(timeout=15)
             return browser.post(action(operation, post), {"trash": "1"}, **XHR).status_code
-        finally:
-            close_old_connections()
+
+        return _thread_request(user, request)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(perform, operation) for operation in operations]
@@ -274,31 +302,35 @@ def test_concurrent_lifecycle_transitions_are_serialized(http, workspace, user, 
 
 
 @pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("concurrent_database")
 def test_caption_and_cancel_cannot_lose_a_successful_save(http, workspace, user, channel):
     if connection.vendor != "postgresql":
         pytest.skip("This test requires PostgreSQL row locks.")
     post = open_section(http, workspace, "caption", channels=[channel.pk])
     variant = post.platform_posts.get()
-    latest = TextVersion.objects.filter(
-        document__platform_post=variant, document__kind=TextDocument.Kind.CAPTION, state="final"
-    ).order_by("-number").first()
+    latest = (
+        TextVersion.objects.filter(
+            document__platform_post=variant, document__kind=TextDocument.Kind.CAPTION, state="final"
+        )
+        .order_by("-number")
+        .first()
+    )
     payload = {
-        "action": "save_caption", "platform_post": str(variant.pk),
-        "caption": "Concurrent caption", "base_version": str(latest.pk) if latest else "",
+        "action": "save_caption",
+        "platform_post": str(variant.pk),
+        "caption": "Concurrent caption",
+        "base_version": str(latest.pk) if latest else "",
     }
     start = Barrier(2)
 
     def perform(cancel):
-        close_old_connections()
-        try:
-            browser = Client()
-            browser.force_login(user)
+        def request(browser):
             start.wait(timeout=15)
             if cancel:
                 return browser.post(action("discard", post), {"trash": "1"}, **XHR).status_code
             return browser.post(detail(post, "?tab=caption"), payload).status_code
-        finally:
-            close_old_connections()
+
+        return _thread_request(user, request)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         saving = pool.submit(perform, False)
@@ -313,10 +345,17 @@ def test_caption_and_cancel_cannot_lose_a_successful_save(http, workspace, user,
 
 @pytest.mark.parametrize("stage", ["review", "ready", "approved", "published"])
 def test_opening_a_section_cannot_start_approval_or_publication(http, workspace, channel, stage):
-    response = http.post(reverse(CREATE), {
-        "workspace": workspace.pk, "origin": "page", "title": "External stage",
-        "open_tab": "content", "stage": stage, "channels": [str(channel.pk)],
-        "publish_at": "2027-01-15T12:00",
-    })
+    response = http.post(
+        reverse(CREATE),
+        {
+            "workspace": workspace.pk,
+            "origin": "page",
+            "title": "External stage",
+            "open_tab": "content",
+            "stage": stage,
+            "channels": [str(channel.pk)],
+            "publish_at": "2027-01-15T12:00",
+        },
+    )
     assert response.status_code == 400
     assert not Post._base_manager.filter(workspace=workspace, title="External stage").exists()
