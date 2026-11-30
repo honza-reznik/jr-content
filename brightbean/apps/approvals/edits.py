@@ -45,14 +45,16 @@ class ReviewedContent:
     copies: dict
 
 
-def _final_videos(post):
-    """``{copy id: final version id}`` of the channel videos (one video per copy, ADR-002)."""
+def _final_media(post):
+    """Final media for each output, in the carousel order used by Publish."""
     if not django_apps.is_installed("apps.jrc_video"):
         return {}
     from apps.jrc_video.models import ContentItem
 
-    rows = ContentItem.objects.filter(platform_post__post_id=post.pk, trashed_at__isnull=True).values_list(
-        "platform_post_id", "pk", "video__final_version_id", "final_image_id"
+    rows = (
+        ContentItem.objects.filter(platform_post__post_id=post.pk, trashed_at__isnull=True)
+        .order_by("position", "created_at", "pk")
+        .values_list("platform_post_id", "pk", "video__final_version_id", "final_image_id")
     )
     result = {}
     for output_id, item_id, video_final, image_final in rows:
@@ -72,14 +74,14 @@ def reviewed_content(post):
 
     lock_copies([post.pk])
     own_fields = [own for own, _ in COPY_FIELDS]
-    videos = _final_videos(post)
+    final_media = _final_media(post)
     copies = {}
     for pk, *own in PlatformPost.objects.filter(post_id=post.pk).values_list("pk", *own_fields):
         texts = tuple(
             value if value is not None else getattr(post, base)
             for value, (_, base) in zip(own, COPY_FIELDS, strict=True)
         )
-        copies[pk] = (*texts, videos.get(pk))
+        copies[pk] = (*texts, final_media.get(pk))
     media = tuple(
         PostMedia.objects.filter(post_id=post.pk).order_by("position", "id").values_list("media_asset_id", "alt_text")
     )

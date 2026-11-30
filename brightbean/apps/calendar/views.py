@@ -24,7 +24,14 @@ from apps.jrc_ui.undo import undo_token
 from apps.members.access import effective_workspace_membership
 from apps.members.decorators import require_permission
 from apps.members.models import WorkspaceMembership
-from apps.members.permissions import can_manage_trash, can_move_to_trash, can_schedule, can_unschedule, is_planned
+from apps.members.permissions import (
+    can_manage_queues,
+    can_manage_trash,
+    can_move_to_trash,
+    can_schedule,
+    can_unschedule,
+    is_planned,
+)
 from apps.social_accounts.models import SocialAccount
 from apps.workspaces.models import Workspace
 
@@ -2010,6 +2017,7 @@ def queue_list(request, workspace_id):
             "queues": queues,
             "accounts": accounts,
             "categories": categories,
+            "can_manage_queues": can_manage_queues(request.workspace_membership),
         },
     )
 
@@ -2070,6 +2078,7 @@ def queue_detail(request, workspace_id, queue_id):
             "workspace": workspace,
             "queue": queue,
             "entries": entries,
+            "can_manage_queues": can_manage_queues(request.workspace_membership),
         },
     )
 

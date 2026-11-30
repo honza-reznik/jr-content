@@ -585,7 +585,12 @@ def _queue_planner(workspace, organization):
     role = CustomRole.objects.create(
         organization=organization,
         name=f"Queue keeper {uuid4().hex[:6]}",
-        permissions={"publish_directly": True, "create_posts": True, "view_calendar": True},
+        permissions={
+            "publish_directly": True,
+            "manage_social_accounts": True,
+            "create_posts": True,
+            "view_calendar": True,
+        },
     )
     user = User.objects.create_user(
         email=f"b37-queue-{uuid4().hex[:6]}@example.invalid", tos_accepted_at=timezone.now()

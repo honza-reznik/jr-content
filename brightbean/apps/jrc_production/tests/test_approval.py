@@ -197,12 +197,12 @@ def test_card_summarizes_only_caption_and_final_video(workspace, team, ella, con
 
     assert response.status_code == 200
     body = response.content.decode()
-    # P2-B49: per output, what goes out: the latest finished video (here v2, also final), the caption; no script.
+    # P2-B49: the approval shows the final video and caption for this output.
     assert "data-approval-content" in body
     assert "data-approval-script" not in body
     assert "Ella waters the roses at dawn." not in body
     assert "Roses at dawn #garden" in body
-    assert "· v2 · Final for publishing" in body
+    assert 'data-final-number="2"' in body
     assert "Waiting for your decision on 1 output." in body
     assert 'name="decision" value="approve"' in body
     assert 'name="decision" value="request_changes"' in body

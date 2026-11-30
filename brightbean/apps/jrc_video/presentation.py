@@ -114,12 +114,14 @@ def content_outputs(post, user, membership, *, outputs=None, for_content=False):
                         download_url=address if download else "",
                         filename=item.final_image.original_name,
                     )
-                if row["versions"] and (for_content or not row.get("preview_url")):
+                if row["versions"]:
                     latest = row["versions"][0]
-                    row["preview_url"] = latest["preview_url"]
+                    if for_content or not row.get("preview_url"):
+                        row["preview_url"] = latest["preview_url"]
                     if for_content:
                         row["number"] = latest["version"].number
-                        row["latest_is_final"] = item.final_image_id == latest["version"].pk
+                    if item.final_image_id != latest["version"].pk:
+                        row.update(latest_number=latest["version"].number, latest_preview_url=latest["preview_url"])
             else:
                 row["video_key"] = "item:" + str(item.pk)
                 final = item.video.final_version
@@ -141,12 +143,12 @@ def content_outputs(post, user, membership, *, outputs=None, for_content=False):
                         row.update(
                             player_path=f"/projects/{project.ff_project_id}/assets/{item.video.ff_asset_id}?embed=1&version={final.ff_version_id}",
                         )
-                if for_content and latest_ready:
+                if latest_ready:
                     # An upload still running or converting is not the version the item shows yet.
-                    row["number"] = latest_ready.number
-                    row["latest_is_final"] = bool(final and final.pk == latest_ready.pk)
-                    if player_ready:
-                        # P2-B49 (JRC-89): Approval plays the latest version with its comments, as Content does.
+                    if for_content:
+                        row["number"] = latest_ready.number
+                    if player_ready and latest_ready != final:
+                        row["latest_number"] = latest_ready.number
                         row["latest_player_path"] = (
                             f"/projects/{project.ff_project_id}/assets/{item.video.ff_asset_id}"
                             f"?embed=1&version={latest_ready.ff_version_id}"

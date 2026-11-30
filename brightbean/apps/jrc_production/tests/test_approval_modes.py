@@ -347,10 +347,7 @@ def test_approval_tab_status_does_not_claim_an_approval_that_was_not_required(cl
     client.force_login(owner)
     post, _ = content("planned", "scheduled")
     html = client.get(_detail(workspace, post), {"tab": "approval"}).content.decode()
-    if mode in DIRECT:
-        assert "Planned for publication." in html and "Approved and planned" not in html
-    else:
-        assert "Approved and planned for publication." in html
+    assert "Planned for publication." in html and "Approved and planned" not in html
 
 
 # Every place that moves a channel copy out (to scheduled / publishing, or creates it scheduled) has been reviewed

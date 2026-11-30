@@ -954,12 +954,6 @@ def content_detail(request, workspace_id, post_id):
         from apps.jrc_thumbnails.services import video_outputs
 
         outputs = video_outputs(post)
-    elif active_tab == "approval":
-        from .approval import opening_approval_output
-
-        # P2-B49 (JRC-89): one output at a time, opening on the first one waiting for this member.
-        outputs = enabled_outputs(post)
-        output_key = opening_approval_output(outputs, membership, output_key)
     output = selected_output(outputs, output_key)
     can_view_internal_notes = membership.workspace_role not in ("client", "viewer")
     comments = [
@@ -1170,15 +1164,17 @@ def content_detail(request, workspace_id, post_id):
         video_context = content_panel(post, request.user, membership, output, request.GET, return_to)
     approval_ctx = {}
     if active_tab == "approval":
-        approval_ctx = approval_context(
-            post,
-            request.user,
-            membership,
-            outputs,
-            output,
-            can_view_internal_notes=can_view_internal_notes,
-            return_to=return_to,
-        )
+        try:
+            outputs, output, approval_ctx = approval_context(
+                post,
+                request.user,
+                membership,
+                output_key,
+                can_view_internal_notes=can_view_internal_notes,
+                return_to=return_to,
+            )
+        except Post.DoesNotExist as exc:
+            raise Http404 from exc
     script_sections = []
     if active_tab == "script":
         # P2-B14: one script with a section per format of the content (shown when it has several).
@@ -1844,8 +1840,8 @@ def approval_decision(request, workspace_id, post_id):
         if decision == "approve_all":
             expected = {}
             for value in request.POST.getlist("output"):
-                key, _sep, status = value.partition(":")
-                expected[key] = status
+                key, _sep, revision = value.partition(":")
+                expected[key] = revision
             approved = list(approve_all_outputs(post, request.user, expected=expected))
             waiting_client = sum(1 for output in approved if output.status == "pending_client")
             count = len(approved)
@@ -1861,6 +1857,14 @@ def approval_decision(request, workspace_id, post_id):
                 )
             else:
                 messages.success(request, f"Approved {count} {noun}. Thank you.")
+        elif target and decision == "resubmit":
+            from .services import resubmit_output
+
+            output_query = target
+            output = resubmit_output(
+                post, target, request.user, expected_status=request.POST.get("expected_status", "")
+            )
+            messages.success(request, f"Sent {output.output_title} back to review.")
         elif target and decision in {"approve", "request_changes"}:
             from .approval import approves_on_behalf
 
@@ -1872,6 +1876,7 @@ def approval_decision(request, workspace_id, post_id):
                 request.user,
                 decision,
                 expected_status=request.POST.get("expected_status", ""),
+                expected_revision=request.POST.get("expected_revision", ""),
                 comment=request.POST.get("comment", ""),
             )
             title = output.output_title
@@ -1899,6 +1904,8 @@ def approval_decision(request, workspace_id, post_id):
             messages.success(request, "Changes requested. The team can see your comment.")
         else:
             return HttpResponseBadRequest("Unknown decision.")
+    except Post.DoesNotExist as exc:
+        raise Http404 from exc
     except ValidationError as exc:
         messages.error(request, " ".join(exc.messages))
     query = tab_query("approval", output=output_query if _UUID_RE.fullmatch(output_query) else None)

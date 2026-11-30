@@ -5,11 +5,20 @@ or, for the whole content, ``services.move_content`` / ``services.request_conten
 authorize on the server.
 """
 
-from apps.approvals.models import ApprovalAction
-from apps.members.permissions import approval_required, client_approval_required, decides_for_client
+from django.db import transaction
 
-from .detail_navigation import tab_query
-from .services import can_decide, may_decide_output
+from apps.approvals.models import ApprovalAction
+from apps.members.permissions import client_approval_required, decides_for_client
+
+from .detail_navigation import selected_output, tab_query
+from .services import (
+    approval_revisions,
+    approval_thumbnails,
+    can_decide,
+    lock_review_outputs,
+    may_decide_output,
+    may_resubmit_output,
+)
 
 _WAITING = {"pending_review", "pending_client"}
 
@@ -21,23 +30,15 @@ _STATUS_TEXT = {
     "rejected": "This content was rejected. The team will rework it.",
     "approved": "Approved.",
     "on_hold": "On hold at the client's request.",
-    "scheduled": "Approved and planned for publication.",
-    "publishing": "Approved and being published.",
-    "failed": "Approved. Publishing failed; the team is looking into it.",
+    "scheduled": "Planned for publication.",
+    "publishing": "Being published.",
+    "failed": "Publishing failed. The team is looking into it.",
     "published": "Published.",
     "partially_published": "Published on some channels.",
 }
 
 # Order in which a mixed set of channel statuses is described (the earliest step wins).
 _STATUS_ORDER = list(_STATUS_TEXT)
-
-# P1-B27: where the mode does not require approval, planned or published content may never have been
-# reviewed, so these states must not claim an approval.
-_STATUS_TEXT_WITHOUT_REQUIRED_APPROVAL = {
-    "scheduled": "Planned for publication.",
-    "publishing": "Being published.",
-    "failed": "Publishing failed; the team is looking into it.",
-}
 
 
 def post_statuses(post):
@@ -46,7 +47,9 @@ def post_statuses(post):
 
 def is_waiting_for(post, membership):
     """Content that only this client can decide on now (the "Waiting for you" list)."""
-    return membership.workspace_role == "client" and can_decide(post, membership)
+    return membership.workspace_role == "client" and any(
+        may_decide_output(output, membership) for output in post.platform_posts.all()
+    )
 
 
 def approves_on_behalf(post, membership, statuses=None):
@@ -72,12 +75,9 @@ def status_text(post, membership, statuses=None):
         and client_approval_required(post.workspace)
     ):
         return "The team is checking this first. You will be asked to approve after that."
-    texts = _STATUS_TEXT
-    if not approval_required(post.workspace):
-        texts = {**_STATUS_TEXT, **_STATUS_TEXT_WITHOUT_REQUIRED_APPROVAL}
     for status in _STATUS_ORDER:
         if status in statuses:
-            return texts[status]
+            return _STATUS_TEXT[status]
     return ""
 
 
@@ -112,8 +112,8 @@ _OUTPUT_MARKS = {
     "on_hold": "On hold",
     "approved": "Approved",
     "scheduled": "Planned",
-    "publishing": "Approved",
-    "failed": "Approved",
+    "publishing": "Publishing",
+    "failed": "Failed",
     "published": "Published",
 }
 
@@ -137,14 +137,11 @@ def opening_approval_output(outputs, membership, key):
     return str(outputs[0].pk) if outputs else ""
 
 
-def _output_panel(post, user, membership, output, return_to):
-    """What goes out with this output: the latest video and images in order, thumbnail and caption (JRC-89)."""
-    from apps.jrc_thumbnails.services import video_outputs
+def _output_panel(post, user, membership, output, return_to, thumbnail, revision):
+    """Show the same final selections as Publish, with a separate preview of newer work."""
     from apps.jrc_video.presentation import content_outputs
 
-    group = content_outputs(post, user, membership, outputs=[output], for_content=True)[0]
-    for row in group["items"]:
-        row["url"] = tab_query("content", output=output.pk, return_to=return_to, item=row["item"].pk)
+    group = content_outputs(post, user, membership, outputs=[output])[0]
     statuses = {output.status}
     return {
         "output": output,
@@ -152,19 +149,27 @@ def _output_panel(post, user, membership, output, return_to):
         "caption": group["caption"],
         "caption_url": tab_query("caption", output=output.pk, return_to=return_to),
         "content_url": tab_query("content", output=output.pk, return_to=return_to),
-        "has_thumbnail": output in video_outputs(post),
+        "thumbnail": thumbnail,
+        "revision": revision,
         "status_text": status_text(post, membership, statuses),
         "can_approve": may_decide_output(output, membership, approving=True),
         "can_request_changes": may_decide_output(output, membership),
+        "can_resubmit": may_resubmit_output(output, membership),
         "on_behalf": approves_on_behalf(post, membership, statuses),
     }
 
 
-def approval_context(post, user, membership, outputs, selected, *, can_view_internal_notes, return_to=""):
+@transaction.atomic
+def approval_context(post, user, membership, output_key, *, can_view_internal_notes, return_to=""):
     """Everything the Approval tab shows (P2-B49, JRC-89): per output what goes out and its decision, and
     "Approve all" for the outputs waiting for this member's approval."""
-    statuses = post_statuses(post)
+    post, outputs = lock_review_outputs(post)
+    outputs.sort(key=lambda output: output.output_sort_key)
+    selected = selected_output(outputs, opening_approval_output(outputs, membership, output_key))
+    statuses = {output.status for output in outputs}
     waiting = [output for output in outputs if may_decide_output(output, membership, approving=True)]
+    thumbnails = approval_thumbnails(outputs)
+    revisions = approval_revisions(post, waiting, thumbnails) if waiting else {}
     if waiting:
         # Per output: a mix (one output sent back, another waiting) still asks this member to decide.
         count = f"{len(waiting)} output" if len(waiting) == 1 else f"{len(waiting)} outputs"
@@ -174,11 +179,22 @@ def approval_context(post, user, membership, outputs, selected, *, can_view_inte
             overall = f"Waiting for your decision on {count}."
     else:
         overall = status_text(post, membership, statuses)
-    return {
-        "approval_status": overall,
-        "approval_panel": _output_panel(post, user, membership, selected, return_to) if selected else None,
-        "approval_waiting": waiting,
-        "approval_all_on_behalf": any(approves_on_behalf(post, membership, {output.status}) for output in waiting),
-        "approval_latest": _latest_decision(post, can_view_internal_notes),
-        "approval_two_stage": client_approval_required(post.workspace),
-    }
+    panel = (
+        _output_panel(
+            post, user, membership, selected, return_to, thumbnails.get(selected.pk), revisions.get(selected.pk)
+        )
+        if selected
+        else None
+    )
+    return (
+        outputs,
+        selected,
+        {
+            "approval_status": overall,
+            "approval_panel": panel,
+            "approval_waiting": [{"output": output, "revision": revisions[output.pk]} for output in waiting],
+            "approval_all_on_behalf": any(approves_on_behalf(post, membership, {output.status}) for output in waiting),
+            "approval_latest": _latest_decision(post, can_view_internal_notes),
+            "approval_two_stage": client_approval_required(post.workspace),
+        },
+    )

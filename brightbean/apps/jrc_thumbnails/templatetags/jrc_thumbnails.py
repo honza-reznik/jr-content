@@ -33,17 +33,26 @@ def thumbnail_preview_url(thumbnail):
 
 
 @register.inclusion_tag("jrc_thumbnails/_channel.html", takes_context=True)
-def channel_thumbnail(context, variant, mode="caption", label=""):
+def channel_thumbnail(context, variant, mode="caption", label="", approval_preview=None):
     """mode: "caption" and "publish" may upload, "approval" only shows the current image."""
-    if variant is None:
+    if variant is None or (mode == "approval" and approval_preview is None):
         return {"show": False}
+    if mode == "approval":
+        return {
+            "show": True,
+            "mode": mode,
+            "label": label or variant.output_title,
+            "current": approval_preview,
+            "current_url": services.preview_url(approval_preview, variant.post.workspace_id),
+            "current_preview_url": services.preview_url(approval_preview, variant.post.workspace_id, large=True),
+        }
     post = context.get("post")
     membership = _membership(context)
     versions = list(
         services.latest_versions(ChannelThumbnail.objects.filter(platform_post=variant).select_related("uploaded_by"))
     )
     current = versions[0] if versions else None
-    may_download = mode != "approval" and current is not None and services.can_download(membership, variant)
+    may_download = current is not None and services.can_download(membership, variant)
     kwargs = {"workspace_id": variant.post.workspace_id, "post_id": variant.post_id, "platform_post_id": variant.pk}
 
     def download_url(thumbnail):
@@ -74,7 +83,7 @@ def channel_thumbnail(context, variant, mode="caption", label=""):
             }
             for item in versions[1:]
         ],
-        "can_upload": mode != "approval" and post is not None and services.can_upload(post, membership),
+        "can_upload": post is not None and services.can_upload(post, membership),
         "upload_url": reverse("jrc_thumbnails:upload", kwargs=kwargs),
         "max_bytes": services.MAX_BYTES,
         "upload_error": _upload_error(context["request"], variant),

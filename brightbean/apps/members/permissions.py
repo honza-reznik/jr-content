@@ -23,7 +23,7 @@ def is_client(membership):
 
 
 def can_schedule(membership):
-    """Allow scheduling, queueing or immediate publication on every path, including REST and MCP.
+    """Allow scheduling or immediate publication on every path, including REST and MCP.
 
     The one planning right is the ``publish_directly`` permission of the member's role; a viewer never
     plans. P2-B49 (JRC-78): the built-in client role holds it as well, so the client plans like the
@@ -34,6 +34,11 @@ def can_schedule(membership):
     if not _active_workspace_member(membership) or getattr(membership, "workspace_role", None) == "viewer":
         return False
     return bool(membership.effective_permissions.get("publish_directly", False))
+
+
+def can_manage_queues(membership):
+    """Publishing queues configure a whole channel's schedule."""
+    return can_schedule(membership) and membership.effective_permissions.get("manage_social_accounts", False)
 
 
 def can_change_dates(membership, post):
@@ -145,8 +150,7 @@ UNSCHEDULE_REFUSAL = (
 
 
 def can_publish_directly(membership):
-    """Whether this workspace member may publish directly: mark content as published, download the final
-    files and let content go out without the approval the workflow mode asks for (``release_blocker``).
+    """Whether this workspace member may mark content as published and download the final files.
 
     The ``publish_directly`` permission (owner, manager, an organization owner/admin with owner rights
     and, since P2-B49 / JRC-78, the built-in client role). The client membership keeps the right also
@@ -229,14 +233,13 @@ def release_blocker(workspace, status, membership=None):
     final video and thumbnail downloaded. Copies that already went out (scheduled, publishing,
     published, failed) and approved copies are never blocked by the workflow; a draft only when the
     mode requires approval and the acting ``membership`` may not publish directly. P2-B49 (JRC-78):
-    whoever may publish directly (``can_publish_directly``: owner, manager, organization owner/admin,
-    client) lets a draft go out without the approval; every path that knows who acts passes the
-    member. Copies in review, sent back, rejected or on hold stay where they are for everybody: the
+    the member's effective ``publish_directly`` grant lets a draft go out without approval. Copies
+    in review, sent back, rejected or on hold stay where they are for everybody: the
     review decides them (or the team takes them back to Editing). Other conditions (publishing rights,
     caption, final video, channel kind) are checked by the caller.
     """
     if status == "draft":
-        if approval_required(workspace) and not can_publish_directly(membership):
+        if approval_required(workspace) and not can_schedule(membership):
             return f"It needs {approval_requirement_text(workspace)} first."
         return ""
     return _RELEASE_BLOCKED_BY_STATUS.get(status, "")

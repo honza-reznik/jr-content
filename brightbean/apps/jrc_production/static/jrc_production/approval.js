@@ -1,8 +1,7 @@
 "use strict";
 // P2-B49 (JRC-89): Approval shows what goes out with the chosen output. The first content item opens on
 // load: a video plays in the same FreeFrame player as Content (comments included), signed in through a
-// hidden POST into the iframe, so Brightbean never hands the FreeFrame token to the browser; an image
-// shows its latest version. Static file because of the enforced CSP; runs again after a tab switch.
+// hidden POST into the iframe. Show the final selection first and offer the latest as a separate preview.
 (function () {
     const panel = document.querySelector("[data-approval-output]");
     if (!panel || panel.dataset.ready) return;
@@ -16,8 +15,11 @@
         const form = stage.querySelector("[data-approval-sso]");
         const figure = stage.querySelector("[data-approval-image]");
         const image = stage.querySelector("[data-approval-image-img]");
-        const missing = stage.querySelector("[data-approval-no-player]");
+        const missing = stage.querySelector("[data-approval-missing]");
         const label = stage.querySelector("[data-approval-stage-label]");
+        const versionToggle = stage.querySelector("[data-approval-version-toggle]");
+        let current;
+        let showingLatest = false;
         let loaded = "";
 
         function stopVideo() {
@@ -26,19 +28,26 @@
             frame.hidden = true;
         }
 
-        function open(item) {
+        function open(item, latest = false) {
+            current = item;
+            showingLatest = latest;
             items.forEach(other => { if (other !== item) other.removeAttribute("aria-current"); });
             item.setAttribute("aria-current", "true");
-            label.textContent = item.dataset.label || "";
-            const player = item.dataset.player || "";
-            const picture = item.dataset.image || "";
-            missing.hidden = true;
+            const { finalNumber, latestNumber } = item.dataset;
+            const versionLabel = latest ? `v${latestNumber} · Latest preview only` :
+                (finalNumber ? `v${finalNumber} · Final for publishing` : "No final version selected");
+            label.textContent = `${item.dataset.label} · ${versionLabel}`;
+            versionToggle.hidden = !latestNumber;
+            versionToggle.textContent = latest ? "Back to publication preview" : `Preview latest (v${latestNumber})`;
+            const player = latest ? item.dataset.latestPlayer : item.dataset.player;
+            const picture = latest ? item.dataset.latestImage : item.dataset.image;
+            missing.textContent = finalNumber ? "The preview is unavailable." : "Choose a final version in Content.";
+            missing.hidden = Boolean(player || picture);
             if (item.dataset.kind === "video") {
                 figure.hidden = true;
                 image.removeAttribute("src");
                 if (!player) {
                     stopVideo();
-                    missing.hidden = false;
                     return;
                 }
                 frame.hidden = false;
@@ -59,6 +68,7 @@
         }
 
         items.forEach(item => item.addEventListener("click", () => open(item)));
+        versionToggle.addEventListener("click", () => open(current, !showingLatest));
         open(items[0]);
         document.addEventListener("jrc:panel-unload", function unload(event) {
             if (event.detail && event.detail.panel && !event.detail.panel.contains(panel)) return;

@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.approvals.models import ApprovalAction, PostComment
+from apps.calendar.models import Queue
 from apps.composer.models import PlatformPost
 from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production.models import StageChange
@@ -26,8 +27,9 @@ from apps.jrc_production.services import (
 )
 from apps.jrc_texts import services as texts
 from apps.jrc_thumbnails.models import ChannelThumbnail
+from apps.jrc_video.carousel import change_items
 from apps.jrc_video.models import ContentItem, ImageVersion, VideoAccount, VideoAsset, VideoProject, VideoVersion
-from apps.members.models import BUILTIN_ROLE_PERMISSIONS, OrgMembership, WorkspaceMembership
+from apps.members.models import BUILTIN_ROLE_PERMISSIONS, CustomRole, OrgMembership, WorkspaceMembership
 from apps.members.permissions import can_publish_directly, can_schedule, release_blocker
 from apps.notifications.models import EventType, Notification
 from apps.workspaces.models import Workspace
@@ -86,7 +88,11 @@ def three(workspace, user):
 
     project = VideoProject.objects.create(workspace=workspace, ff_project_id=uuid.uuid4(), synced_at=timezone.now())
     video = VideoAsset.objects.create(platform_post=reel, ff_asset_id=uuid.uuid4())
-    VideoVersion.objects.create(video=video, number=1, ff_version_id=uuid.uuid4(), status="ready", duration_s=20)
+    final = VideoVersion.objects.create(
+        video=video, number=1, ff_version_id=uuid.uuid4(), status="ready", duration_s=20
+    )
+    video.final_version = final
+    video.save(update_fields=["final_version"])
     latest = VideoVersion.objects.create(video=video, number=2, ff_version_id=uuid.uuid4(), status="ready")
     VideoVersion.objects.create(video=video, number=3, ff_version_id=uuid.uuid4(), status="processing")
 
@@ -105,6 +111,8 @@ def three(workspace, user):
             height=1920,
             uploaded_by=user,
         )
+        item.final_image = images[item.name]
+        item.save(update_fields=["final_image"])
     ChannelThumbnail.objects.create(
         post=post,
         platform_post=reel,
@@ -128,6 +136,7 @@ def three(workspace, user):
         "text": text_only,
         "project": project,
         "video": video,
+        "final": final,
         "latest": latest,
         "images": images,
     }
@@ -150,6 +159,39 @@ def statuses(post):
     return dict(post.platform_posts.values_list("pk", "status"))
 
 
+def rewrite_caption(post, output, user, caption):
+    current = texts.latest_saved_captions([output.pk])[output.pk]
+    texts.save_caption(post.pk, output.pk, user, caption, base_version_id=current.pk)
+
+
+def decision_form(browser, post, output, decision="approve"):
+    panel = browser.get(detail(post, output)).context["approval_panel"]
+    return {
+        "decision": decision,
+        "platform_post": output.pk,
+        "expected_status": panel["output"].status,
+        "expected_revision": panel["revision"] or "",
+    }
+
+
+def bulk_form(browser, post):
+    waiting = browser.get(detail(post)).context["approval_waiting"]
+    return {"decision": "approve_all", "output": [f"{entry['output'].pk}:{entry['revision']}" for entry in waiting]}
+
+
+def decide_as(post, output, user, decision="approve", **kwargs):
+    form = decision_form(login(user), post, output, decision)
+    return decide_output(
+        post,
+        output.pk,
+        user,
+        decision,
+        expected_status=form["expected_status"],
+        expected_revision=form["expected_revision"],
+        **kwargs,
+    )
+
+
 # ---- AK1: what goes out, per output -----------------------------------------------------------------
 
 
@@ -162,15 +204,38 @@ def test_each_output_shows_what_goes_out_and_not_the_script(workspace, user, ell
     reel = login(user).get(detail(post, three["reel"])).content.decode()
     assert "SECRET SCRIPT LINE" not in reel
     assert "Reel caption #garden" in reel and "Story caption" not in reel
-    # The latest finished version plays in the FreeFrame player (comments included), not the converting v3.
+    # Publication and Approval use the same final video. The later ready version is previewed separately.
     path = f"/projects/{three['project'].ff_project_id}/assets/{three['video'].ff_asset_id}"
-    assert f'data-player="{path}?embed=1&amp;version={three["latest"].ff_version_id}"' in reel
-    assert "· v2" in reel and "· v3" not in reel
+    final_path = f"{path}?embed=1&amp;version={three['final'].ff_version_id}"
+    assert f'data-player="{final_path}"' in reel
+    assert f'data-latest-player="{path}?embed=1&amp;version={three["latest"].ff_version_id}"' in reel
+    assert 'data-final-number="1"' in reel and 'data-latest-number="2"' in reel and 'data-latest-number="3"' not in reel
+    publish_reel = login(user).get(detail(post, three["reel"], tab="publish")).content.decode()
+    assert f'data-publish-preview="{final_path}"' in publish_reel
     assert "data-approval-thumbnail" in reel and "Thumbnail · version 1" in reel
     # Output tabs name every output and its state; only one output is shown at a time.
     assert reel.count("data-output-link=") == 3 and reel.count('data-output-mark="waiting"') == 3
 
+    final_image = three["images"]["Roses"]
+    latest_image = ImageVersion.objects.create(
+        item=final_image.item,
+        number=2,
+        image="jrc/images/roses-latest.jpg",
+        uploaded_by=user,
+        original_name="roses-latest.jpg",
+        content_type="image/jpeg",
+        size=100,
+        width=1080,
+        height=1920,
+    )
+    image_url = reverse("jrc_video:image_file", args=[workspace.pk, post.pk, final_image.pk]) + "?preview=1"
     story = login(user).get(detail(post, three["story"])).content.decode()
+    publish_story = login(user).get(detail(post, three["story"], tab="publish")).content.decode()
+    assert f'data-image="{image_url}"' in story and f'src="{image_url}"' in publish_story
+    assert (
+        f'data-latest-image="{reverse("jrc_video:image_file", args=[workspace.pk, post.pk, latest_image.pk])}?preview=1"'
+        in story
+    )
     assert story.index("1 · Roses") < story.index("2 · Basil")
     assert f"/versions/{three['images']['Roses'].pk}/" in story or str(three["images"]["Roses"].pk) in story
     assert "Story caption" in story and "data-approval-thumbnail" not in story
@@ -183,7 +248,7 @@ def test_approval_opens_on_the_first_output_waiting_for_the_member(workspace, us
     set_mode(workspace, TWO_STAGE)
     post = three["post"]
     to_review(post, user)
-    decide_output(post, three["reel"].pk, user, "approve", expected_status="pending_review")  # now pending_client
+    decide_as(post, three["reel"], user)  # now pending_client
     page = login(ella).get(detail(post)).content.decode()
     assert f'data-approval-output="{three["reel"].pk}"' in page
     # The team opens on an output still waiting for the team.
@@ -200,7 +265,7 @@ def test_approve_one_output_changes_only_that_output(workspace, user, ella, thre
     to_review(post, user)
     response = login(user).post(
         decide_url(post),
-        {"decision": "approve", "platform_post": three["reel"].pk, "expected_status": "pending_review"},
+        decision_form(login(user), post, three["reel"]),
         follow=True,
     )
     assert response.status_code == 200
@@ -220,31 +285,16 @@ def test_request_changes_on_one_output_needs_a_comment_and_names_it(workspace, u
     set_mode(workspace, TWO_STAGE)
     post = three["post"]
     to_review(post, user)
-    approve_all_outputs(post, user, expected={str(pk): "pending_review" for pk in statuses(post)})
+    login(user).post(decide_url(post), bulk_form(login(user), post))
     Notification.objects.all().delete()
 
-    empty = login(ella).post(
-        decide_url(post),
-        {
-            "decision": "request_changes",
-            "platform_post": three["story"].pk,
-            "expected_status": "pending_client",
-            "comment": "  ",
-        },
-        follow=True,
-    )
+    browser = login(ella)
+    form = decision_form(browser, post, three["story"], "request_changes")
+    empty = browser.post(decide_url(post), {**form, "comment": "  "}, follow=True)
     assert "Tell the team what to change" in empty.content.decode()
     assert statuses(post)[three["story"].pk] == "pending_client"
 
-    login(ella).post(
-        decide_url(post),
-        {
-            "decision": "request_changes",
-            "platform_post": three["story"].pk,
-            "expected_status": "pending_client",
-            "comment": "Swap Basil for the dahlia photo.",
-        },
-    )
+    browser.post(decide_url(post), {**form, "comment": "Swap Basil for the dahlia photo."})
     now = statuses(post)
     assert now[three["story"].pk] == "changes_requested"
     assert now[three["reel"].pk] == now[three["text"].pk] == "pending_client"
@@ -268,7 +318,7 @@ def test_approve_all_approves_every_waiting_output_once(workspace, user, ella, t
     assert "Approve all (3)" in page and 'data-jrc-confirm="Approve all 3 outputs waiting for your approval:' in page
     login(user).post(
         decide_url(post),
-        {"decision": "approve_all", "output": [f"{pk}:pending_review" for pk in statuses(post)]},
+        bulk_form(login(user), post),
     )
     assert set(statuses(post).values()) == {"pending_client"}
     Notification.objects.all().delete()
@@ -277,7 +327,7 @@ def test_approve_all_approves_every_waiting_output_once(workspace, user, ella, t
     assert "Approve all (3)" in client_page
     response = login(ella).post(
         decide_url(post),
-        {"decision": "approve_all", "output": [f"{pk}:pending_client" for pk in statuses(post)]},
+        bulk_form(login(ella), post),
         follow=True,
     )
     assert "Approved 3 outputs." in response.content.decode()
@@ -294,7 +344,7 @@ def test_approve_all_refuses_when_the_waiting_outputs_changed(workspace, user, t
     set_mode(workspace, SINGLE)
     post = three["post"]
     to_review(post, user)
-    seen = {str(three["reel"].pk): "pending_review", str(three["story"].pk): "pending_review"}
+    seen = dict(value.split(":", 1) for value in bulk_form(login(user), post)["output"][:-1])
     with pytest.raises(ValidationError, match="changed"):
         approve_all_outputs(post, user, expected=seen)
     assert set(statuses(post).values()) == {"pending_review"}
@@ -304,11 +354,104 @@ def test_stale_output_decision_is_refused(workspace, user, three):
     set_mode(workspace, SINGLE)
     post = three["post"]
     to_review(post, user)
-    decide_output(post, three["reel"].pk, user, "approve", expected_status="pending_review")
+    form = decision_form(login(user), post, three["reel"])
+    decide_as(post, three["reel"], user)
     with pytest.raises(ValidationError, match="changed"):
-        decide_output(post, three["reel"].pk, user, "approve", expected_status="pending_review")
+        decide_output(
+            post,
+            three["reel"].pk,
+            user,
+            "approve",
+            expected_status=form["expected_status"],
+            expected_revision=form["expected_revision"],
+        )
     with pytest.raises(ValidationError):
-        decide_output(post, uuid.uuid4(), user, "approve", expected_status="pending_review")
+        decide_output(post, uuid.uuid4(), user, "approve", expected_status="pending_review", expected_revision="")
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+def test_approval_refuses_a_changed_caption_at_the_same_step(workspace, user, three, bulk):
+    set_mode(workspace, SINGLE)
+    post = three["post"]
+    output = three["text"]
+    to_review(post, user)
+    browser = login(user)
+    form = bulk_form(browser, post) if bulk else decision_form(browser, post, output)
+    rewrite_caption(post, output, user, "Caption changed during review.")
+    assert statuses(post)[output.pk] == "pending_review"
+
+    response = browser.post(decide_url(post), form, follow=True)
+    assert b"Refresh the page and try again." in response.content
+    assert set(statuses(post).values()) == {"pending_review"}
+    assert not ApprovalAction.objects.filter(post=post, action="approved").exists()
+
+    fresh_form = bulk_form(browser, post) if bulk else decision_form(browser, post, output)
+    browser.post(decide_url(post), fresh_form)
+    assert statuses(post)[output.pk] == "approved"
+
+
+def test_approval_refuses_a_reordered_carousel_at_the_same_step(workspace, user, three):
+    set_mode(workspace, SINGLE)
+    post, output = three["post"], three["story"]
+    to_review(post, user)
+    browser = login(user)
+    form = decision_form(browser, post, output)
+    order = [str(pk) for pk in output.content_items.values_list("pk", flat=True)]
+    change_items(post, output, user, order=order[::-1])
+    assert statuses(post)[output.pk] == "pending_review"
+
+    response = browser.post(decide_url(post), form, follow=True)
+    assert b"Refresh the page and try again." in response.content
+    assert statuses(post)[output.pk] == "pending_review"
+
+
+def test_review_includes_outputs_of_a_disabled_channel(workspace, user, three):
+    set_mode(workspace, SINGLE)
+    post = three["post"]
+    to_review(post, user)
+    browser = login(user)
+    decide_as(post, three["reel"], user)
+    channel = three["story"].social_account.jrc_channel
+    channel.is_enabled = False
+    channel.save(update_fields=["is_enabled"])
+    page = browser.get(detail(post, three["story"]))
+    assert b"Approve all (2)" in page.content and b"Story caption" in page.content
+    browser.post(decide_url(post), decision_form(browser, post, three["story"]))
+    assert statuses(post)[three["story"].pk] == "approved"
+    browser.post(decide_url(post), bulk_form(browser, post))
+    assert set(statuses(post).values()) == {"approved"}
+
+
+def test_client_board_includes_content_with_a_mixed_review_state(workspace, user, ella, three):
+    set_mode(workspace, TWO_STAGE)
+    post = three["post"]
+    to_review(post, user)
+    decide_as(post, three["reel"], user)
+    decide_as(post, three["story"], user)
+    decide_as(post, three["story"], ella, "request_changes", comment="Use the other photo.")
+    page = login(ella).get(reverse("jrc_production:board"))
+    assert post in page.context["waiting_for_you"]
+
+
+def test_editor_resubmits_only_the_returned_output_after_a_sibling_is_published(workspace, user, ella, editor, three):
+    set_mode(workspace, SINGLE)
+    post = three["post"]
+    reel, story, text = three["reel"], three["story"], three["text"]
+    to_review(post, user)
+    decide_as(post, reel, user)
+    decide_as(post, text, user)
+    mark_published_manually(post, text.pk, ella)
+    decide_as(post, story, user, "request_changes", comment="Rewrite the caption.")
+    rewrite_caption(post, story, editor, "Rewritten caption.")
+
+    form = {"decision": "resubmit", "platform_post": story.pk, "expected_status": "changes_requested"}
+    assert login(ella).post(decide_url(post), form).status_code == 403
+    browser = login(editor)
+    assert b"Send back to review" in browser.get(detail(post, story)).content
+    response = browser.post(decide_url(post), form, follow=True)
+    assert b"back to review." in response.content
+    assert statuses(post) == {reel.pk: "approved", text.pk: "published", story.pk: "pending_review"}
+    assert ApprovalAction.objects.filter(post=post, platform_post=story, action="resubmitted", user=editor).exists()
 
 
 # ---- AK2: the same permissions as today --------------------------------------------------------------
@@ -347,11 +490,11 @@ def test_client_decides_only_its_own_step(workspace, user, ella, three):
 
     set_mode(workspace, TWO_STAGE)
     assert login(ella).post(decide_url(post), body).status_code == 403  # the team checks first
-    decide_output(post, three["reel"].pk, user, "approve", expected_status="pending_review")
+    decide_as(post, three["reel"], user)
     # The team cannot request changes at the client's step; the client can.
     with pytest.raises(PermissionDenied):
-        decide_output(post, three["reel"].pk, user, "request_changes", expected_status="pending_client", comment="x")
-    decide_output(post, three["reel"].pk, ella, "approve", expected_status="pending_client")
+        decide_as(post, three["reel"], user, "request_changes", comment="x")
+    decide_as(post, three["reel"], ella)
     assert statuses(post)[three["reel"].pk] == "approved"
 
 
@@ -359,14 +502,14 @@ def test_organization_admin_approves_an_output_on_behalf_of_the_client(workspace
     set_mode(workspace, TWO_STAGE)
     post = three["post"]
     to_review(post, user)
-    decide_output(post, three["reel"].pk, user, "approve", expected_status="pending_review")
+    decide_as(post, three["reel"], user)
     admin = make_user("admin-b49@example.test", "Ada Admin")
     OrgMembership.objects.create(organization=organization, user=admin, org_role="admin")
     page = login(admin).get(detail(post, three["reel"])).content.decode()
     assert "Approve on behalf of the client" in page and "Request changes</button>" not in page
     response = login(admin).post(
         decide_url(post),
-        {"decision": "approve", "platform_post": three["reel"].pk, "expected_status": "pending_client"},
+        decision_form(login(admin), post, three["reel"]),
         follow=True,
     )
     assert "Approved on behalf of the client: " in response.content.decode()
@@ -430,6 +573,50 @@ def test_client_sees_publish_actions_on_a_draft_in_a_mode_with_approval(workspac
     page = login(ella).get(detail(post, three["text"], tab="publish")).content.decode()
     assert "Mark as published" in page and "Set date" in page
     assert "It needs approval" not in page
+
+
+@pytest.mark.parametrize("grant", [False, True])
+def test_custom_client_role_needs_effective_grant_to_bypass_approval(workspace, ella, three, grant):
+    set_mode(workspace, TWO_STAGE)
+    custom = CustomRole.objects.create(
+        organization=workspace.organization, name="Custom client", permissions={"publish_directly": grant}
+    )
+    membership = WorkspaceMembership.objects.get(workspace=workspace, user=ella)
+    membership.custom_role = custom
+    membership.save(update_fields=["custom_role"])
+    assert bool(release_blocker(workspace, "draft", membership)) is not grant
+    post = three["post"]
+    if grant:
+        assert mark_published_manually(post, three["text"].pk, ella).platform_post_id == three["text"].pk
+    else:
+        with pytest.raises(ValidationError, match="approval"):
+            mark_published_manually(post, three["text"].pk, ella)
+
+
+def test_client_can_set_output_date_but_cannot_delete_channel_queue(workspace, user, ella, three):
+    set_mode(workspace, TWO_STAGE)
+    post, output = three["post"], three["text"]
+    queue = Queue.objects.create(workspace=workspace, social_account=output.social_account, name="Weekly")
+    browser = login(ella)
+    page = browser.get(detail(post, output, "publish"))
+    assert b"Set date" in page.content
+    when = timezone.now() + timedelta(days=1)
+    response = browser.post(
+        detail(post, output, "publish"),
+        {"action": "set_date", "platform_post": output.pk, "scheduled_at": when.strftime("%Y-%m-%dT%H:%M")},
+    )
+    assert response.status_code == 302
+    assert statuses(post)[output.pk] == "scheduled"
+
+    queue_url = reverse("calendar:queue_delete", args=[workspace.pk, queue.pk])
+    queues_url = reverse("calendar:queue_list", args=[workspace.pk])
+    assert b"Create Queue" not in browser.get(queues_url).content
+    assert browser.post(queue_url).status_code == 403
+    assert Queue.objects.filter(pk=queue.pk).exists()
+    team = login(user)
+    assert b"Create Queue" in team.get(queues_url).content
+    assert team.post(queue_url).status_code == 302
+    assert not Queue.objects.filter(pk=queue.pk).exists()
 
 
 def test_output_in_review_still_waits_for_its_decision(workspace, user, ella, three):

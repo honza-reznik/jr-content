@@ -1,11 +1,14 @@
+from hashlib import sha256
 from urllib.parse import urlsplit
 
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
 from django.db.models import Prefetch, prefetch_related_objects
 from django.utils import timezone
 
 from apps.approvals import services as approvals
+from apps.approvals.edits import reviewed_content
 from apps.approvals.models import PostComment
 from apps.calendar.drag import drop_refusal
 from apps.composer.models import PlatformPost, Post
@@ -587,7 +590,7 @@ def _decision_refusal(facts):
     if statuses & _WENT_OUT:
         return _went_out_refusal(statuses)
     if "scheduled" in statuses:
-        return "It is already approved and planned for publication."
+        return "It is already planned for publication."
     if "on_hold" in statuses:
         return _waiting_refusal(facts, target=PipelineStage.APPROVED)
     if not statuses <= {"pending_review", "pending_client", "approved"}:
@@ -798,16 +801,67 @@ def may_decide_output(output, membership, *, approving=False):
     its step (``can_decide_at_step``: the team in review, the client at the client step of the
     two-stage mode, an organization owner/admin also approves the client's step for the client).
     """
-    return output.status in _WAITING_FOR_APPROVAL and can_decide_at_step(membership, output.status, approving=approving)
+    return (
+        output.status in _WAITING_FOR_APPROVAL
+        and membership is not None
+        and output.social_account.workspace_id == membership.workspace_id
+        and can_decide_at_step(membership, output.status, approving=approving)
+    )
+
+
+def lock_review_outputs(post):
+    """Read active review outputs, including disabled channels, under the same locks as their editors."""
+    post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
+    outputs = list(
+        post.platform_posts.filter(social_account__workspace_id=post.workspace_id)
+        .select_related("social_account__jrc_channel")
+        .select_for_update(of=("self",))
+        .order_by("pk")
+    )
+    return post, outputs
+
+
+def approval_thumbnails(outputs):
+    from apps.jrc_thumbnails.models import ChannelThumbnail
+    from apps.jrc_thumbnails.services import latest_versions
+
+    current = {}
+    for thumbnail in latest_versions(ChannelThumbnail.objects.filter(platform_post__in=outputs)):
+        current.setdefault(thumbnail.platform_post_id, thumbnail)
+    return current
+
+
+def approval_revisions(post, outputs, thumbnails):
+    """Fingerprint the publication snapshot and review step while the content is locked."""
+    from apps.jrc_video.downloads import channel_captions
+
+    snapshot = reviewed_content(post)
+    captions = channel_captions(outputs)
+    encoder = DjangoJSONEncoder(separators=(",", ":"))
+    return {
+        output.pk: sha256(
+            encoder.encode(
+                (
+                    output.pk,
+                    output.status,
+                    output.updated_at.isoformat(),
+                    post.workspace.approval_workflow_mode,
+                    output.social_account_id,
+                    output.output_format,
+                    snapshot.shared,
+                    snapshot.copies[output.pk],
+                    captions[output.pk],
+                    thumbnails[output.pk].pk if output.pk in thumbnails else None,
+                )
+            ).encode()
+        ).hexdigest()
+        for output in outputs
+    }
 
 
 def _lock_for_decision(post, user):
-    """The content, the actor's membership and its outputs, locked in the publisher's order (P1-B37)."""
-    post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
+    post, children = lock_review_outputs(post)
     membership = content_membership(post.workspace, user)
-    children = list(
-        post.platform_posts.select_for_update(of=("self",)).select_related("social_account__jrc_channel").order_by("pk")
-    )
     if not membership.effective_permissions.get("approve_posts", False) or membership.workspace_role == "viewer":
         raise PermissionDenied(
             f"Your role ({_role_name(membership)}) cannot approve content. "
@@ -841,13 +895,12 @@ def _output_refusal(output, membership, *, approving):
 
 
 @transaction.atomic
-def decide_output(post, platform_post_id, user, decision, *, expected_status, comment=""):
+def decide_output(post, platform_post_id, user, decision, *, expected_status, expected_revision, comment=""):
     """Approve one output or ask for changes on it from the Approval tab (P2-B49, JRC-89).
 
     The same rules, permissions, records and notifications as deciding the whole content
     (``approvals.approve_post`` / ``approvals.request_changes`` with one copy); only the place differs.
-    ``expected_status`` is the status the page showed: a decision is never applied to a state the
-    member did not see. A change request also goes to the shared Discussion, naming the output.
+    A decision only applies to the publication snapshot and step shown on the page.
     """
     post, membership, children = _lock_for_decision(post, user)
     output = next((child for child in children if str(child.pk) == str(platform_post_id)), None)
@@ -857,25 +910,27 @@ def decide_output(post, platform_post_id, user, decision, *, expected_status, co
         raise ValidationError("This output changed. Refresh the page and try again.")
     if output.status not in _WAITING_FOR_APPROVAL:
         raise ValidationError("This output is not waiting for a decision.")
+    if decision not in {"approve", "request_changes"}:
+        raise ValidationError("Choose Approve or Request changes.")
+    approving = decision == "approve"
+    if not may_decide_output(output, membership, approving=approving):
+        raise PermissionDenied(_output_refusal(output, membership, approving=approving))
+    revisions = approval_revisions(post, [output], approval_thumbnails([output]))
+    if revisions[output.pk] != expected_revision:
+        raise ValidationError("This output changed. Refresh the page and try again.")
     comment = (comment or "").strip()
     if len(comment) > 5000:
         raise ValidationError("Keep the comment under 5,000 characters.")
     previous = pipeline_stage(post)
-    if decision == "approve":
-        if not may_decide_output(output, membership, approving=True):
-            raise PermissionDenied(_output_refusal(output, membership, approving=True))
+    if approving:
         approvals.approve_post(output, user, post.workspace, comment=comment)
-    elif decision == "request_changes":
-        if not may_decide_output(output, membership):
-            raise PermissionDenied(_output_refusal(output, membership, approving=False))
+    else:
         if not comment:
             raise ValidationError("Tell the team what to change before sending the request.")
         approvals.request_changes(output, user, post.workspace, comment)
         # P1-B19: the request stays in the shared Discussion too (the approval service notifies).
         body = f"{output.output_title}: {comment}" if len(children) > 1 else comment
         PostComment.objects.create(post=post, author=user, body=body, visibility=PostComment.Visibility.EXTERNAL)
-    else:
-        raise ValidationError("Choose Approve or Request changes.")
     _record_stage(post, previous, user)
     output.refresh_from_db()
     return output
@@ -885,20 +940,48 @@ def decide_output(post, platform_post_id, user, decision, *, expected_status, co
 def approve_all_outputs(post, user, *, expected):
     """Approve every output of the content waiting for this member's approval (P2-B49, "Approve all").
 
-    ``expected``: ``{output id: status}`` of the outputs the page offered. When the set changed in
-    the meantime (an output was decided, sent to review or taken back), nothing is approved and the
-    member is asked to look again. One decision: recorded per output, announced once.
+    ``expected``: ``{output id: revision}`` of the outputs the page offered. When any reviewed content
+    or the set of pending outputs changes, the member must look again before approving.
     """
     post, membership, children = _lock_for_decision(post, user)
     waiting = [child for child in children if may_decide_output(child, membership, approving=True)]
     if not waiting:
         raise ValidationError("Nothing is waiting for your approval.")
-    if {str(child.pk): child.status for child in waiting} != {str(key): value for key, value in expected.items()}:
+    revisions = approval_revisions(post, waiting, approval_thumbnails(waiting))
+    if {str(key): value for key, value in revisions.items()} != {str(key): value for key, value in expected.items()}:
         raise ValidationError("The outputs waiting for approval changed. Refresh the page and try again.")
     previous = pipeline_stage(post)
     approvals.approve_post(waiting, user, post.workspace)
     _record_stage(post, previous, user)
     return PlatformPost.objects.filter(pk__in=[child.pk for child in waiting]).order_by("pk")
+
+
+def may_resubmit_output(output, membership):
+    from apps.jrc_texts.services import can_edit_text
+
+    return (
+        output.status in {"changes_requested", "rejected"}
+        and membership.workspace_role != "viewer"
+        and review_available(membership.workspace)
+        and can_edit_text(output.post, membership)
+    )
+
+
+@transaction.atomic
+def resubmit_output(post, platform_post_id, user, *, expected_status):
+    post, outputs = lock_review_outputs(post)
+    membership = content_membership(post.workspace, user)
+    output = next((child for child in outputs if str(child.pk) == str(platform_post_id)), None)
+    if output is None:
+        raise ValidationError("Choose an output of this content.")
+    if output.status != expected_status:
+        raise ValidationError("This output changed. Refresh the page and try again.")
+    if not may_resubmit_output(output, membership):
+        raise PermissionDenied("You cannot send this output back to review.")
+    previous = pipeline_stage(post)
+    approvals.resubmit_post(output, user, post.workspace)
+    _record_stage(post, previous, user)
+    return output
 
 
 @transaction.atomic
