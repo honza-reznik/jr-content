@@ -18,9 +18,6 @@ DELETE_RECEIVERS = {"post", "pp", "variant", "platform_post", "child", "copy", "
 # function (module:qualified name) -> why it does not apply the rule itself.
 NOT_A_MEMBER_DELETION = {
     "composer/services.py:remove_platform_posts": "the shared helper; its callers apply the rule",
-    "composer/views.py:_remove_deselected_platform_posts": (
-        "called by save_post and autosave after _caption_selection_error applied the rule"
-    ),
     "social_accounts/youtube_compliance.py:check_connection": (
         "YouTube API compliance: removes published copies whose video is gone from YouTube"
     ),
@@ -84,25 +81,29 @@ def test_the_exemption_list_names_real_deleters():
 def test_the_guard_sees_the_known_deletion_paths():
     deleters = find_deleters()
     for key in (
-        "composer/views.py:post_delete",
         "jrc_production/trash.py:manage_trash",
         "jrc_production/trash.py:manage_output_trash",
     ):
         assert key in deleters, key
-    # Moving one output to Trash is the removal path of the detail, the API and the calendar (P2-B26).
+    # Composer deletion and deselection use the same authorization services as the content board.
     trees = dict(_source_files())
-    assert _calls(dict(_functions(trees["jrc_production/trash.py"]))["trash_output"], "content_delete_blocker")
+    composer = dict(_functions(trees["composer/views.py"]))
+    trash = dict(_functions(trees["jrc_production/trash.py"]))
+    assert _calls(composer["post_delete"], "trash_content")
+    assert _calls(composer["post_delete"], "trash_output")
+    assert _calls(composer["_remove_deselected_platform_posts"], "trash_output")
+    assert _calls(trash["trash_content"], "content_delete_blocker")
+    assert _calls(trash["trash_output"], "content_delete_blocker")
     assert _calls(dict(_functions(trees["jrc_production/services.py"]))["remove_content_channel"], "trash_output")
 
     # Calendar deletion is reversible and must use the same authorization service as the board.
-    tree = next(tree for rel, tree in _source_files() if rel == "calendar/views.py")
-    functions = dict(_functions(tree))
+    functions = dict(_functions(trees["calendar/views.py"]))
     assert _calls(functions["bulk_platform_action"], "_calendar_output_action")
     assert _calls(functions["_calendar_output_action"], "trash_output")
 
 
 def test_deselection_helper_is_only_called_after_the_rule():
-    """Deselected channels are deleted only by saves that checked the selection with the rule first."""
+    """Saves check the deselection before moving channels to Trash."""
     trees = dict(_source_files())
 
     def callers(name):

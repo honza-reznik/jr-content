@@ -1661,10 +1661,14 @@
             {% endif %}
 
             <!-- Inline approval actions for reviewers -->
-            {% if can_approve and post.status == 'pending_review' or can_approve and post.status == 'pending_client' %}
+            {% if post.status == 'pending_review' or post.status == 'pending_client' %}
+            {% if can_approve or can_request_changes %}
             <div class="flex gap-2 mb-3 relative" x-data="{ showReviewComment: false, reviewComment: '' }">
+                {% if can_approve %}
                 <button hx-post="{% url 'approvals:approve' workspace_id=workspace.id post_id=post.id %}" hx-swap="none"
                         class="px-3 py-1.5 text-xs font-semibold rounded-full bg-emerald-500 hover:bg-emerald-600 text-white transition-colors">Approve</button>
+                {% endif %}
+                {% if can_request_changes %}
                 <button @click="showReviewComment = !showReviewComment" class="px-3 py-1.5 text-xs font-semibold rounded-full border border-stone-200 text-stone-600 hover:bg-stone-50 transition-colors">Request Changes</button>
                 <div x-show="showReviewComment" x-cloak class="absolute mt-9 z-10 bg-white rounded-lg shadow-lg border border-stone-200 p-3 w-80">
                     <textarea id="composer-review-comment" name="comment" rows="2" x-model="reviewComment" class="w-full px-2 py-1.5 text-sm border border-stone-200 rounded-lg resize-none" placeholder="What needs to change?"></textarea>
@@ -1673,7 +1677,9 @@
                             :disabled="!reviewComment.trim()" :class="!reviewComment.trim() && 'opacity-50 cursor-not-allowed'"
                             class="mt-2 px-3 py-1 text-xs font-semibold rounded-full bg-amber-500 text-white">Submit</button>
                 </div>
+                {% endif %}
             </div>
+            {% endif %}
             {% endif %}
 
             <!-- Approval timeline -->

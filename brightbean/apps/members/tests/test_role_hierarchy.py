@@ -305,6 +305,8 @@ class ManageWorkspacesExistingRoleTests(TestCase):
     def test_admin_with_a_viewer_row_still_works_as_owner_and_may_demote_owner(self):
         # P2-B30 (JRC-55): the organization admin role means owner rights in every workspace,
         # whatever stored row the admin has there.
+        other_owner = _make_user("other-workspace-owner@example.com")
+        WorkspaceMembership.objects.create(user=other_owner, workspace=self.workspace, workspace_role="owner")
         _login(self.client, self.admin)
         url = reverse(
             "members:manage_workspaces",

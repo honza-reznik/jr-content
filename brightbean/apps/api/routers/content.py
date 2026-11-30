@@ -79,10 +79,24 @@ class _KeyMembership:
         self.custom_role_id = membership.custom_role_id
         # P2-B30: the access of an organization owner/admin (approving on behalf of the client) as in the UI.
         self.is_org_access = membership.is_org_access
+        from apps.members.permission_policy import ACTION_SCOPES, LEGACY_CLIENT_ACTION_SCOPES
+        from apps.members.permissions import is_client
+
+        grants = membership.effective_permissions
         self.effective_permissions = {
-            key: bool(value and key_permissions.get(key, False))
-            for key, value in membership.effective_permissions.items()
+            key: bool(value and key_permissions.get(key, False)) for key, value in grants.items()
         }
+        for action, scope in ACTION_SCOPES.items():
+            legacy_scope = LEGACY_CLIENT_ACTION_SCOPES.get(action) if is_client(membership) else None
+            # An explicitly present action scope (including False) takes precedence.
+            scoped = key_permissions.get(action, key_permissions.get(legacy_scope or scope, False))
+            self.effective_permissions[action] = bool(grants.get(action, False) and scoped)
+        if (
+            self.workspace_role not in {"client", "viewer"}
+            and "move_to_trash" not in key_permissions
+            and key_permissions.get("create_posts")
+        ):
+            self.effective_permissions["move_to_trash"] = bool(grants.get("move_to_trash", False))
 
 
 def _membership(request: HttpRequest, post) -> _KeyMembership:
@@ -721,7 +735,7 @@ def channel_add(request, post_id: uuid.UUID, payload: ChannelWrite):
     "/{post_id}/channels/{platform_post_id}",
     response=PostResponse,
     summary="Move one output to Trash, preserving its caption history, video, thumbnails and date",
-    description="Client keys need an explicit move_to_trash grant. Team keys can also use create_posts.",
+    description="The issuer needs Trash permission. Client keys need the move_to_trash scope.",
 )
 def channel_remove(request, post_id: uuid.UUID, platform_post_id: uuid.UUID):
     enforce_http_rate_limits(request, is_write=True)

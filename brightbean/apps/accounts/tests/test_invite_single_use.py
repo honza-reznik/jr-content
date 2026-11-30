@@ -25,8 +25,12 @@ from apps.organizations.models import Organization
 
 
 def _invitation():
+    organization = Organization.objects.create(name="Inviting Org")
+    inviter = User.objects.create_user(email="owner@example.invalid")
+    OrgMembership.objects.create(user=inviter, organization=organization, org_role="owner")
     return Invitation.objects.create(
-        organization=Organization.objects.create(name="Inviting Org"),
+        organization=organization,
+        invited_by=inviter,
         email="invitee@example.com",
         expires_at=timezone.now() + timedelta(days=7),
     )

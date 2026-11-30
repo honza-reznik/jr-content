@@ -1,10 +1,12 @@
 from django.urls import path
 
-from . import views
+from . import permission_views, views
 
 app_name = "members"
 
 urlpatterns = [
+    path("permissions/<uuid:org_id>/", permission_views.permission_matrix, name="permissions"),
+    path("workspaces/<uuid:workspace_id>/users/", permission_views.workspace_users, name="workspace_users"),
     path("", views.member_list, name="list"),
     path("invite/", views.invite_member, name="invite"),
     path("invite/<uuid:invitation_id>/resend/", views.resend_invite, name="resend_invite"),
