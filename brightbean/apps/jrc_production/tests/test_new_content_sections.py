@@ -1,5 +1,6 @@
 """P2-B51 (JRC-66): greyed sections of the New content page open the detail's own section of new content."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Barrier
@@ -17,13 +18,15 @@ from apps.accounts.models import User
 from apps.composer.models import Post
 from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production import new_content
+from apps.jrc_production.services import pipeline_stage
 from apps.jrc_production.tests.test_composer_captions import (  # noqa: F401 (registers the PostgreSQL DNS fixture)
     _thread_request,
     concurrent_database,
 )
 from apps.jrc_production.views import TABS
 from apps.jrc_texts.models import TextDocument, TextVersion
-from apps.members.models import WorkspaceMembership
+from apps.members.models import OrgMembership, RolePermissionPolicy, WorkspaceMembership
+from apps.notifications.models import Notification
 
 pytestmark = pytest.mark.django_db
 
@@ -57,7 +60,7 @@ def open_section(http, workspace, tab, **fields):
     data = {"workspace": workspace.pk, "origin": "page", "title": "Started", "open_tab": tab, **fields}
     response = http.post(reverse(CREATE), data)
     post = Post.objects.get(title=data["title"])
-    assert response.status_code == 302 and response.url == detail(post, f"?tab={tab}")
+    assert response.status_code == 302 and response.url == detail(post, f"?tab={tab}#content-tab-{tab}")
     return post
 
 
@@ -238,16 +241,17 @@ def test_reads_and_multiple_tabs_never_discard_or_finish_a_draft(http, workspace
 
 
 def test_creation_and_pending_marker_roll_back_together(http, workspace, monkeypatch):
-    def fail(post):
-        raise ValidationError("Test failure while marking draft.")
+    def fail(*args, **kwargs):
+        raise ValidationError("Test failure while writing the first version.")
 
-    monkeypatch.setattr(new_content, "remember", fail)
+    monkeypatch.setattr("apps.jrc_texts.services.create_initial_concept", fail)
     response = http.post(
         reverse(CREATE),
         {
             "workspace": workspace.pk,
             "origin": "page",
             "title": "Atomic draft",
+            "description": "First version",
             "open_tab": "concept",
         },
     )
@@ -343,7 +347,7 @@ def test_caption_and_cancel_cannot_lose_a_successful_save(http, workspace, user,
         assert TextVersion._base_manager.filter(document__post=post, text="Concurrent caption").exists()
 
 
-@pytest.mark.parametrize("stage", ["review", "ready", "approved", "published"])
+@pytest.mark.parametrize("stage", ["approved", "published"])
 def test_opening_a_section_cannot_start_approval_or_publication(http, workspace, channel, stage):
     response = http.post(
         reverse(CREATE),
@@ -359,3 +363,98 @@ def test_opening_a_section_cannot_start_approval_or_publication(http, workspace,
     )
     assert response.status_code == 400
     assert not Post._base_manager.filter(workspace=workspace, title="External stage").exists()
+
+
+@pytest.mark.parametrize(
+    ("stage", "mode", "status"),
+    [
+        ("review", "required_internal", "pending_review"),
+        ("ready", "none", "scheduled"),
+    ],
+)
+def test_review_and_ready_only_take_effect_on_finish(http, workspace, channel, stage, mode, status):
+    workspace.approval_workflow_mode = mode
+    workspace.save(update_fields=["approval_workflow_mode"])
+    proposed = timezone.localtime(timezone.now() + timedelta(days=2)).strftime("%Y-%m-%dT%H:%M")
+    post = open_section(http, workspace, "content", stage=stage, channels=[channel.pk], publish_at=proposed)
+    output = post.platform_posts.get()
+    assert output.status == "draft" and output.scheduled_at is None
+    assert post.jrc_production.pending_stage == stage
+
+    assert http.post(action("finish", post), {"tab": "content"}).status_code == 302
+    output.refresh_from_db()
+    post.refresh_from_db()
+    assert not post.jrc_production.pending_creation
+    assert post.jrc_production.pending_stage == ""
+    assert pipeline_stage(post) == stage and output.status == status
+    if stage == "ready":
+        assert output.scheduled_at is not None
+        assert post.proposed_publish_at is None
+
+
+def test_failed_finish_keeps_the_draft_and_explains_the_rule(http, workspace):
+    workspace.approval_workflow_mode = "required_internal"
+    workspace.save(update_fields=["approval_workflow_mode"])
+    post = open_section(http, workspace, "concept", stage="review")
+    response = http.post(action("finish", post), {"tab": "concept"}, follow=True)
+    assert response.context["new_draft"]
+    assert b"Add a channel" in response.content
+    assert post.jrc_production.pending_creation
+    assert Post._base_manager.get(pk=post.pk).jrc_production.pending_stage == "review"
+
+
+def test_overview_calendar_and_team_alerts_only_show_finished_content(http, workspace, user, channel):
+    other = User.objects.create_user(email="reviewer@example.invalid", password="x", tos_accepted_at=timezone.now())
+    OrgMembership.objects.create(organization=workspace.organization, user=other, org_role="admin")
+    WorkspaceMembership.objects.create(workspace=workspace, user=other, workspace_role="owner")
+    post = open_section(http, workspace, "concept", channels=[channel.pk], description="Private idea text")
+    colleague = Client()
+    colleague.force_login(other)
+    overview_url = reverse("jrc_production:overview_content", args=[post.pk])
+    calendar_url = reverse("calendar:publish_tab_drafts", args=[workspace.pk])
+    assert colleague.get(overview_url).status_code == 404
+    assert str(post.pk).encode() not in colleague.get(calendar_url).content
+    assert not Notification.objects.filter(user=other, data__post_id=str(post.pk)).exists()
+
+    assert http.post(action("finish", post)).status_code == 302
+    overview = colleague.get(overview_url)
+    assert overview.status_code == 200 and b"Private idea text" in overview.content
+    assert str(post.pk).encode() in colleague.get(calendar_url).content
+    assert Notification.objects.filter(user=other, data__post_id=str(post.pk)).count() == 1
+
+
+def test_pending_content_cannot_be_submitted_from_board_or_scheduled_from_calendar(http, workspace, channel):
+    post = open_section(http, workspace, "content", channels=[channel.pk])
+    output = post.platform_posts.get()
+    response = http.post(
+        reverse("jrc_production:board_actions"),
+        json.dumps({"action": "move", "stage": "review", "items": [{"id": str(post.pk), "expected_stage": "idea"}]}),
+        content_type="application/json",
+    )
+    assert response.status_code in {200, 409}
+    assert not response.json()["results"][0]["ok"]
+    assert (
+        http.post(
+            reverse("calendar:reschedule", args=[workspace.pk]),
+            {"platform_post_id": output.pk, "new_datetime": (timezone.now() + timedelta(days=2)).isoformat()},
+        ).status_code
+        == 404
+    )
+    output.refresh_from_db()
+    assert output.status == "draft" and output.scheduled_at is None
+
+
+def test_author_can_discard_a_draft_even_without_regular_trash_permission(workspace, channel):
+    editor = User.objects.create_user(email="editor@example.invalid", password="x", tos_accepted_at=timezone.now())
+    OrgMembership.objects.create(organization=workspace.organization, user=editor, org_role="member")
+    membership = WorkspaceMembership.objects.create(workspace=workspace, user=editor, workspace_role="editor")
+    RolePermissionPolicy.objects.create(
+        organization=workspace.organization, overrides={"editor": {"move_to_trash": False}}
+    )
+    assert not membership.effective_permissions["move_to_trash"]
+    browser = Client()
+    browser.force_login(editor)
+    post = open_section(browser, workspace, "content", channels=[channel.pk], description="Keep this")
+    assert browser.post(action("discard", post), {"trash": "1"}, **XHR).status_code == 200
+    assert Post.all_objects.get(pk=post.pk).trashed_at is not None
+    assert TextVersion.all_objects.filter(document__post=post, text="Keep this").exists()

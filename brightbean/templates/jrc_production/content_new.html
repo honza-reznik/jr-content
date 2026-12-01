@@ -60,9 +60,9 @@
             <a class="btn-link" href="{{ board_url }}">Cancel</a>
         </div>
     </form>
-    {# P2-B51 (JRC-66): the sections greyed below the form as before P2-B36; opening one creates the content and shows the detail's own section. #}
+    {# P2-B51 (JRC-66): opening a greyed section starts a draft and shows the matching detail panel. #}
     {% include "jrc_production/_section_tabs.html" with new_sections=True %}
-    <p class="mt-3 text-sm text-stone-500">Opening a section creates the content so you can work in it right away. Cancel there removes it again.</p>
+    <p class="mt-3 text-sm text-stone-500">Open a section to start a draft. You can finish it or cancel it later.</p>
 </div>
 {% endblock %}
 {% block extra_js %}

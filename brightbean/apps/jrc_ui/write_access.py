@@ -10,10 +10,8 @@ from uuid import UUID
 
 from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
 from django.http import Http404, HttpResponseNotAllowed
 from django.shortcuts import get_object_or_404
-from django.urls import Resolver404, resolve
 
 from apps.members.permissions import require_authored_content
 
@@ -63,14 +61,19 @@ _rules("composer", "unsplash_import", "create_posts", "upload_media")
 _rules("composer", "remove_pending_media", "create_posts", owned_object="pending_upload")
 _rules("composer", "transition_platform_post", "create_posts", domain="transition")
 _rules("calendar", "reschedule bulk_platform_action", domain="service")
-_rules("calendar", "queue_create queue_delete queue_reorder queue_entry_remove queue_entry_reslot", "publish_directly")
+_rules(
+    "calendar",
+    "queue_create queue_delete queue_reorder queue_entry_remove queue_entry_reslot queue_entry_resolve",
+    "publish_directly",
+)
 _rules(
     "calendar",
     "save_posting_slot delete_posting_slot toggle_posting_slot_day update_posting_slot",
     "manage_social_accounts",
 )
 _rules("calendar", "event_create event_edit event_delete", "create_posts")
-_rules("approvals", "approve request_changes reject bulk_action", "approve_posts")
+_rules("approvals", "approve reject bulk_action", "approve_posts")
+_rules("approvals", "request_changes", "request_changes")
 _rules("approvals", "resume", "approve_posts", domain="team_review")
 _rules("approvals", "add_comment edit_comment delete_comment", domain="member", comment=True)
 _rules("media_library", "upload asset_star", "upload_media")
@@ -157,6 +160,8 @@ DELEGATED_WRITES = {
     "accounts:two_factor_login": "pending allauth login stage (password already checked); P2-B17",
     "organizations:switch": "authenticated organization member; P1-B23",
     "members:accept_invite": "invitation token and matching email; P1-B24",
+    "members:permissions": "organization owner/admin of the URL organization",
+    "members:workspace_users": "organization owner/admin or scoped workspace client; action checked in the service",
     "workspaces:settings": "workspace owner/manager; P1-B23",
     "workspaces:approvals_settings": "workspace owner/manager; P1-B23",
     "settings_manager:index": "staff only",
@@ -358,13 +363,16 @@ def enforce_write_rule(request, rule, kwargs):
     if rule.domain == "transition":
         target = request.POST.get("target_status", "").strip()
         if target in {"approved", "pending_client", "changes_requested", "rejected"}:
-            if not permissions.get("approve_posts", False):
+            permission = "request_changes" if target == "changes_requested" else "approve_posts"
+            if not permissions.get(permission, False):
                 raise PermissionDenied("Approval permission required.")
             # Clients decide through the approval service, which checks the
             # client-review stage. This low-level chip endpoint edits content.
             return
         if not permissions.get("create_posts", False):
             raise PermissionDenied("Content editing permission required.")
+        if not permissions.get("move_stage", False):
+            raise PermissionDenied("Stage changes permission required.")
         if target in {"scheduled", "publishing", "published"}:
             from apps.members.permissions import can_schedule
 
@@ -411,61 +419,33 @@ def _require_author(request, membership, kind, kwargs):
     require_authored_content(membership.effective_permissions, request.user.pk, obj.author_id)
 
 
-def _pending_posts(kwargs):
-    from apps.composer.models import Post
-
-    return Post.objects.filter(
-        pk=kwargs["post_id"], workspace_id=kwargs["workspace_id"],
-        jrc_production__pending_creation=True, trashed_at__isnull=True,
-    )
-
-
 def _check_pending_content(request, kwargs):
-    """Pending content is private on browser routes naming the parent explicitly.
-
-    Batch/indirect IDs and non-browser callers must enforce the same rule in
-    their respective services; this is not a substitute for service checks.
-    """
+    """Protect browser URLs naming a draft; indirect lookups use the same parent rule."""
     if not {"workspace_id", "post_id"} <= kwargs.keys() or not request.user.is_authenticated:
         return
+    from apps.composer.managers import pending_content
     from apps.composer.models import Post
-    from apps.jrc_production.models import PostProduction
     from apps.jrc_production.services import can_create_content
     from apps.members.access import effective_workspace_membership
 
-    post = _pending_posts(kwargs).select_related("workspace").first()
+    post = (
+        Post.objects.filter(pending_content(), pk=kwargs["post_id"], workspace_id=kwargs["workspace_id"])
+        .select_related("workspace")
+        .first()
+    )
     if post is None:
-        if getattr(request, "_jrc_pending_write", False):
-            # A concurrent Cancel may have removed it from the active manager.
-            get_object_or_404(
-                Post.objects, pk=kwargs["post_id"], workspace_id=kwargs["workspace_id"], trashed_at__isnull=True
-            )
         return
     membership = effective_workspace_membership(request.user, post.workspace)
     if membership is None or post.workspace.is_archived or post.author_id != request.user.pk:
         raise Http404
-    if request.method not in {"GET", "HEAD", "OPTIONS"}:
-        # The middleware holds this lock until the response is produced. Take
-        # locks in the same order as finish/discard; re-read state after waiting.
-        if getattr(request, "_jrc_pending_write", False):
-            post = get_object_or_404(
-                Post.objects.select_for_update(of=("self",)).select_related("workspace"),
-                pk=post.pk, workspace_id=kwargs["workspace_id"], trashed_at__isnull=True,
-            )
-            production = get_object_or_404(PostProduction.objects.select_for_update(), post_id=post.pk)
-            if not production.pending_creation:
-                return
-            membership = effective_workspace_membership(request.user, post.workspace)
-            if membership is None or post.workspace.is_archived or post.author_id != request.user.pk:
-                raise Http404
-        if not can_create_content(membership):
-            raise PermissionDenied("You cannot create content.")
-        if request.resolver_match.view_name in {
-            "jrc_production:move", "jrc_production:mark_published", "jrc_production:approval_decision",
-            "composer:transition_platform_post", "composer:post_delete",
-            "approvals:approve", "approvals:request_changes", "approvals:reject", "approvals:resume",
-        }:
-            raise PermissionDenied("Create the content first.")
+    namespace = request.resolver_match.namespace
+    if namespace == "composer" or (
+        namespace == "approvals"
+        and request.resolver_match.url_name in {"approve", "request_changes", "reject", "resume"}
+    ):
+        raise Http404
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and not can_create_content(membership):
+        raise PermissionDenied("You cannot create content.")
 
 
 class WriteAccessMiddleware:
@@ -475,24 +455,6 @@ class WriteAccessMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        # Only writes to a pending draft need this outer transaction. The usual
-        # view middleware (including CSRF/RBAC) still runs inside get_response.
-        if request.method not in {"GET", "HEAD", "OPTIONS"}:
-            try:
-                match = resolve(request.path_info, urlconf=getattr(request, "urlconf", None))
-            except Resolver404:
-                match = None
-            if (
-                match
-                and {"workspace_id", "post_id"} <= match.kwargs.keys()
-                and _pending_posts(match.kwargs).exists()
-            ):
-                request._jrc_pending_write = True
-                with transaction.atomic():
-                    response = self.get_response(request)
-                    if response.status_code >= 400:
-                        transaction.set_rollback(True)
-                    return response
         return self.get_response(request)
 
     def process_view(self, request, view_func, view_args, view_kwargs):

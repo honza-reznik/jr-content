@@ -162,38 +162,16 @@ def _handle_password_update(request, user):
 
 
 def _handle_account_deletion(request, user):
-    """Handle account deletion with sole-owner safety check."""
-    from apps.members.models import OrgMembership
+    from django.core.exceptions import ValidationError
 
-    # Check if user is the sole owner of any organization
-    owned_memberships = OrgMembership.objects.filter(user=user, org_role=OrgMembership.OrgRole.OWNER).select_related(
-        "organization"
-    )
+    from apps.members.permission_management import delete_user_account
 
-    sole_owner_orgs = []
-    for membership in owned_memberships:
-        other_owners = (
-            OrgMembership.objects.filter(
-                organization=membership.organization,
-                org_role=OrgMembership.OrgRole.OWNER,
-            )
-            .exclude(user=user)
-            .exists()
-        )
-        if not other_owners:
-            sole_owner_orgs.append(membership.organization.name)
-
-    if sole_owner_orgs:
-        org_names = ", ".join(sole_owner_orgs)
-        messages.error(
-            request,
-            f"You are the sole owner of: {org_names}. "
-            "Transfer ownership or delete the organization before deleting your account.",
-        )
+    try:
+        delete_user_account(user)
+    except ValidationError as exc:
+        messages.error(request, " ".join(exc.messages))
         return redirect("accounts:settings")
 
-    # Safe to delete
-    user.delete()
     logout(request)
     messages.success(request, "Your account has been deleted.")
     return redirect("account_login")

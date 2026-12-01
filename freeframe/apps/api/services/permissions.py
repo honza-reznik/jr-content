@@ -174,6 +174,8 @@ def can_access_asset(db: Session, asset: Asset, user: User) -> bool:
 
     No path reaches an asset whose project is in the trash.
     """
+    if asset.jrc_pending_creation is True and asset.created_by != user.id:
+        return False
     project_live = db.query(Project.id).filter(
         Project.id == asset.project_id,
         Project.deleted_at.is_(None),

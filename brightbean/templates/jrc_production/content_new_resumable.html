@@ -4,7 +4,7 @@
 {% if resumable_drafts %}
 <section class="mx-auto max-w-5xl pb-8" aria-labelledby="unfinished-content-title">
     <h2 id="unfinished-content-title" class="text-lg font-semibold">Unfinished content</h2>
-    <p class="mt-2 text-sm text-stone-600">These drafts are not created yet. Open one to continue or cancel it.</p>
+    <p class="mt-2 text-sm text-stone-600">Open a draft to continue working or cancel it.</p>
     <ul class="mt-3 space-y-2">
         {% for draft in resumable_drafts %}
         <li><a class="underline" href="{% url 'jrc_production:content_detail' workspace_id=draft.workspace_id post_id=draft.pk %}">{{ draft.title }}</a></li>

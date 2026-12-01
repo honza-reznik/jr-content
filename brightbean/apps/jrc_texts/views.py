@@ -16,6 +16,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from apps.composer.models import Post
+from apps.jrc_production.detail_navigation import channel_enabled
 from apps.jrc_production.services import content_membership
 from apps.members.permissions import can_manage_trash, can_move_to_trash
 
@@ -46,13 +47,15 @@ def _snapshot(
 ):
     if bool(compare_old) != bool(compare_new):
         raise ValidationError("Choose both versions to compare.")
-    can_edit = services.can_edit_text(post, membership)
+    enabled = platform_post is None or channel_enabled(platform_post.social_account)
+    can_edit = enabled and services.can_edit_text(post, membership)
     result = {
         "can_edit": can_edit,
-        "can_trash": can_move_to_trash(post, membership),
+        "can_trash": enabled and can_move_to_trash(post, membership),
         "versions": [],
         "latest": None,
         "shown": None,
+        "custom_colors": services.workspace_text_colors(post.workspace_id),
     }
     document = TextDocument.objects.filter(post=post, kind=kind, platform_post=platform_post).first()
     if document is None:
@@ -139,6 +142,10 @@ def _text_editor(request, workspace_id, post_id, kind):
             raise ValidationError("Send a valid JSON object.")
         # P2-B08: the editor saves automatically (no Edit, Save or drafts); the service applies the
         # version rule (same person, same device, 15 minutes) and never writes over another version.
+        if data.get("action") == "custom_color":
+            # P2-B50: custom text colors belong to the whole workspace, saved by whoever may edit texts.
+            colors = services.add_workspace_text_color(post.workspace_id, data.get("color"))
+            return JsonResponse({"custom_colors": colors})
         if data.get("action") != "autosave":
             raise ValidationError(f"Choose a valid {kind} action.")
         base = _uuid(data["base"]) if data.get("base") is not None else None
@@ -233,7 +240,9 @@ def caption_versions(request, workspace_id, post_id, platform_post_id):
 
     post = get_object_or_404(Post.objects.select_related("workspace"), pk=post_id, workspace_id=workspace_id)
     membership = content_membership(post.workspace, request.user)
-    output = get_object_or_404(PlatformPost, pk=platform_post_id, post=post)
+    output = get_object_or_404(
+        PlatformPost.objects.select_related("social_account__jrc_channel"), pk=platform_post_id, post=post
+    )
     try:
         return JsonResponse(
             _snapshot(

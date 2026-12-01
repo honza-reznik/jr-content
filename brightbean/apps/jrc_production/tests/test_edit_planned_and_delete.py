@@ -545,7 +545,7 @@ def test_deselecting_a_planned_channel_in_the_composer(make, role):
     exists = PlatformPost.objects.filter(pk=copy.pk).exists()
     if role == "editor":
         assert response.status_code == 409
-        assert "removing a channel deletes it" in response.json()["errors"]["selected_accounts"]
+        assert "removing a channel moves it to Trash" in response.json()["errors"]["selected_accounts"]
         assert exists
     else:
         assert response.status_code == 204 and not exists

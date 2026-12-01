@@ -57,19 +57,23 @@ def _resolve_targets(target, *, eligible_from_states=None):
     bundled actions from blowing up on already-published or already-approved
     siblings.
     """
-    if isinstance(target, PlatformPost):
-        return target.post, [target], False
-
-    if not isinstance(target, Post):
+    bundled = isinstance(target, Post)
+    if not isinstance(target, (Post, PlatformPost)):
         raise TypeError(f"Expected Post or PlatformPost, got {type(target).__name__}")
 
-    children = list(target.platform_posts.select_related("social_account"))
+    from apps.jrc_production.services import require_created
+
+    post = Post.objects.select_for_update(of=("self",)).get(pk=target.pk if bundled else target.post_id)
+    require_created(post)
+    if not bundled:
+        return post, [target], False
+    children = list(post.platform_posts.select_related("social_account"))
     if eligible_from_states is not None:
         children = [pp for pp in children if pp.status in eligible_from_states]
-    return target, children, True
+    return post, children, True
 
 
-def _decision_targets(target, user, workspace, *, eligible_from_states, approving=False):
+def _decision_targets(target, user, workspace, *, eligible_from_states, approving=False, requesting_changes=False):
     """Authorize every selected object before the first transition (also bulk).
 
     Returns ``(post, targets, bundled, membership)``; ``membership`` is the effective one
@@ -82,7 +86,8 @@ def _decision_targets(target, user, workspace, *, eligible_from_states, approvin
         raise PermissionDenied("You cannot decide on this content.")
     if not membership.user.is_active or workspace.is_archived or membership.workspace_role == "viewer":
         raise PermissionDenied("You cannot decide on this content.")
-    if not membership.effective_permissions.get("approve_posts", False):
+    permission = "request_changes" if requesting_changes else "approve_posts"
+    if not membership.effective_permissions.get(permission, False):
         raise PermissionDenied("Approval permission required.")
     # Re-read under the row lock: the decision is authorized against the state it will change.
     # By primary key, the order every copy-state writer and the publisher lock copies in (P1-B37).
@@ -91,7 +96,8 @@ def _decision_targets(target, user, workspace, *, eligible_from_states, approvin
     )
     targets = [pp for pp in locked if pp.status in eligible_from_states]
     if (not targets and membership.workspace_role == "client") or any(
-        not can_decide_at_step(membership, pp.status, approving=approving) for pp in targets
+        not can_decide_at_step(membership, pp.status, approving=approving, requesting_changes=requesting_changes)
+        for pp in targets
     ):
         raise PermissionDenied("You cannot decide at this review stage.")
     return post, targets, bundled, membership
@@ -219,6 +225,7 @@ def _require_review_available(workspace):
         raise ValueError(REVIEW_UNAVAILABLE)
 
 
+@transaction.atomic
 def submit_for_review(target, user, workspace):
     """Submit a post (or single platform post) for internal review."""
     _require_review_available(workspace)
@@ -353,7 +360,7 @@ def request_changes(target, user, workspace, comment):
         raise ValueError("A comment is required when requesting changes.")
 
     post, targets, is_bundled, _membership = _decision_targets(
-        target, user, workspace, eligible_from_states=_DECIDE_FROM
+        target, user, workspace, eligible_from_states=_DECIDE_FROM, requesting_changes=True
     )
 
     moved = []
@@ -418,6 +425,7 @@ def reject_post(target, user, workspace, comment):
     return post
 
 
+@transaction.atomic
 def request_hold(target, user, workspace, comment):
     """Client requests a hold on an already-approved post. Comment is required.
 
@@ -448,6 +456,7 @@ def request_hold(target, user, workspace, comment):
     return post
 
 
+@transaction.atomic
 def resume_hold(target, user, workspace):
     """Lift a client-requested hold — move an ``on_hold`` post back to ``approved``.
 
@@ -473,6 +482,7 @@ def resume_hold(target, user, workspace):
     return moved
 
 
+@transaction.atomic
 def resubmit_post(target, user, workspace):
     """Resubmit a post after changes/rejection — or re-review an edited approved post."""
     _require_review_available(workspace)
@@ -533,7 +543,9 @@ def bulk_approve(post_ids, user, workspace):
             workspace=workspace,
             platform_posts__status__in=["pending_review", "pending_client"],
             platform_posts__trashed_at__isnull=True,
-        ).distinct()
+        )
+        .distinct()
+        .order_by("pk")
     )
     _authorize_bulk(posts, user, workspace, _APPROVE_FROM, approving=True)
 
@@ -560,7 +572,9 @@ def bulk_reject(post_ids, user, workspace, comment):
             workspace=workspace,
             platform_posts__status__in=["pending_review", "pending_client"],
             platform_posts__trashed_at__isnull=True,
-        ).distinct()
+        )
+        .distinct()
+        .order_by("pk")
     )
     _authorize_bulk(posts, user, workspace, _DECIDE_FROM)
 

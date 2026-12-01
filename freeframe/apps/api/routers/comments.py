@@ -409,6 +409,10 @@ def _parse_mentions(body: str) -> list[str]:
     return re.findall(r"@([\w.+-]+@[\w.-]+\.\w+)", body)
 
 
+def _can_broadcast_comment(db, asset, comment):
+    return getattr(asset, "jrc_pending_creation", False) is not True and not thread_is_internal(db, comment)
+
+
 def _notify_parent_author_about_reply(
     db: Session,
     parent: Optional[Comment],
@@ -604,7 +608,7 @@ def create_comment(
     if jrc_event:
         send_task_safe(deliver_jrc_comment_events)
 
-    if not thread_is_internal(db, comment):
+    if _can_broadcast_comment(db, asset, comment):
         event_service.publish_sync(asset.project_id, "new_comment", {
             "asset_id": str(asset_id),
             "comment_id": str(comment.id),
@@ -680,7 +684,7 @@ def reply_to_comment(
     if jrc_event:
         send_task_safe(deliver_jrc_comment_events)
 
-    if not thread_is_internal(db, reply):
+    if _can_broadcast_comment(db, asset, reply):
         event_service.publish_sync(asset.project_id, "new_comment", {
             "asset_id": str(asset_id),
             "comment_id": str(reply.id),
@@ -778,7 +782,7 @@ def resolve_comment(
     # "resolved" — a client that assumed that would get it backwards on unresolve.
     # This project channel also reaches clients; match new_comment's privacy
     # rule, including inherited visibility and soft-deleted ancestors.
-    if not thread_is_internal(db, comment):
+    if _can_broadcast_comment(db, asset, comment):
         event_service.publish_sync(asset.project_id, "comment_resolved", {
             "comment_id": str(comment.id),
             "resolved": comment.resolved,
@@ -1394,7 +1398,7 @@ def guest_comment(
 
     # Guests comment through a share link, but the live update belongs to the
     # project team watching the asset, so it goes on the same project channel.
-    if not thread_is_internal(db, comment):
+    if _can_broadcast_comment(db, asset, comment):
         event_service.publish_sync(asset.project_id, "new_comment", {
             "asset_id": str(asset.id),
             "comment_id": str(comment.id),

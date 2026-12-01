@@ -601,3 +601,37 @@ def test_pre_review_unbound_share_hls_token_is_revoked(client):
                         "exp": datetime.now(timezone.utc) + timedelta(hours=24)},
                        settings.jwt_secret, algorithm=settings.jwt_algorithm)
     assert client.get(hls_url(client, token, "master.m3u8")).status_code == 401
+
+
+def test_pending_jrc_video_is_author_only_until_release(client, live_project):
+    """Use the production session scope for asset lists, details and direct media keys."""
+    from sqlalchemy import event
+
+    from apps.api.database import _scope_request_assets
+
+    ctx = live_project
+    peer = User(email=f"{uuid.uuid4().hex}@example.com", name="Peer", jrc_managed=True,
+                token_version=1, status=UserStatus.active)
+    ctx.db.add(peer)
+    ctx.db.flush()
+    ctx.db.add(ProjectMember(project_id=ctx.project.id, user_id=peer.id, role=ProjectRole.editor))
+    ctx.asset.jrc_pending_creation = True
+    ctx.db.flush()
+    peer_headers = {"Authorization": f"Bearer {create_access_token(str(peer.id), token_version=1)}"}
+    paths = (f"/assets/{ctx.asset.id}", f"/assets/{ctx.asset.id}/versions", f"/assets/{ctx.asset.id}/stream")
+    project_assets = f"/projects/{ctx.project.id}/assets"
+    event.listen(ctx.db, "do_orm_execute", _scope_request_assets)
+    try:
+        for path in paths:
+            assert client.get(path, headers=peer_headers).status_code == 404
+        assert client.get(f"/files/{ctx.media.s3_key_thumbnail}", headers=peer_headers).status_code == 404
+        assert client.get(project_assets, headers=peer_headers).json() == []
+        assert client.get(paths[0], headers=ctx.headers).status_code == 200
+        assert [row["id"] for row in client.get(project_assets, headers=ctx.headers).json()] == [str(ctx.asset.id)]
+
+        ctx.asset.jrc_pending_creation = False
+        ctx.db.flush()
+        assert client.get(paths[0], headers=peer_headers).status_code == 200
+        assert [row["id"] for row in client.get(project_assets, headers=peer_headers).json()] == [str(ctx.asset.id)]
+    finally:
+        event.remove(ctx.db, "do_orm_execute", _scope_request_assets)

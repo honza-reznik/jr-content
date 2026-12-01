@@ -5,6 +5,7 @@ from django.db import models, transaction
 from django.utils import timezone
 
 from apps.calendar.models import QueueEntry
+from apps.composer.managers import is_pending_content
 from apps.composer.models import PlatformPost, Post
 from apps.members.access import effective_workspace_membership
 from apps.members.permissions import (
@@ -17,7 +18,7 @@ from apps.members.permissions import (
 )
 
 from .models import VideoDeletionRequest
-from .services import content_membership
+from .services import can_create_content, content_membership, require_created
 
 
 class TrashReadOnly(PermissionDenied):
@@ -47,6 +48,7 @@ def delete_remote_video(asset_id, *, api=None):
 def trash_content(post, user):
     """Move the content to Trash and return it with whether a saved date was cleared."""
     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
+    require_created(post)
     membership = content_membership(post.workspace, user)
     if not can_move_to_trash(None, membership):
         raise TrashReadOnly("You can view Trash but cannot move content to it.")
@@ -54,6 +56,22 @@ def trash_content(post, user):
     blocker = content_delete_blocker(membership, post, copies, move_to_trash=True)
     if blocker:
         raise PermissionDenied(blocker)
+    return _trash_locked_content(post, user, copies)
+
+
+def discard_content_draft(post, user, membership):
+    """Cancel the author's pending creation under its lifecycle lock, using recoverable Trash."""
+    if not is_pending_content(post) or post.author_id != user.pk or not can_create_content(membership):
+        raise PermissionDenied("You cannot cancel this content draft.")
+    copies = list(post.platform_posts.select_for_update().order_by("pk"))
+    production = post.jrc_production
+    production.pending_creation = False
+    production.pending_stage = ""
+    production.save(update_fields=["pending_creation", "pending_stage"])
+    return _trash_locked_content(post, user, copies)
+
+
+def _trash_locked_content(post, user, copies):
     if any(copy.status == "publishing" for copy in copies):
         raise ValidationError("This content is publishing. Wait until publishing finishes before moving it to Trash.")
     clears_date = post.scheduled_at is not None or any(copy.scheduled_at is not None for copy in copies)
@@ -85,14 +103,22 @@ def trash_output(output, user):
         raise PermissionDenied(blocker)
     if output.status in PlatformPost.PROTECTED_STATUSES:
         raise ValidationError("A published or publishing output cannot be moved to Trash.")
+    from apps.calendar.services import queue_entries_of
+
+    queue_entries_of(output).delete()
     if output.status in {"scheduled", "failed"}:
         output.transition_to("draft")
     output.next_retry_at = None
     output.trashed_at = timezone.now()
     output.trashed_by = user
     output.save(update_fields=[*PlatformPost.TRANSITION_FIELDS, "trashed_at", "trashed_by", "updated_at"])
-    if not PlatformPost.objects.filter(post=post, social_account_id=output.social_account_id).exists():
-        QueueEntry.objects.filter(post=post, queue__social_account_id=output.social_account_id).delete()
+    if not post.platform_posts.filter(social_account_id=output.social_account_id).exists():
+        QueueEntry.objects.filter(
+            post=post,
+            queue__social_account_id=output.social_account_id,
+            platform_post__isnull=True,
+            needs_output_resolution=False,
+        ).delete()
     sync_post_scheduled_at(post)
     post.save(update_fields=["updated_at"])
     return output
@@ -108,11 +134,16 @@ def manage_output_trash(output_id, user, *, permanently=False):
     membership = effective_workspace_membership(user, post.workspace)
     if not can_view_trash(membership):
         raise PlatformPost.DoesNotExist
-    if not can_manage_trash(membership, post):
+    if not can_manage_trash(membership, post, permanently=permanently):
         raise TrashReadOnly("You cannot change this item in Trash.")
     if permanently:
+        from apps.approvals.models import PostComment
         from apps.jrc_video.models import VideoAsset
 
+        # These version links protect comments until the output is explicitly purged.
+        PostComment.objects.filter(
+            models.Q(shotlist_version__platform_post=output) | models.Q(text_version__document__platform_post=output)
+        ).delete()
         for asset_id in VideoAsset.all_objects.filter(platform_post=output).values_list("ff_asset_id", flat=True):
             VideoDeletionRequest.objects.get_or_create(ff_asset_id=asset_id)
             transaction.on_commit(lambda asset_id=asset_id: delete_remote_video(asset_id))
@@ -136,13 +167,9 @@ def manage_output_trash(output_id, user, *, permanently=False):
             update_fields.append("scheduled_at")
         output.save(update_fields=update_fields)
         if first_output:
-            from .models import ShotlistItem
-            from .shotlist import adopt_unformatted_versions
+            from .shotlist import adopt_unformatted_shotlist
 
-            adopt_unformatted_versions(post, output.output_format)
-            ShotlistItem.objects.filter(post=post, kind=ShotlistItem.Kind.ITEM, output_format="").update(
-                output_format=output.output_format
-            )
+            adopt_unformatted_shotlist(post, output)
     sync_post_scheduled_at(post)
     return post
 
@@ -157,10 +184,10 @@ def manage_trash(post_id, user, *, permanently=False):
     membership = effective_workspace_membership(user, post.workspace)
     if not can_view_trash(membership):
         raise Post.DoesNotExist
-    if not can_manage_trash(membership, post):
+    if not can_manage_trash(membership, post, permanently=permanently):
         raise TrashReadOnly(
             "You cannot change this item in Trash."
-            if can_manage_trash(membership)
+            if can_manage_trash(membership, permanently=permanently)
             else "You can view Trash but cannot change it."
         )
     if permanently:

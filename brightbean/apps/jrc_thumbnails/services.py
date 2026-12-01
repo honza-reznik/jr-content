@@ -382,7 +382,7 @@ def manage_trash(thumbnail_id, user, *, permanently=False):
     thumbnail = ChannelThumbnail.all_objects.get(
         pk=thumbnail_id, post=post, trashed_at__isnull=False, platform_post__trashed_at__isnull=True
     )
-    if not can_manage_trash(member(post.workspace, user), post):
+    if not can_manage_trash(member(post.workspace, user), post, permanently=permanently):
         raise PermissionDenied("You cannot change thumbnails for this content.")
     if permanently:
         thumbnail.delete()
@@ -399,7 +399,7 @@ def download_filename(thumbnail):
         slugify(thumbnail.post.title or "", allow_unicode=False)[:80] or "content",
         # P2-B14: the output's format too, as one channel may carry several outputs (…-youtube-shorts-…).
         slugify(
-            f"{account.get_platform_display()}-{thumbnail.platform_post.format_name}-{account.account_name}",
+            f"{account.get_platform_display()}-{thumbnail.platform_post.display_name}-{account.account_name}",
             allow_unicode=False,
         )[:80]
         or "channel",

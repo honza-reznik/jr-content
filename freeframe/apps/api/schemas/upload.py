@@ -140,6 +140,7 @@ class InitiateUploadRequest(BaseModel):
     # For new version of existing asset
     asset_id: uuid.UUID | None = None
     folder_id: uuid.UUID | None = None
+    jrc_pending_creation: bool = False
 
 class InitiateUploadResponse(BaseModel):
     upload_id: str

@@ -456,6 +456,7 @@ API_WRITE_POLICIES = {
     ("post", "/posts/{post_id}/comments"): ("create_posts|approve_posts",),
     ("post", "/posts/{post_id}/channels"): ("create_posts",),
     ("delete", "/posts/{post_id}/channels/{platform_post_id}"): ("create_posts|move_to_trash",),
+    ("patch", "/posts/{post_id}/channels/{platform_post_id}"): ("create_posts",),
     ("post", "/posts/{post_id}/shotlist"): ("create_posts",),
     ("patch", "/posts/{post_id}/shotlist/{item_id}"): ("create_posts",),
     ("delete", "/posts/{post_id}/shotlist/{item_id}"): ("create_posts",),
@@ -478,6 +479,8 @@ MCP_WRITE_POLICIES = {
     "jrc_save_concept": ("create_posts",),
     "jrc_save_caption": ("create_posts",),
     "jrc_add_comment": ("create_posts|approve_posts",),
+    "jrc_add_output": ("create_posts",),
+    "jrc_rename_output": ("create_posts",),
     "create_reply_draft": ("use_inbox",),
     "update_reply_draft": ("use_inbox",),
     "discard_reply_draft": ("use_inbox",),
@@ -558,6 +561,7 @@ def test_generated_rest_role_denials(client, workspace, user, role, settings):
         "scheduled_at": "2030-01-01T12:00:00Z",
         "stage": "script",
         "expected_stage": "idea",
+        "name": "Forbidden",
     }
     ids = dict(post_id=post.pk, platform_post_id=variant.pk, item_id=uuid4(), message_id=uuid4(), reply_id=uuid4())
     for method, pattern in api_writes():
@@ -581,7 +585,8 @@ def test_generated_rest_role_denials(client, workspace, user, role, settings):
     post.refresh_from_db()
     variant.refresh_from_db()
     assert post.title == "Keep"
-    assert variant.status == "draft"
+    assert variant.status == "draft" and variant.output_name == ""
+    assert post.platform_posts.count() == 1
 
 
 @pytest.mark.django_db
@@ -623,6 +628,7 @@ def test_generated_mcp_role_denials(client, workspace, user, role, settings):
         text="Forbidden",
         markdown="Forbidden",
         caption="Forbidden",
+        name="Forbidden",
         scheduled_at="2030-01-01T12:00:00Z",
         filename="test.png",
         content_base64="YQ==",
@@ -659,7 +665,8 @@ def test_generated_mcp_role_denials(client, workspace, user, role, settings):
     post.refresh_from_db()
     variant.refresh_from_db()
     assert post.title == "Keep"
-    assert variant.status == "draft"
+    assert variant.status == "draft" and variant.output_name == ""
+    assert post.platform_posts.count() == 1
 
 
 @pytest.mark.django_db

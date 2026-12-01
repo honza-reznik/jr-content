@@ -70,6 +70,8 @@ class VideoAsset(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     platform_post = models.ForeignKey("composer.PlatformPost", on_delete=models.CASCADE, related_name="jrc_videos")
     ff_asset_id = models.UUIDField(unique=True)
+    # FreeFrame keeps this upload private until Brightbean confirms creation.
+    draft_release_pending = models.BooleanField(default=False)
     final_version = models.ForeignKey(
         "VideoVersion", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )

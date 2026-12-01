@@ -253,25 +253,25 @@ def test_corrupt_cross_post_version_is_hidden_on_every_read_surface(client, work
     assert client.get(version_url(corrupt)).status_code == 404
 
 
-def test_first_output_adopts_existing_shotlist_conversation(client, workspace, user):
+def test_first_output_adopts_items_and_keeps_general_shotlist_conversation(client, workspace, user):
     from apps.jrc_production.services import add_content_channel
 
     post = create_content(workspace, "Shotlist before channels", user)
-    shotlist.add_item(post, user, "Before the first output")
+    item = shotlist.add_item(post, user, "Before the first output")
     original = shotlist.snapshot(post)
     note = comments.create_comment(post, user, "Conversation before outputs", shotlist_version_id=original.pk)
     account = create_manual_channel(workspace, "instagram", "First output")
     output = add_content_channel(post, account.pk, user)
     current = shotlist.snapshot(post, output.output_format)
-    assert current.pk == original.pk
+    assert [row["id"] for row in current.content] == [str(item.pk)]
     original.refresh_from_db()
-    assert original.output_format == output.output_format
+    assert original.platform_post_id is None and original.output_format == ""
     client.force_login(user)
-    result = client.get(panel_url(post), {"kind": "shotlist", "format": output.output_format})
+    result = client.get(panel_url(post), {"kind": "shotlist", "format": shotlist.GENERAL_KEY})
     assert b"Conversation before outputs" in result.content
     assert "Before the first output" in client.get(version_url(note)).json()["text"]
     reply = comments.create_comment(
-        post, user, "Still the same thread", parent_id=note.pk, shotlist_version_id=current.pk
+        post, user, "Still the same thread", parent_id=note.pk, shotlist_version_id=original.pk
     )
     assert reply.shotlist_version_id == original.pk
 
@@ -354,7 +354,8 @@ def test_removed_output_snapshot_does_not_keep_empty_format_or_adopt_thumbnail(c
     assert client.get(panel_url(post), {"kind": "shotlist", "format": first.output_format}).status_code == 200
     remove_content_channel(post, first.pk, user)
     assert shotlist.shotlist_formats(post) == [other.output_format]
-    assert any(item.kind == "thumbnail" for item in shotlist.items_for(post, other.output_format))
+    assert shotlist.items_for(post, other.output_format) == []
+    assert [item.kind for item in shotlist.items_for(post, shotlist.GENERAL_KEY)] == ["thumbnail"]
     assert client.get(version_url(comment)).status_code == 200
 
 
@@ -412,11 +413,12 @@ def test_shared_comment_labels_and_board_counts_respect_visibility(client, post,
         assert "Caption · V1" not in html
 
 
-def test_readded_format_appends_unformatted_history_without_losing_comments(client, post, user):
+def test_restored_output_keeps_its_history_separate_from_general_comments(client, post, user):
     from apps.jrc_production.services import remove_content_channel
     from apps.jrc_production.trash import manage_output_trash
 
     output = post.platform_posts.first()
+    shotlist.add_item(post, user, "Original shot")
     original = shotlist.snapshot(post)
     original_comment = comments.create_comment(post, user, "Original format", shotlist_version_id=original.pk)
     remove_content_channel(post, output.pk, user)
@@ -427,12 +429,15 @@ def test_readded_format_appends_unformatted_history_without_losing_comments(clie
     original.refresh_from_db()
     unformatted.refresh_from_db()
     assert original.number == 1
-    assert unformatted.number == 2
-    assert original.output_format == unformatted.output_format == output.output_format
+    assert unformatted.number == 1
+    assert original.platform_post_id == output.pk and unformatted.platform_post_id is None
     assert unformatted.content == content_before
-    assert shotlist.snapshot(post, output.output_format).pk == unformatted.pk
+    assert shotlist.snapshot(post, output.output_format).pk == original.pk
+    assert shotlist.snapshot(post, shotlist.GENERAL_KEY).pk == unformatted.pk
     client.force_login(user)
     panel = client.get(panel_url(post), {"kind": "shotlist", "format": output.output_format})
-    assert b"Original format" in panel.content and b"Without outputs" in panel.content
-    for comment in (original_comment, second_comment):
-        assert client.get(version_url(comment)).json()["text"] == "☐ Thumbnail photo"
+    assert b"Original format" in panel.content and b"Without outputs" not in panel.content
+    general = client.get(panel_url(post), {"kind": "shotlist", "format": shotlist.GENERAL_KEY})
+    assert b"Without outputs" in general.content and b"Original format" not in general.content
+    assert client.get(version_url(original_comment)).json()["text"] == "☐ Original shot"
+    assert client.get(version_url(second_comment)).json()["text"] == "☐ Thumbnail photo"

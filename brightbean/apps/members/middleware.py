@@ -1,12 +1,14 @@
 """RBAC middleware that resolves org role + workspace role on every request."""
 
+from datetime import timedelta
 from uuid import UUID
 
 from django.contrib.auth import get_user_model
 from django.http import Http404
+from django.utils import timezone
 
 from .access import effective_workspace_membership
-from .models import OrgMembership
+from .models import OrgMembership, WorkspaceMembership
 from .services import default_workspace_membership
 
 # A write on a URL without a workspace or organization in it must name its
@@ -154,6 +156,11 @@ class RBACMiddleware:
                 get_user_model().objects.filter(pk=request.user.pk).update(last_workspace_id=navigated.workspace_id)
                 request.user.last_workspace_id = navigated.workspace_id
             request.session["active_organization_id"] = str(navigated.workspace.organization_id)
+            membership = navigated.real_membership if navigated.is_org_access else navigated
+            if membership is not None and request.method == "GET":
+                now = timezone.now()
+                if membership.last_active_at is None or membership.last_active_at < now - timedelta(minutes=5):
+                    WorkspaceMembership.objects.filter(pk=membership.pk).update(last_active_at=now)
         return response
 
     def process_view(self, request, view_func, view_args, view_kwargs):
