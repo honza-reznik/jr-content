@@ -177,8 +177,10 @@ def test_publisher_still_selects_upstream_accounts(workspace, user):
     account = SocialAccount(workspace=workspace, platform="facebook", account_name="Fake", account_platform_id="fake")
     account._skip_analytics_backfill = True
     account.save()
-    post = Post.objects.create(workspace=workspace, author=user, scheduled_at=timezone.now() - timedelta(minutes=1))
-    pp = PlatformPost.objects.create(post=post, social_account=account, status="scheduled")
+    post = Post.objects.create(workspace=workspace, author=user)
+    pp = PlatformPost.objects.create(
+        post=post, social_account=account, status="scheduled", scheduled_at=timezone.now() - timedelta(minutes=1)
+    )
     assert PublishEngine()._get_due_platform_posts() == [pp]
 
 
