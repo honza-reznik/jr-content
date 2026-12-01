@@ -3,15 +3,12 @@ from uuid import UUID
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Prefetch, prefetch_related_objects
 from django.utils import timezone
 
 from apps.approvals import services as approvals
 from apps.approvals.models import PostComment
-from apps.calendar.drag import drop_refusal
 from apps.composer.models import PlatformPost, Post
 from apps.composer.services import (
-    can_change_proposal,
     children_are_locked,
     require_publishable,
     set_post_proposal,
@@ -888,8 +885,9 @@ def move_content(post, stage, user, *, expected_stage, scheduled_at=None, commen
 
 
 @transaction.atomic
-def set_publication_date(post, platform_post_id, user, scheduled_at=None, *, queue=None):
+def set_publication_date(post, platform_post_id, user, scheduled_at=None, *, queue=None, revision=None):
     """Plan one output in a posting slot, or set a manual output's date directly."""
+    from apps.calendar.drag import date_revision
     from apps.calendar.services import (
         AmbiguousOutputError,
         QueueFullError,
@@ -914,6 +912,8 @@ def set_publication_date(post, platform_post_id, user, scheduled_at=None, *, que
         raise ValidationError("Choose a channel of this content.")
     if queue is None:
         require_output_date_change(membership, child, scheduled_at)
+        if revision is not None and revision != date_revision(child):
+            raise ValidationError("This output's publication date changed. Refresh and try again.")
     profile = getattr(child.social_account, "jrc_channel", None)
     if not getattr(profile, "is_enabled", True):
         raise ValidationError("Choose an enabled channel.")
@@ -1015,21 +1015,21 @@ def mark_published_manually(post, platform_post_id, user, *, post_url=""):
 
 
 def may_edit_shared_proposal(post, membership):
-    """The detail header edits the content's shared proposal."""
+    """The detail header edits the content's Target date (P2-B48, JRC-91; formerly the shared proposal).
+
+    Team members need content edit rights. A built-in client with date rights may move
+    an existing Target date.
+    """
     if not can_change_dates(membership, post):
         return False
-    if not is_client(membership):
-        # A custom client can move a single output without editing the shared content.
-        return membership.workspace_role != "client" or membership.effective_permissions.get("create_posts", False)
-    prefetch_related_objects(
-        [post], Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel"))
-    )
-    timing = post.publication_timing
-    return (
-        timing.proposed
-        and timing.at is not None
-        and all(drop_refusal(output, membership, date_only=True) is None for output in post.platform_posts.all())
-    )
+    if is_client(membership):
+        return post.proposed_publish_at is not None
+    return can_rename_content(post, membership)
+
+
+def shows_target_date(post):
+    """The header shows the Target date when it is set, or when the content has no outputs (AK2)."""
+    return post.proposed_publish_at is not None or not post.platform_posts.all()
 
 
 @transaction.atomic
@@ -1040,13 +1040,11 @@ def change_proposed_date(post, proposed_at, user):
     membership = content_membership(locked.workspace, user)
     if not may_edit_shared_proposal(locked, membership):
         raise PermissionDenied("You cannot change this publication date.")
-    if not can_change_proposal(locked):
-        raise ValidationError("This content already has a publication schedule. Change it in Publish.")
     if is_client(membership) and proposed_at is None:
-        raise ValidationError("Choose a new proposed date.")
+        raise ValidationError("Choose a new target date.")
     if proposed_at is not None and timezone.is_naive(proposed_at):
         raise ValidationError("Choose a date and time with a timezone.")
-    old_at = locked.publication_timing.at
+    old_at = locked.proposed_publish_at
     if set_post_proposal(locked, proposed_at):
         ContentProposalChange.objects.create(post=locked, old_at=old_at, new_at=proposed_at, user=user)
         locked.save(update_fields=["proposed_publish_at", "updated_at"])

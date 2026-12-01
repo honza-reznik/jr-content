@@ -264,6 +264,8 @@ def test_upstream_schedule_paths_follow_the_mode(client, setup, mode):
         pp,
     )
     post, pp = draft("chip")
+    pp.proposed_publish_at = when
+    pp.save(update_fields=["proposed_publish_at"])
     results["chip"] = (
         client.post(
             f"{base}/compose/{post.pk}/platform-posts/{pp.pk}/transition/",
@@ -299,6 +301,10 @@ def test_upstream_schedule_paths_follow_the_mode(client, setup, mode):
             assert response.status_code == 400, (name, response.status_code)
             assert b"approval" in response.content, name
             assert pp.status == "draft", name
+
+    chip_output = results["chip"][1]
+    assert chip_output.scheduled_at == (when if mode in DIRECT else None)
+    assert chip_output.proposed_publish_at == (None if mode in DIRECT else when)
 
     # Service layer used by REST and MCP: drafts only where allowed, approved copies in every mode.
     _post, pp = draft("service draft")

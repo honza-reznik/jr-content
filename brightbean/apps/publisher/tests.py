@@ -63,24 +63,21 @@ class PublishEngineTest(TestCase):
 
     @patch("apps.publisher.engine.PlatformPost.objects")
     def test_get_due_platform_posts_filters_correctly(self, mock_objects):
-        """Engine should query PlatformPosts with a Coalesce effective_at filter."""
+        """Engine should query scheduled outputs at their own due time."""
+        from apps.composer.models import PlatformPost
+
         engine = PublishEngine()
         mock_qs = MagicMock()
         mock_objects.filter.return_value = mock_qs
-        mock_qs.annotate.return_value = mock_qs
-        mock_qs.filter.return_value = mock_qs
         mock_qs.select_related.return_value = mock_qs
         mock_qs.order_by.return_value = mock_qs
         mock_qs.__getitem__ = MagicMock(return_value=[])
 
         engine._get_due_platform_posts()
 
-        # First filter: editorial status (now lives on PlatformPost itself)
-        first_call = mock_objects.filter.call_args_list[0]
-        self.assertIn("status", first_call.kwargs)
-        # Second filter (on annotated qs): effective_at__lte
-        second_call = mock_qs.filter.call_args_list[0]
-        self.assertIn("effective_at__lte", second_call.kwargs)
+        filters = mock_objects.filter.call_args_list[0].kwargs
+        self.assertEqual(filters["status"], PlatformPost.Status.SCHEDULED)
+        self.assertIn("scheduled_at__lte", filters)
 
 
 class PublishLogModelTest(TestCase):

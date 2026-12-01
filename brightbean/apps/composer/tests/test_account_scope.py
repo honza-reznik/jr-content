@@ -561,12 +561,14 @@ class VideoOnlyPlatformTests(AccountScopeTestsBase):
 
     def test_retrying_a_failed_row_with_a_video_is_allowed(self):
         self._attach(MediaAsset.MediaType.VIDEO, "clip.mp4", post=self.post)
+        attempted_at = timezone.now()
 
         response = self._transition("scheduled")
 
         self.assertEqual(response.status_code, 200)
         self.tt_pp.refresh_from_db()
         self.assertEqual(self.tt_pp.status, PlatformPost.Status.SCHEDULED)
+        self.assertGreaterEqual(self.tt_pp.scheduled_at, attempted_at)
 
     def _remove(self, attachment):
         url = reverse(

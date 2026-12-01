@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Count, Exists, OuterRef, Prefetch, Q, QuerySet
+from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q, QuerySet
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
@@ -301,7 +301,7 @@ def _enabled_platform_posts():
     """Visible variants from explicitly enabled workspace channels."""
     return with_content_item_counts(
         PlatformPost.objects.filter(social_account__jrc_channel__is_enabled=True)
-    ).select_related("post", "post__jrc_production", "social_account", "social_account__jrc_channel")
+    ).select_related("post", "post__jrc_production", "social_account", "social_account__jrc_channel", "jrc_publication")
 
 
 def _stage_for_calendar(post):
@@ -310,6 +310,15 @@ def _stage_for_calendar(post):
 
     stage = pipeline_stage(post)
     return stage, PipelineStage(stage).label
+
+
+def _chip_stage(pp):
+    """P2-B48 (AK6): an output chip shows the output's own state; a channel-less idea its content's phase."""
+    if pp.social_account_id is None:
+        return _stage_for_calendar(pp.post)
+    from apps.jrc_production.output_dates import output_stage
+
+    return output_stage(pp)
 
 
 def _waiting_for_me(workspace, user):
@@ -453,7 +462,7 @@ def _get_calendar_slot_occurrences(workspace, request, display_tz, visible_dates
             continue
         local_dt = pp.effective_at.astimezone(display_tz)
         if pp.social_account_id:
-            planned_at = pp.scheduled_at or pp.post.scheduled_at
+            planned_at = pp.scheduled_at
             if planned_at is None:
                 continue
             if manual_publication(pp) and planned_at.astimezone(display_tz).replace(
@@ -655,7 +664,6 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
     Used both by `calendar_view` (initial server render) and the four
     `publish_tab_*` HTMX endpoints so the rendering paths stay in sync.
     """
-    from django.db.models.functions import Coalesce
 
     if tab not in _TAB_TEMPLATES:
         tab = "queue"
@@ -692,7 +700,7 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
                 )
             )
             .annotate(
-                effective_at=Coalesce("scheduled_at", "post__scheduled_at"),
+                effective_at=F("scheduled_at"),
                 output_in_queue=Exists(QueueEntry.objects.filter(platform_post_id=OuterRef("pk"))),
             )
             .order_by("effective_at", "-post__created_at")
@@ -1034,7 +1042,7 @@ def _month_view_data(request, workspace, target_date, context):
     # Group PlatformPosts by date in the display timezone
     posts_by_date = defaultdict(list)
     for pp in platform_posts:
-        pp.pipeline_stage, pp.pipeline_stage_label = _stage_for_calendar(pp.post)
+        pp.pipeline_stage, pp.pipeline_stage_label = _chip_stage(pp)
         if pp.effective_at:
             posts_by_date[pp.effective_at.astimezone(display_tz).date()].append(pp)
 
@@ -1133,7 +1141,7 @@ def _week_view_data(request, workspace, target_date, context):
     week_days_set = set(week_days)
     posts_by_slot = defaultdict(list)
     for pp in platform_posts:
-        pp.pipeline_stage, pp.pipeline_stage_label = _stage_for_calendar(pp.post)
+        pp.pipeline_stage, pp.pipeline_stage_label = _chip_stage(pp)
         if pp.effective_at:
             local_dt = pp.effective_at.astimezone(display_tz)
             if local_dt.date() in week_days_set:
@@ -1227,7 +1235,7 @@ def _day_view_data(request, workspace, target_date, context):
     # Group by hour in the display timezone, filtering to the target date
     posts_by_hour = defaultdict(list)
     for pp in platform_posts:
-        pp.pipeline_stage, pp.pipeline_stage_label = _stage_for_calendar(pp.post)
+        pp.pipeline_stage, pp.pipeline_stage_label = _chip_stage(pp)
         if pp.effective_at:
             local_dt = pp.effective_at.astimezone(display_tz)
             if local_dt.date() == target_date:
@@ -1635,8 +1643,6 @@ def bulk_platform_action(request, workspace_id):
     action would leave parents whose ``scheduled_at`` aggregate points at
     children that no longer exist.
     """
-    from django.db.models import F
-    from django.db.models.functions import Coalesce
     from django.utils import timezone as _tz
 
     from apps.composer.services import (
@@ -1676,7 +1682,7 @@ def bulk_platform_action(request, workspace_id):
     pps = list(
         PlatformPost.objects.filter(id__in=pp_ids, post__workspace=workspace)
         .select_related("post", "social_account")
-        .annotate(effective_at=Coalesce("scheduled_at", "post__scheduled_at"))
+        .annotate(effective_at=F("scheduled_at"))
         .order_by(F("effective_at").asc(nulls_last=True), "post__created_at", "id")
     )
     pps = [pp for pp in pps if may_edit_bulk_output(pp, membership)]
@@ -2056,7 +2062,6 @@ def queue_create(request, workspace_id):
 @login_required
 def queue_detail(request, workspace_id, queue_id):
     """Show queue entries in order with drag-to-reorder."""
-    from django.db.models import F
 
     workspace = _get_workspace(request, workspace_id)
     queue = get_object_or_404(

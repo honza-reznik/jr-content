@@ -112,3 +112,5 @@ body.board-is-dragging, body.board-is-dragging * { cursor:grabbing !important; -
   .board-panel .board-check { min-height:40px; }
   .board-panel input[type="text"], .board-panel input[type="date"], .board-panel select { font-size:16px; }
 }
+
+/* P2-B48 (JRC-91, AK3): "+N" more dated outputs next to the card date; in Ready to publish every dated output. */

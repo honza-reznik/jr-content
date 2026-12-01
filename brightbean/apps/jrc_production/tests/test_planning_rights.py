@@ -169,6 +169,10 @@ def test_every_planning_path_needs_publishing_rights_and_the_approval_mode(clien
             results[(state, f"composer {action}")] = (response, variant)
 
         post, variant = content("chip")
+        # The chip commits the output's own date. The approval and role checks below
+        # need a valid date so they exercise the same scheduling attempt for every role.
+        variant.proposed_publish_at = when
+        variant.save(update_fields=["proposed_publish_at"])
         response = client.post(
             f"/workspace/{workspace.pk}/compose/{post.pk}/platform-posts/{variant.pk}/transition/",
             {"target_status": "scheduled"},

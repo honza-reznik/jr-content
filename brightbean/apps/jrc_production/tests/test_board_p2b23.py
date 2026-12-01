@@ -452,8 +452,8 @@ def test_scheduled_refusal_offers_editing_only_to_a_planner(workspace, user, cha
     assert post.platform_posts.get().scheduled_at is None
 
 
-@pytest.mark.parametrize("dates,undo", [("shared", True), ("different", False), ("inherited", True)])
-def test_undo_to_ready_requires_one_shared_publication_time(workspace, user, channel, client, dates, undo):
+@pytest.mark.parametrize("dates,undo", [("shared", True), ("different", False), ("parent_only", False)])
+def test_undo_to_ready_requires_one_shared_output_publication_time(workspace, user, channel, client, dates, undo):
     workspace.approval_workflow_mode = "none"
     workspace.save(update_fields=["approval_workflow_mode"])
     other = create_manual_channel(workspace, "custom", "Second channel")
@@ -463,8 +463,9 @@ def test_undo_to_ready_requires_one_shared_publication_time(workspace, user, cha
     )
     if dates == "different":
         post.platform_posts.filter(social_account=other).update(scheduled_at=due + timedelta(hours=1))
-    if dates == "inherited":
+    if dates == "parent_only":
         post.platform_posts.update(scheduled_at=None)
+        assert Post.objects.get(pk=post.pk).scheduled_at == due
     row = batch(client, user, [post], "move", stage="editing")[0]
     assert row["ok"]
     assert ("undo" in row) is undo

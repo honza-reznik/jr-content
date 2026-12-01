@@ -266,7 +266,7 @@ class Post(models.Model):
         related_name="posts",
     )
 
-    # Scheduling (default when a PlatformPost doesn't set its own scheduled_at)
+    # Cache of the earliest output schedule; also stores legacy channel-less plans.
     scheduled_at = models.DateTimeField(blank=True, null=True, db_index=True)
     published_at = models.DateTimeField(blank=True, null=True)
 
@@ -274,6 +274,8 @@ class Post(models.Model):
     # committed ``scheduled_at``. Lets a planner/agent record "this should go
     # out Tue 9am" without queuing it for the publisher. Cleared once the post
     # is actually scheduled.
+    # JR Content (P2-B48, JRC-91): the content's optional *Target date*. Its outputs do not inherit it;
+    # each output carries its own date. A new output starts at it (``add_platform_post``).
     proposed_publish_at = models.DateTimeField(blank=True, null=True)
     trashed_at = models.DateTimeField(blank=True, null=True, db_index=True)
     trashed_by = models.ForeignKey(
@@ -315,16 +317,21 @@ class Post(models.Model):
 
     @property
     def publication_timing(self):
-        """The earliest dated active output, or the content date for a channel-less idea."""
-        outputs = list(self.platform_posts.all())
-        if not outputs:
-            return PublicationTiming(self.scheduled_at or self.proposed_publish_at, not self.scheduled_at)
+        """The earliest dated active output; without one the content's own date (Target date, P2-B48)."""
+        outputs = self.platform_posts.all()
+        if not outputs and self.scheduled_at:
+            return PublicationTiming(self.scheduled_at, False)  # Legacy channel-less plan.
         timings = (output.publication_timing for output in outputs)
         return min(
             (timing for timing in timings if timing.at is not None),
             key=lambda timing: (timing.at, timing.proposed),
-            default=PublicationTiming(None, False),
+            default=self.target_timing,
         )
+
+    @property
+    def target_timing(self):
+        """The content's optional Target date."""
+        return PublicationTiming(self.proposed_publish_at, True)
 
     @property
     def status_color(self):
@@ -574,7 +581,7 @@ class PlatformPost(models.Model):
         blank=True,
         null=True,
         db_index=True,
-        help_text="Per-platform scheduled publish time. NULL falls back to Post.scheduled_at.",
+        help_text="Scheduled publication time for this output.",
     )
     retry_count = models.PositiveIntegerField(default=0)
     next_retry_at = models.DateTimeField(blank=True, null=True)
@@ -631,17 +638,13 @@ class PlatformPost(models.Model):
 
     @property
     def publication_timing(self):
-        """The date shown for this output, including dates inherited from its content."""
+        """The publication date stored on this output."""
         # Keep the priority in step with calendar.drag.output_date_expression.
         if self.scheduled_at:
             return PublicationTiming(self.scheduled_at, False)
         if self.proposed_publish_at:
             return PublicationTiming(self.proposed_publish_at, True)
-        if self.post.scheduled_at:
-            has_schedule = self.status == self.Status.SCHEDULED or self.status in self.PROTECTED_STATUSES
-            return PublicationTiming(self.post.scheduled_at, not has_schedule)
-        proposal = self.post.proposed_publish_at if self.status not in self.PROTECTED_STATUSES else None
-        return PublicationTiming(proposal, bool(proposal))
+        return PublicationTiming(None, False)
 
     @property
     def is_bulk_selectable(self):

@@ -106,82 +106,24 @@ def remove_platform_posts(variants):
 
 
 def sync_post_scheduled_at(post):
-    """Keep ``Post.scheduled_at`` in sync with the earliest child time.
+    """Cache the earliest scheduled time stored on an active output."""
+    from django.db.models import Min
 
-    Three cases:
-
-    * Some children have a ``scheduled_at`` → set parent to the min.
-    * No children have a ``scheduled_at`` AND parent has one cached →
-      clear the parent so listings, calendars, and Coalesce fallbacks
-      don't keep showing the post as scheduled. This branch covers the
-      "agent cancels the last scheduled child" flow — without it,
-      ``Post.scheduled_at`` lingered at the old value and the post
-      kept appearing as scheduled in the UI.
-    * No children, parent already null → no-op.
-
-    A post that gains a committed schedule also drops any draft-stage
-    ``proposed_publish_at``: this is the chokepoint the scheduling paths flow
-    through (``create_post``, ``transition_platform_post`` for the REST
-    ``/schedule`` route and the MCP ``schedule_draft`` tool, and the PATCH
-    re-time which calls this after saving), so the suggestion and a real
-    schedule never coexist. The ``scheduled_at`` aggregate logic is unchanged —
-    the publisher's ``Coalesce(scheduled_at, post__scheduled_at)`` fallback
-    depends on it — so only the proposal clear is added here. The one path that
-    commits a child WITHOUT a ``scheduled_at`` (the composer's per-account chip
-    endpoint) clears the proposal itself rather than routing through here, to
-    avoid disturbing that aggregate.
-    """
-    times = list(post.platform_posts.exclude(scheduled_at__isnull=True).values_list("scheduled_at", flat=True))
-    if not times:
-        if post.scheduled_at is not None:
-            post.scheduled_at = None
-            post.save(update_fields=["scheduled_at", "updated_at"])
-        return
-    earliest = min(times)
-    update_fields = []
+    earliest = post.platform_posts.aggregate(earliest=Min("scheduled_at"))["earliest"]
     if post.scheduled_at != earliest:
         post.scheduled_at = earliest
-        update_fields.append("scheduled_at")
-    if post.proposed_publish_at is not None:
-        post.proposed_publish_at = None
-        update_fields.append("proposed_publish_at")
-    if update_fields:
-        post.save(update_fields=[*update_fields, "updated_at"])
-
-
-def can_change_proposal(post):
-    """A shared proposal cannot replace a committed publication schedule."""
-    from .models import PlatformPost
-
-    return post.scheduled_at is None and (
-        post._state.adding
-        or not post.platform_posts.filter(
-            status__in=(PlatformPost.Status.SCHEDULED, *PlatformPost.PROTECTED_STATUSES)
-        ).exists()
-    )
+        post.save(update_fields=["scheduled_at", "updated_at"])
 
 
 def set_post_proposal(post, proposed_at):
-    """Set the shared proposal, dropping overrides even on outputs in Trash.
+    """Set the content's Target date; returns whether it changed.
 
+    P2-B48 (JRC-91): the outputs keep their own dates (they no longer follow the content's date).
     The caller persists the Post in the same transaction and locks it first if it already exists.
     """
-    had_overrides = 0 if post._state.adding else clear_output_proposals(post)
-    changed = post.proposed_publish_at != proposed_at or bool(had_overrides)
+    changed = post.proposed_publish_at != proposed_at
     post.proposed_publish_at = proposed_at
     return changed
-
-
-def clear_output_proposals(post):
-    """Drop the outputs' own proposed dates, those in Trash included; returns how many were cleared.
-
-    A restored output then follows the content's date again.
-    """
-    from .models import PlatformPost
-
-    return PlatformPost.all_objects.filter(post=post, proposed_publish_at__isnull=False).update(
-        proposed_publish_at=None
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -241,7 +183,7 @@ def create_post(
       ``scheduled_at`` is accepted and will fire on the very next tick,
       but the caller almost certainly meant "now-ish" so we leave the
       decision to them.
-    * ``proposed_publish_at`` is an optional draft-stage suggestion. It is
+    * ``proposed_publish_at`` is the optional content Target date. It is
       stored as-is regardless of ``status`` and carries no future-time
       requirement — it never reaches the publisher.
     * ``social_account.workspace_id`` must equal ``workspace.id``. The
@@ -392,8 +334,15 @@ def add_platform_post(post, account, *, status="draft", scheduled_at=None, overr
     output_format = output_format or channel_default(account)
     if output_format not in channel_formats(account):
         raise ValueError("Choose a format this channel offers.")
-    Post.all_objects.select_for_update().only("pk").get(pk=post.pk)
+    parent = Post.all_objects.select_for_update().only("pk", "scheduled_at", "proposed_publish_at").get(pk=post.pk)
     override = override or {}
+    # P2-B48 (JRC-91): a new output starts at the content's Target date as its own proposed date
+    # (outputs do not inherit it), unless the output or the content is already planned.
+    proposal = (
+        parent.proposed_publish_at
+        if scheduled_at is None and status != PlatformPost.Status.SCHEDULED and parent.scheduled_at is None
+        else None
+    )
     return PlatformPost.objects.create(
         post=post,
         social_account=account,
@@ -401,6 +350,7 @@ def add_platform_post(post, account, *, status="draft", scheduled_at=None, overr
         output_number=_next_output_number(post, account, output_format),
         status=status,
         scheduled_at=scheduled_at,
+        proposed_publish_at=proposal,
         platform_specific_title=override.get("title"),
         platform_specific_caption=override.get("caption"),
         platform_specific_first_comment=override.get("first_comment"),

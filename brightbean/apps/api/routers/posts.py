@@ -43,7 +43,6 @@ from apps.api.schemas import (
 from apps.composer.managers import prefetch_labeled_outputs
 from apps.composer.models import PlatformPost, Post
 from apps.composer.services import (
-    can_change_proposal,
     copies_to_schedule,
     create_post,
     lock_copies,
@@ -305,9 +304,7 @@ def create(request, payload: CreatePostRequest):
             first_comment=payload.first_comment,
             internal_notes=payload.internal_notes,
             scheduled_at=payload.scheduled_at,
-            # A scheduled post carries a real time, not a proposal — ignore any
-            # proposed_publish_at when scheduling so the two never coexist.
-            proposed_publish_at=None if payload.action == "schedule" else payload.proposed_publish_at,
+            proposed_publish_at=payload.proposed_publish_at,
             author=request.user if not request.user.is_anonymous else None,
             status="scheduled" if payload.action == "schedule" else "draft",
             platform_overrides=platform_overrides,
@@ -362,8 +359,9 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
     if payload.caption is not None and any(_is_jrc_channel(pp.social_account) for pp in post.platform_posts.all()):
         raise _reject_unversioned_caption(post.id)
 
-    # Only allow updates while editable.
-    if not post.is_editable:
+    # A target-only edit does not change the text, media or publishing state.
+    target_only = payload.model_fields_set == {"proposed_publish_at"}
+    if not post.is_editable and not target_only:
         raise HttpError(409, f"Post is not editable in status {post.status}.")
 
     # ---- Validate-everything-first.
@@ -405,8 +403,12 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
     from apps.approvals.edits import return_edited_to_review, review_return_notice, reviewed_content
 
     with transaction.atomic():
-        before = reviewed_content(post)
-        if payload.scheduled_at is not None or payload.proposed_publish_at is not None:
+        if target_only:
+            lock_copies([post.pk])
+            before = None
+        else:
+            before = reviewed_content(post)
+        if payload.scheduled_at is not None or "proposed_publish_at" in payload.model_fields_set:
             post = _get_workspace_post(request, post_id, for_write=True)
         if payload.scheduled_at is not None:
             has_schedule = bool(post.scheduled_at) or any(
@@ -416,7 +418,7 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
                 # A key with an edit scope alone cannot re-time a publisher job.
                 _require_schedule(request)
             _require_date_change(request, post, output=has_schedule)
-        if payload.proposed_publish_at is not None:
+        if "proposed_publish_at" in payload.model_fields_set:
             _require_date_change(request, post)
         old_title = post.title
         update_fields: list[str] = []
@@ -432,19 +434,7 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
         if payload.internal_notes is not None:
             post.internal_notes = payload.internal_notes
             update_fields.append("internal_notes")
-        if payload.proposed_publish_at is not None:
-            if not can_change_proposal(post):
-                # Same rule and message as the content detail header: a
-                # proposal cannot replace a committed publication schedule.
-                raise HttpError(409, "This content already has a publication schedule. Change it in Publish.")
-            # A shared proposal also clears individual dates on outputs in
-            # Trash. The key must cover every output whose date it clears.
-            if (
-                PlatformPost.all_objects.filter(post=post, proposed_publish_at__isnull=False)
-                .exclude(social_account__in=request.api_key.social_accounts.all())
-                .exists()
-            ):
-                raise Http404()
+        if "proposed_publish_at" in payload.model_fields_set:
             set_post_proposal(post, payload.proposed_publish_at)
             update_fields.append("proposed_publish_at")
         if payload.scheduled_at is not None:
@@ -479,7 +469,8 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
         # requires it; a planned one leaves the plan (P1-B37).
         returned = return_edited_to_review(post, before)
         record_title_change(post, old_title, None if request.user.is_anonymous else request.user)
-        sync_post_scheduled_at(post)
+        if not target_only:
+            sync_post_scheduled_at(post)
 
     post.refresh_from_db()
     log_audit_entry(request, action="post.update", target_id=post.id, status_code=200)

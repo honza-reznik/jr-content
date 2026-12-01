@@ -548,20 +548,9 @@ class RepairPublishedScheduledAtTests(TestCase):
         self.corrupt_entry.refresh_from_db()
         self.assertEqual(self.corrupt_entry.assigned_slot_datetime, self.next_week)
 
-    def test_repair_does_not_make_fallback_scheduled_sibling_due(self):
-        """A still-scheduled sibling that rides the parent fallback must not be
-        dragged into the past (and published early) when the repair lowers the
-        parent aggregate.
-
-        Multi-platform post: one child already published (with its scheduled_at
-        dragged into the future) and a sibling on another account still
-        SCHEDULED with no scheduled_at of its own — the sibling's due time
-        resolves through the publisher's
-        ``Coalesce(scheduled_at, post__scheduled_at)`` fallback. Snapping the
-        published child back to its past published_at drops Post.scheduled_at
-        into the past, which would make the sibling instantly due.
-        """
-        from django.db.models.functions import Coalesce
+    def test_repair_keeps_a_scheduled_siblings_own_time(self):
+        """Repairing the published output may move the cache into the past."""
+        from apps.publisher.engine import PublishEngine
 
         sibling_account = SocialAccount.objects.create(
             workspace=self.workspace,
@@ -582,10 +571,9 @@ class RepairPublishedScheduledAtTests(TestCase):
             post=post,
             social_account=sibling_account,
             status=PlatformPost.Status.SCHEDULED,
-            scheduled_at=None,  # rides Post.scheduled_at via the Coalesce fallback
+            scheduled_at=self.next_week,
         )
-        # Parent currently resolves to the (future) corrupt time — the state the
-        # queue bug leaves behind (min-of-children with the sibling NULL).
+        # Both slots used to match the future cache.
         post.scheduled_at = self.next_week
         post.save(update_fields=["scheduled_at"])
 
@@ -597,17 +585,9 @@ class RepairPublishedScheduledAtTests(TestCase):
         # Parent aggregate did move into the past (the trigger condition)...
         post.refresh_from_db()
         self.assertEqual(post.scheduled_at, self.last_week)
-        # ...but the sibling was pinned to its prior effective (future) time, so
-        # it is NOT swept up as due by the publisher's Coalesce due-query.
         sibling.refresh_from_db()
         self.assertEqual(sibling.scheduled_at, self.next_week)
-        due_ids = set(
-            PlatformPost.objects.filter(status=PlatformPost.Status.SCHEDULED)
-            .annotate(effective_at=Coalesce("scheduled_at", "post__scheduled_at"))
-            .filter(effective_at__lte=timezone.now())
-            .values_list("id", flat=True)
-        )
-        self.assertNotIn(sibling.id, due_ids)
+        self.assertNotIn(sibling.id, {output.id for output in PublishEngine()._get_due_platform_posts()})
 
 
 class CalendarChannelSlotViewTests(TestCase):
@@ -930,7 +910,10 @@ class PublishTabTimezoneTests(TestCase):
             caption="x",
             proposed_publish_at=datetime(2027, 9, 1, 9, 0, tzinfo=zoneinfo.ZoneInfo("Europe/Berlin")),
         )
-        PlatformPost.objects.create(post=self.post, social_account=self.sa, status="draft")
+        # P2-B48 (JRC-91): an output carries its own date; it does not inherit the content's Target date.
+        PlatformPost.objects.create(
+            post=self.post, social_account=self.sa, status="draft", proposed_publish_at=self.post.proposed_publish_at
+        )
         self.client.force_login(self.user)
 
     def test_coerce_timezone_falls_back_on_bad_input(self):
@@ -1069,16 +1052,9 @@ class SlotOccupancyQueueTests(TestCase):
         pp_b.refresh_from_db()
         self.assertEqual(pp_b.scheduled_at, c[1])  # neighbour untouched
 
-        # Drafted child is not swept up by the publisher's due query.
-        from django.db.models.functions import Coalesce
+        from apps.publisher.engine import PublishEngine
 
-        due = set(
-            PlatformPost.objects.filter(status=PlatformPost.Status.SCHEDULED)
-            .annotate(eff=Coalesce("scheduled_at", "post__scheduled_at"))
-            .filter(eff__lte=timezone.now())
-            .values_list("id", flat=True)
-        )
-        self.assertNotIn(pp_a.id, due)
+        self.assertNotIn(pp_a.id, {output.id for output in PublishEngine()._get_due_platform_posts()})
 
     def test_reslot_moves_entry_to_first_gap(self):
         c = self._cands()
