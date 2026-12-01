@@ -17,6 +17,7 @@ from django.shortcuts import get_object_or_404, render
 from django.views.decorators.http import require_GET
 
 from apps.approvals.models import PostComment
+from apps.composer.managers import pending_content
 from apps.composer.models import PlatformPost, Post
 from apps.jrc_texts.models import TextDocument, TextVersion
 from apps.members.access import effective_workspace_membership
@@ -80,7 +81,11 @@ def overview_board(request):
         if not shown:
             return HttpResponseBadRequest("Choose a client of this organization.")
     posts = list(
-        with_shotlist_progress(Post.objects.filter(workspace__in=shown).select_related("workspace", "jrc_production"))
+        with_shotlist_progress(
+            Post.objects.exclude(pending_content())
+            .filter(workspace__in=shown)
+            .select_related("workspace", "jrc_production")
+        )
         .prefetch_related(
             Prefetch(
                 "platform_posts",
@@ -147,7 +152,7 @@ def overview_content(request, post_id):
 
     organization = overview_organization(request)
     post = get_object_or_404(
-        Post.objects.select_related("workspace", "author", "category", "jrc_production"),
+        Post.objects.exclude(pending_content()).select_related("workspace", "author", "category", "jrc_production"),
         pk=post_id,
         workspace__organization=organization,
         workspace__is_archived=False,

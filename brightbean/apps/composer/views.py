@@ -36,6 +36,7 @@ from apps.common.validators import (
     parse_and_truncate_youtube_tag_string,
     safe_xml_fromstring,
 )
+from apps.composer.managers import pending_content
 from apps.media_library.models import MediaAsset
 from apps.members.access import effective_workspace_membership
 from apps.members.decorators import require_permission
@@ -758,7 +759,11 @@ def content_page_url(workspace_id, post_id=None, query=None):
         if account_id or query.get("action") == "publish_now":
             from apps.jrc_production.detail_navigation import enabled_outputs, tab_query
 
-            post = Post.objects.filter(pk=post_id, workspace_id=workspace_id).first() if account_id else None
+            post = (
+                Post.objects.exclude(pending_content()).filter(pk=post_id, workspace_id=workspace_id).first()
+                if account_id
+                else None
+            )
             output = (
                 next(
                     (variant for variant in enabled_outputs(post) if str(variant.social_account_id) == account_id), None
@@ -1811,7 +1816,7 @@ def preview(request, workspace_id):
 
     if post_id_str:
         try:
-            post_obj = Post.objects.get(id=post_id_str, workspace=workspace)
+            post_obj = Post.objects.exclude(pending_content()).get(id=post_id_str, workspace=workspace)
             for att in post_obj.media_attachments.select_related("media_asset").all():
                 asset = att.media_asset
                 media_items.append(
@@ -2817,6 +2822,7 @@ def drafts_list(request, workspace_id):
     # Easiest correct query: any post whose only child statuses are "draft".
     drafts = (
         Post.objects.for_workspace(workspace.id)
+        .exclude(pending_content())
         .filter(platform_posts__status="draft")
         .exclude(
             platform_posts__status__in=[

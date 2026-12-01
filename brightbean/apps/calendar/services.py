@@ -209,7 +209,11 @@ def entry_output(entry):
 
 
 def _queue_output(post, queue, output):
+    from apps.composer.models import Post
     from apps.composer.services import lock_copies
+    from apps.jrc_production.services import require_created
+
+    require_created(Post.objects.select_for_update(of=("self",)).get(pk=post.pk))
 
     copies = lock_copies([post.pk], [output.pk] if output is not None else None)
     matching = [copy for copy in copies if copy.social_account_id == queue.social_account_id]

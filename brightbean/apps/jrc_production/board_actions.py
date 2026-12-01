@@ -11,6 +11,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.views.decorators.http import require_POST
 
+from apps.composer.managers import pending_content
 from apps.composer.models import Post
 from apps.composer.services import lock_copies
 from apps.jrc_ui.undo import read_undo_token, undo_token
@@ -27,6 +28,7 @@ from .services import (
     move_content,
     move_refusal,
     pipeline_stage,
+    require_created,
 )
 from .trash import TrashReadOnly, manage_trash, trash_content
 from .trash_views import restore_trashed, trash_ticket
@@ -88,6 +90,7 @@ def can_approve_now(post, membership, moves):
 def board_move(post, stage, user, *, expected_stage, scheduled_at=None, comment="", approval_only=False):
     # Refresh and lock before checking the decision step; another approver may have advanced it.
     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
+    require_created(post)
     membership = content_membership(post.workspace, user)
     if pipeline_stage(post) != expected_stage:
         raise ValidationError("This content changed. Refresh the board and try again.")
@@ -183,7 +186,12 @@ def batch(request):
                     manage_trash(post_id, request.user, permanently=action == "purge")
                     message = "Permanently deleted." if action == "purge" else "Content restored from Trash."
                 else:
-                    post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post_id)
+                    post = (
+                        Post.objects.exclude(pending_content())
+                        .select_for_update(of=("self",))
+                        .select_related("workspace")
+                        .get(pk=post_id)
+                    )
                     membership = content_membership(post.workspace, request.user)
                     previous = pipeline_stage(post)
                     if action == "undo_move":

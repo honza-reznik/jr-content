@@ -66,6 +66,25 @@ def download_video(
     return stream_file(key, request, filename, f"user:{actor_id}")
 
 
+@router.put("/assets/{asset_id}/release-draft", status_code=204)
+def release_draft(
+    asset_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    service_user: User = Depends(require_sync_user),
+):
+    """Only Brightbean can release visibility after committing Create content."""
+    from ..models.asset import Asset
+
+    asset = db.query(Asset).filter(Asset.id == asset_id).filter(
+        Asset.project_id.in_(
+            db.query(Project.id).filter(Project.jrc_managed.is_(True), Project.created_by == service_user.id)
+        ),
+    ).with_for_update().first()
+    if asset is not None:
+        asset.jrc_pending_creation = False
+        db.commit()
+
+
 @router.delete("/assets/{asset_id}/versions/{version_id}", status_code=204)
 def retire_version(
     asset_id: uuid.UUID, version_id: uuid.UUID,

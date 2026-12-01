@@ -17,7 +17,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
 from apps.common.validators import is_valid_hex_color
-from apps.composer.managers import prefetch_labeled_outputs, with_content_item_counts
+from apps.composer.managers import pending_content, prefetch_labeled_outputs, with_content_item_counts
 from apps.composer.models import ContentCategory, PlatformPost, Post
 from apps.composer.output_formats import is_custom_format
 from apps.jrc_thumbnails.models import ChannelThumbnail
@@ -145,6 +145,7 @@ def _get_filtered_posts(workspace, request):
 
     qs = (
         Post.objects.for_workspace(workspace.id)
+        .exclude(pending_content())
         .select_related("author", "jrc_production")
         .prefetch_related(
             Prefetch(
@@ -307,7 +308,9 @@ def _channel_less_calendar_rows(workspace, request, first_date, last_date):
 def _enabled_platform_posts():
     """Visible variants from explicitly enabled workspace channels."""
     return with_content_item_counts(
-        PlatformPost.objects.filter(social_account__jrc_channel__is_enabled=True)
+        PlatformPost.objects.exclude(pending_content(prefix="post__")).filter(
+            social_account__jrc_channel__is_enabled=True
+        )
     ).select_related("post", "post__jrc_production", "social_account", "social_account__jrc_channel", "jrc_publication")
 
 
@@ -340,12 +343,16 @@ def _waiting_for_me(workspace, user):
     is_client = membership.workspace_role == WorkspaceMembership.WorkspaceRole.CLIENT
     if is_client:
         statuses = [PlatformPost.Status.PENDING_CLIENT]
-        posts = Post.objects.filter(
-            workspace=workspace,
-            platform_posts__status__in=statuses,
-            platform_posts__trashed_at__isnull=True,
-            platform_posts__social_account__jrc_channel__is_enabled=True,
-        ).distinct()
+        posts = (
+            Post.objects.exclude(pending_content())
+            .filter(
+                workspace=workspace,
+                platform_posts__status__in=statuses,
+                platform_posts__trashed_at__isnull=True,
+                platform_posts__social_account__jrc_channel__is_enabled=True,
+            )
+            .distinct()
+        )
     elif membership.effective_permissions.get("approve_posts", False):
         client_change_ids = ApprovalAction.objects.filter(
             post__workspace=workspace,
@@ -354,7 +361,8 @@ def _waiting_for_me(workspace, user):
             note_visibility="external",
         ).values("post_id")
         posts = (
-            Post.objects.filter(workspace=workspace)
+            Post.objects.exclude(pending_content())
+            .filter(workspace=workspace)
             .filter(
                 (
                     Q(platform_posts__status=PlatformPost.Status.PENDING_REVIEW)
@@ -518,6 +526,7 @@ def _channel_less_posts(workspace, request):
     """Unassigned content belongs to its workspace, independently of client channels."""
     qs = (
         Post.objects.for_workspace(workspace.id)
+        .exclude(pending_content())
         .exclude(pk__in=PlatformPost.objects.values("post_id"))
         .select_related("author", "jrc_production")
     )
@@ -543,7 +552,10 @@ def _publish_tab_counts(workspace, request):
 
     def _pp(**kwargs):
         return _apply_pp_publish_filters(
-            PlatformPost.objects.filter(post__workspace_id=workspace.id, **kwargs), request
+            PlatformPost.objects.exclude(pending_content(prefix="post__")).filter(
+                post__workspace_id=workspace.id, **kwargs
+            ),
+            request,
         ).count()
 
     # Approvals is a distinct-Post count (one row per post in the redesigned
@@ -556,7 +568,7 @@ def _publish_tab_counts(workspace, request):
         pp_match = pp_match.none()
     if channels:
         pp_match = pp_match.filter(social_account_id__in=channels)
-    approvals = Post.objects.for_workspace(workspace.id).filter(Exists(pp_match))
+    approvals = Post.objects.for_workspace(workspace.id).exclude(pending_content()).filter(Exists(pp_match))
     # Tag is a Post-level attribute (can't cross child rows) — apply it directly.
     tag = request.GET.get("tag")
     if tag:
@@ -696,7 +708,8 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
     platform_posts: QuerySet[PlatformPost]
     if tab == "queue":
         platform_posts = (
-            PlatformPost.objects.filter(post__workspace_id=workspace.id, status="scheduled")
+            PlatformPost.objects.exclude(pending_content(prefix="post__"))
+            .filter(post__workspace_id=workspace.id, status="scheduled")
             .select_related("post__author", "social_account", "social_account__jrc_channel")
             .prefetch_related("post__media_attachments__media_asset")
             .prefetch_related(
@@ -717,7 +730,8 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
 
     if tab == "drafts":
         platform_posts = (
-            PlatformPost.objects.filter(post__workspace_id=workspace.id, status="draft")
+            PlatformPost.objects.exclude(pending_content(prefix="post__"))
+            .filter(post__workspace_id=workspace.id, status="draft")
             .select_related("post__author", "social_account", "social_account__jrc_channel")
             .prefetch_related("post__media_attachments__media_asset")
             .prefetch_related(
@@ -787,6 +801,7 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
 
     posts_qs = (
         Post.objects.for_workspace(workspace.id)
+        .exclude(pending_content())
         .filter(Exists(pp_match))
         .select_related("author")
         .prefetch_related("platform_posts__social_account", "media_attachments__media_asset", "versions")
@@ -815,6 +830,7 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
     # Pill counts in one conditional-aggregate query (was 6 separate COUNTs).
     counts = (
         Post.objects.for_workspace(workspace.id)
+        .exclude(pending_content())
         .filter(platform_posts__status__in=approval_statuses, platform_posts__trashed_at__isnull=True)
         .aggregate(
             all=Count("id", distinct=True),
@@ -1392,7 +1408,9 @@ def reschedule_post(request, workspace_id):
         return JsonResponse({"error": "platform_post_id and new_datetime required"}, status=400)
 
     pp = get_object_or_404(
-        PlatformPost.objects.select_related("post__workspace", "post__author"),
+        PlatformPost.objects.exclude(pending_content(prefix="post__")).select_related(
+            "post__workspace", "post__author"
+        ),
         id=platform_post_id,
         post__workspace=workspace,
     )
@@ -1476,7 +1494,7 @@ def _calendar_output_action(request, workspace, action):
 
     membership = effective_workspace_membership(request.user, workspace)
     manager = PlatformPost.all_objects if action == "restore" else PlatformPost.objects
-    queryset = manager.filter(
+    queryset = manager.exclude(pending_content(prefix="post__")).filter(
         pk__in=ids, post__workspace=workspace, post__trashed_at__isnull=True, trashed_at__isnull=action != "restore"
     )
     try:
@@ -1679,7 +1697,11 @@ def bulk_platform_action(request, workspace_id):
     # P1-B37: lock the selected copies (content first, then copies, the publisher's order) before
     # reading their state, so a copy the publisher claims meanwhile is seen as ``publishing`` and
     # left alone, and every decision below is made on the state it changes.
-    selected = list(PlatformPost.objects.filter(id__in=pp_ids, post__workspace=workspace).values_list("pk", "post_id"))
+    selected = list(
+        PlatformPost.objects.exclude(pending_content(prefix="post__"))
+        .filter(id__in=pp_ids, post__workspace=workspace)
+        .values_list("pk", "post_id")
+    )
     lock_copies({post_id for _, post_id in selected}, [pk for pk, _ in selected])
     # Ordered by the time each row is currently due, because the publish branch
     # staggers same-channel rows in iteration order — an unordered ``id__in``
@@ -1687,7 +1709,8 @@ def bulk_platform_action(request, workspace_id):
     # a later-scheduled Queue post ahead of an earlier one. Rows with no time at
     # all (drafts) sort last, then by creation so the order is fully determined.
     pps = list(
-        PlatformPost.objects.filter(id__in=pp_ids, post__workspace=workspace)
+        PlatformPost.objects.exclude(pending_content(prefix="post__"))
+        .filter(id__in=pp_ids, post__workspace=workspace)
         .select_related("post", "social_account")
         .annotate(effective_at=F("scheduled_at"))
         .order_by(F("effective_at").asc(nulls_last=True), "post__created_at", "id")

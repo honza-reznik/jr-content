@@ -995,3 +995,11 @@ def test_version_comment_rest_metadata_and_protected_snapshot(workspace, user, o
     listed = api(key, "get", f"{content.pk}/comments").json()
     assert [c["id"] for c in listed] == [str(shared.pk)]
     assert api(key, "get", f"{content.pk}/comments/{shared.pk}/version").status_code == 200
+
+
+def test_pending_content_is_private_even_to_its_authors_key(key, content):
+    content.jrc_production.pending_creation = True
+    content.jrc_production.save(update_fields=["pending_creation"])
+    for path in ("", "/concept", "/shotlist", "/stage", "/captions"):
+        assert api(key, "get", f"{content.pk}{path}").status_code == 404
+    assert api(key, "post", f"{content.pk}/stage", {"stage": "review", "expected_stage": "idea"}).status_code == 404

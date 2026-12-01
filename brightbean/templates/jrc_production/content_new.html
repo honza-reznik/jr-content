@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% comment %}JR Content: přidáno 2026-11-13 (blok P2-B03), upraveno 2026-11-14 (blok P2-B13: jen aktuální workspace), AGPL-3.0. Prázdný detail nového obsahu.{% endcomment %}
+{% comment %}JR Content: přidáno 2026-11-13 (blok P2-B03), upraveno 2026-11-14 (blok P2-B13: jen aktuální workspace), 2026-11-30 (blok P2-B51: vyšedlé záložky otevřou plnohodnotnou sekci detailu), AGPL-3.0. Prázdný detail nového obsahu.{% endcomment %}
 {% load static %}
 {% block title %}New content · JR Content{% endblock %}
 {% block extra_head %}
@@ -30,9 +30,8 @@
 <div class="new-content mx-auto w-full max-w-5xl pb-8">
     <a href="{{ board_url }}" class="inline-flex items-center gap-2 text-sm font-medium text-stone-500 hover:text-stone-800 mb-5"><span aria-hidden="true">←</span> Content board</a>
     {% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
-    <form method="post" action="{% url 'jrc_production:create' %}" class="rounded-2xl border border-stone-200 bg-white p-4 sm:p-6 shadow-sm" style="border-top:5px solid {{ fixed.workspace.accent_color }}" data-new-content>{% csrf_token %}
+    <form method="post" id="new-content-form" action="{% url 'jrc_production:create' %}" class="rounded-2xl border border-stone-200 bg-white p-4 sm:p-6 shadow-sm" style="border-top:5px solid {{ fixed.workspace.accent_color }}" data-new-content>{% csrf_token %}
         <input type="hidden" name="origin" value="page">
-        <input type="hidden" name="creation_tab" value="{{ active_tab }}">
         <p class="text-xs font-semibold uppercase tracking-wide text-stone-400">{{ fixed.workspace.name }} · New content</p>
         <label for="new-content-title" class="sr-only">Content title</label>
         <input id="new-content-title" name="title" class="field field-title mt-2" required maxlength="255" autocomplete="off" placeholder="Content title" value="{{ values.title }}" autofocus>
@@ -52,39 +51,18 @@
                 </div>
                 <p class="help" data-no-channels>{% if not fixed.channels %}This client has no enabled channels yet. You can add them later on the content.{% else %}Leave empty for content without a channel; you can add channels later.{% endif %}</p>
             </fieldset>
+            <div class="span-2"><label class="field-label" for="new-content-description">Description</label>
+                <textarea id="new-content-description" name="description" class="field" maxlength="5000" placeholder="What is the content about?">{{ values.description }}</textarea>
+                <p class="help">Optional; saved as the first version of the Concept.</p></div>
         </div>
-        {% include "jrc_production/_section_tabs.html" %}
-        {% for tab in tabs %}
-        <section class="new-tab-panel pt-4" id="new-tab-{{ tab }}" role="tabpanel" aria-labelledby="content-tab-{{ tab }}" tabindex="0"{% if tab != active_tab %} hidden{% endif %}>
-            {% if tab == "concept" %}
-            <label class="field-label" for="new-content-description">Concept</label>
-            <textarea id="new-content-description" name="description" class="field" maxlength="5000" placeholder="What is the content about?">{{ values.description }}</textarea>
-            {% elif tab == "script" and fixed.can_write_texts %}
-            <label class="field-label" for="new-content-script">Script</label>
-            <textarea id="new-content-script" name="script" class="field" maxlength="50000">{{ values.script }}</textarea>
-            {% elif tab == "shotlist" and fixed.can_write_texts %}
-            <label class="field-label" for="new-content-shotlist">Shotlist</label>
-            <textarea id="new-content-shotlist" name="shotlist" class="field" placeholder="One shot per line">{{ values.shotlist }}</textarea>
-            {% else %}
-            <p class="text-sm text-stone-500">
-                {% if tab == "script" %}The production team can write the script after you create the content.
-                {% elif tab == "shotlist" %}The production team can build the shotlist after you create the content.
-                {% elif tab == "content" %}Create the content and choose an output before uploading media.
-                {% elif tab == "thumbnails" %}Create the content and choose a video output before uploading a thumbnail.
-                {% elif tab == "caption" %}Create the content and choose an output to write its caption.
-                {% elif tab == "approval" %}Create the content before sending it for review.
-                {% elif tab == "discussion" %}Create the content to start a discussion.
-                {% elif tab == "publish" %}Create the content and prepare an output before publishing.
-                {% elif tab == "history" %}History starts when the content is created.{% endif %}
-            </p>
-            {% endif %}
-        </section>
-        {% endfor %}
         <div class="actions">
             <button type="submit" class="btn-primary">Create content</button>
             <a class="btn-link" href="{{ board_url }}">Cancel</a>
         </div>
     </form>
+    {# P2-B51 (JRC-66): opening a greyed section starts a draft and shows the matching detail panel. #}
+    {% include "jrc_production/_section_tabs.html" with new_sections=True %}
+    <p class="mt-3 text-sm text-stone-500">Open a section to start a draft. You can finish it or cancel it later.</p>
 </div>
 {% endblock %}
 {% block extra_js %}

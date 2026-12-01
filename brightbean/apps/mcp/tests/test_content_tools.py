@@ -660,3 +660,15 @@ def test_mcp_version_comments_metadata_snapshot_and_role_downgrade(owner, owner_
     OrgMembership.objects.filter(user=user, organization=workspace.organization).update(org_role="member")
     assert _result(_call(owner_client, "jrc_list_comments", {"post_id": str(post.pk)})) == []
     assert "error" in _call(owner_client, "jrc_get_comment_version", args)
+
+
+@pytest.mark.django_db
+def test_pending_content_stays_out_of_mcp_lists_and_details(owner_client, owner):
+    from apps.jrc_production.models import PostProduction
+
+    _, _, _, _, post, _ = owner
+    PostProduction.objects.create(post=post, pending_creation=True)
+    listed = _result(_call(owner_client, "list_posts", {}))
+    assert str(post.pk) not in json.dumps(listed)
+    fetched = _call(owner_client, "jrc_get_concept", {"post_id": str(post.pk)})
+    assert fetched["error"]["data"]["status"] == 404

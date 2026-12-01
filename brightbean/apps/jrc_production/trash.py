@@ -5,6 +5,7 @@ from django.db import models, transaction
 from django.utils import timezone
 
 from apps.calendar.models import QueueEntry
+from apps.composer.managers import is_pending_content
 from apps.composer.models import PlatformPost, Post
 from apps.members.access import effective_workspace_membership
 from apps.members.permissions import (
@@ -17,7 +18,7 @@ from apps.members.permissions import (
 )
 
 from .models import VideoDeletionRequest
-from .services import content_membership
+from .services import can_create_content, content_membership, require_created
 
 
 class TrashReadOnly(PermissionDenied):
@@ -47,6 +48,7 @@ def delete_remote_video(asset_id, *, api=None):
 def trash_content(post, user):
     """Move the content to Trash and return it with whether a saved date was cleared."""
     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
+    require_created(post)
     membership = content_membership(post.workspace, user)
     if not can_move_to_trash(None, membership):
         raise TrashReadOnly("You can view Trash but cannot move content to it.")
@@ -54,6 +56,22 @@ def trash_content(post, user):
     blocker = content_delete_blocker(membership, post, copies, move_to_trash=True)
     if blocker:
         raise PermissionDenied(blocker)
+    return _trash_locked_content(post, user, copies)
+
+
+def discard_content_draft(post, user, membership):
+    """Cancel the author's pending creation under its lifecycle lock, using recoverable Trash."""
+    if not is_pending_content(post) or post.author_id != user.pk or not can_create_content(membership):
+        raise PermissionDenied("You cannot cancel this content draft.")
+    copies = list(post.platform_posts.select_for_update().order_by("pk"))
+    production = post.jrc_production
+    production.pending_creation = False
+    production.pending_stage = ""
+    production.save(update_fields=["pending_creation", "pending_stage"])
+    return _trash_locked_content(post, user, copies)
+
+
+def _trash_locked_content(post, user, copies):
     if any(copy.status == "publishing" for copy in copies):
         raise ValidationError("This content is publishing. Wait until publishing finishes before moving it to Trash.")
     clears_date = post.scheduled_at is not None or any(copy.scheduled_at is not None for copy in copies)

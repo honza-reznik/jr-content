@@ -7,6 +7,7 @@ Read-only helpers. Each decision goes through ``services.decide_output`` or
 from django.db import transaction
 
 from apps.approvals.models import ApprovalAction
+from apps.composer.managers import is_pending_content
 from apps.members.permissions import client_approval_required, decides_for_client
 
 from .detail_navigation import selected_output, tab_query
@@ -139,7 +140,7 @@ def opening_approval_output(outputs, membership, key):
     return str(outputs[0].pk) if outputs else ""
 
 
-def _output_panel(post, user, membership, output, return_to, thumbnail, revision):
+def _output_panel(post, user, membership, output, return_to, thumbnail, revision, *, pending):
     """Show the media and caption this output uses for publication."""
     from apps.jrc_video.presentation import content_outputs
     from apps.publisher.media import ordered_attachments, publishing_artwork, publishing_attachments
@@ -166,10 +167,10 @@ def _output_panel(post, user, membership, output, return_to, thumbnail, revision
         "thumbnail": thumbnail if output.is_manual_output else None,
         "revision": revision,
         "status_text": status_text(post, membership, statuses),
-        "can_approve": may_decide_output(output, membership, approving=True),
-        "can_request_changes": may_decide_output(output, membership, requesting_changes=True),
-        "can_resubmit": may_resubmit_output(output, membership),
-        "on_behalf": approves_on_behalf(post, membership, statuses),
+        "can_approve": not pending and may_decide_output(output, membership, approving=True),
+        "can_request_changes": not pending and may_decide_output(output, membership, requesting_changes=True),
+        "can_resubmit": not pending and may_resubmit_output(output, membership),
+        "on_behalf": not pending and approves_on_behalf(post, membership, statuses),
     }
 
 
@@ -178,14 +179,15 @@ def approval_context(post, user, membership, output_key, *, can_view_internal_no
     """Everything the Approval tab shows (P2-B49, JRC-89): per output what goes out and its decision, and
     "Approve all" for the outputs waiting for this member's approval."""
     post, outputs = lock_review_outputs(post)
+    pending = is_pending_content(post)
     outputs.sort(key=lambda output: output.output_sort_key)
     selected = selected_output(outputs, opening_approval_output(outputs, membership, output_key))
     statuses = {output.status for output in outputs}
-    waiting = [output for output in outputs if may_decide_output(output, membership, approving=True)]
+    waiting = [output for output in outputs if not pending and may_decide_output(output, membership, approving=True)]
     changes_only = [
         output
         for output in outputs
-        if output not in waiting and may_decide_output(output, membership, requesting_changes=True)
+        if not pending and output not in waiting and may_decide_output(output, membership, requesting_changes=True)
     ]
     thumbnails = approval_thumbnails(outputs)
     revision_targets = [*waiting, selected] if selected in changes_only else waiting
@@ -202,7 +204,14 @@ def approval_context(post, user, membership, output_key, *, can_view_internal_no
         overall = status_text(post, membership, statuses)
     panel = (
         _output_panel(
-            post, user, membership, selected, return_to, thumbnails.get(selected.pk), revisions.get(selected.pk)
+            post,
+            user,
+            membership,
+            selected,
+            return_to,
+            thumbnails.get(selected.pk),
+            revisions.get(selected.pk),
+            pending=pending,
         )
         if selected
         else None

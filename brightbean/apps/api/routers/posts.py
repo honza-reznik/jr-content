@@ -40,7 +40,7 @@ from apps.api.schemas import (
     ScheduleRequest,
     UpdatePostRequest,
 )
-from apps.composer.managers import prefetch_labeled_outputs
+from apps.composer.managers import pending_content, prefetch_labeled_outputs
 from apps.composer.models import PlatformPost, Post
 from apps.composer.services import (
     copies_to_schedule,
@@ -156,7 +156,7 @@ def _get_workspace_post(request: HttpRequest, post_id: uuid.UUID, *, for_write=F
     IDs to a partial-scope bearer.
     """
     post = get_object_or_404(
-        Post.objects.prefetch_related(prefetch_labeled_outputs()),
+        Post.objects.exclude(pending_content()).prefetch_related(prefetch_labeled_outputs()),
         id=post_id,
         workspace_id=request.api_key.workspace_id,  # type: ignore[attr-defined]
     )

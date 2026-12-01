@@ -696,8 +696,12 @@ def complete(client, workspace, post, info):
     )
 
 
-def test_refused_content_is_a_clear_message_and_leaves_no_version(client, ff, workspace, user, setup):
-    """FreeFrame checked the bytes (not the extension), discarded the version and answered 422."""
+@pytest.mark.parametrize("pending", [False, True])
+def test_refused_content_is_a_clear_message_and_leaves_no_version(client, ff, workspace, user, setup, pending):
+    """FreeFrame discarded the refused version, including during pending creation."""
+    if pending:
+        setup.jrc_production.pending_creation = True
+        setup.jrc_production.save(update_fields=["pending_creation"])
     client.force_login(user)
     info = started(client, workspace, setup)
     asset = str(VideoVersion.objects.get().video.ff_asset_id)

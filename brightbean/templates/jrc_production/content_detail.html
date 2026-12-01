@@ -25,13 +25,20 @@
 </dialog>
 {% endif %}
 <div class="mx-auto w-full max-w-5xl pb-8">
+    {% if new_draft %}
+    {# P2-B51: leaving preserves a draft; Cancel explicitly moves it to Trash. #}
+    <a href="{{ board_url }}" class="inline-flex items-center gap-2 text-sm font-medium text-stone-500 hover:text-stone-800 mb-5" data-new-leave>
+        <span aria-hidden="true">←</span> Content board
+    </a>
+    {% else %}
     <a href="{{ return_to|default:board_url }}" class="inline-flex items-center gap-2 text-sm font-medium text-stone-500 hover:text-stone-800 mb-5" data-detail-back data-return-to="{{ return_to }}">
         <span aria-hidden="true">←</span> Back
     </a>
+    {% endif %}
     <header class="rounded-2xl border border-stone-200 bg-white p-4 sm:p-6 shadow-sm" style="border-top:5px solid {{ workspace.accent_color }}">
         <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div class="min-w-0">
-                <p class="text-xs font-semibold uppercase tracking-wide text-stone-400">{{ workspace.name }} · Content</p>
+                <p class="text-xs font-semibold uppercase tracking-wide text-stone-400">{{ workspace.name }} · {% if new_draft %}New content{% else %}Content{% endif %}</p>
                 <h1 class="mt-2 break-words text-2xl sm:text-3xl font-semibold tracking-tight text-stone-900" data-content-heading>{% if can_rename %}<button type="button" data-rename-start title="Rename content" class="content-title-button">{{ post.title|default:"Untitled content" }}</button>{% else %}{{ post.title|default:"Untitled content" }}{% endif %}</h1>
                 {% if can_rename %}
                 <form id="content-rename" data-inline-rename data-workspace-name="{{ workspace.name }}" hidden action="{% url 'jrc_production:rename' workspace_id=workspace.id post_id=post.id %}">{% csrf_token %}
@@ -40,8 +47,8 @@
                 </form>
                 {% endif %}
                 <p role="status" aria-live="polite" data-detail-status class="mt-2 text-sm text-stone-500"></p>
-                <p class="content-created mt-2 text-sm text-stone-500">Created {{ post.created_at|date:"M j, Y" }}{% if post.author %} by {{ post.author.display_name }}{% endif %}</p>
-                {% if can_delete %}
+                {% if not new_draft %}<p class="content-created mt-2 text-sm text-stone-500">Created {{ post.created_at|date:"M j, Y" }}{% if post.author %} by {{ post.author.display_name }}{% endif %}</p>{% endif %}
+                {% if can_delete and not new_draft %}
                 <form id="content-delete" class="mt-2" method="post" action="{% url 'composer:post_delete' workspace_id=workspace.id post_id=post.id %}" data-title="{{ post.title|default:'Untitled content' }}">{% csrf_token %}
                     <input type="hidden" name="landing" value="board">
                     <button type="submit" class="content-delete-button text-sm font-medium text-red-700 underline-offset-2 hover:underline">Move to Trash</button>
@@ -79,9 +86,25 @@
         </div>
     </header>
 
+    {% if new_draft %}
+    <p class="mt-4 text-sm text-stone-600">You can resume this draft from New content. Create it before approval or publication.</p>
+    {% endif %}
     {% include "jrc_production/_section_tabs.html" %}
 
     <div id="content-panel" data-content-panel>{% include "jrc_production/_detail_panel.html" %}</div>
+    {% if new_draft %}
+    {# P2-B51 (JRC-66): the content exists so its sections work; Create content keeps it, Cancel removes it. #}
+    <div class="jrc-new-actions" data-new-actions>
+        <form method="post" action="{% url 'jrc_production:finish_new_content' workspace_id=workspace.id post_id=post.id %}" data-new-finish>{% csrf_token %}
+            <input type="hidden" name="tab" value="{{ active_tab }}" data-new-tab>
+            <button type="submit" class="jrc-new-create">Create content</button>
+        </form>
+        <form method="post" action="{% url 'jrc_production:discard_new_content' workspace_id=workspace.id post_id=post.id %}" data-new-discard>{% csrf_token %}
+            <button type="submit" class="jrc-new-cancel">Cancel</button>
+        </form>
+        <p class="text-sm text-red-700" role="alert" data-new-error hidden></p>
+    </div>
+    {% endif %}
     {% if stage_moves %}{% include "jrc_production/_stage_move_dialog.html" %}{% endif %}
 </div>
 {% endblock %}
@@ -90,6 +113,7 @@
 <script src="{% static 'jrc_production/detail-edit.js' %}" nonce="{{ request.csp_nonce }}"></script>
 <script src="{% static 'jrc_production/content-tabs.js' %}" nonce="{{ request.csp_nonce }}"></script>
 <script src="{% static 'jrc_production/channel-tags.js' %}" nonce="{{ request.csp_nonce }}"></script>
+{% if new_draft %}<script src="{% static 'jrc_production/new-content.js' %}" nonce="{{ request.csp_nonce }}"></script>{% endif %}
 <script nonce="{{ request.csp_nonce }}">
 // P2-B03: Delete (formerly in the old composer) uses the composer's endpoint and its one deletion rule.
 const deleteForm = document.getElementById('content-delete');

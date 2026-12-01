@@ -183,9 +183,14 @@ class _FakeRedis:
         self.hashes.setdefault(name, {})[key] = value
 
 
-def _drive(failure, retries=0):
+def _drive(failure, retries=0, *, pending=False):
     """Run the real process_asset with `failure` raised by the video pipeline."""
-    asset = SimpleNamespace(id=uuid.uuid4(), project_id=uuid.uuid4(), asset_type=AssetType.video)
+    asset = SimpleNamespace(
+        id=uuid.uuid4(),
+        project_id=uuid.uuid4(),
+        asset_type=AssetType.video,
+        jrc_pending_creation=pending,
+    )
     version = SimpleNamespace(id=uuid.uuid4(), processing_status=ProcessingStatus.uploading)
     media_file = SimpleNamespace(version_id=version.id, s3_key_raw="raw/x")
     db = MagicMock()
@@ -220,12 +225,13 @@ def _drive(failure, retries=0):
     UnreadableSource("Transcode failed: x: Invalid data found when processing input"),
     subprocess.CalledProcessError(1, ["ffmpeg"], stderr=b"in.img: Invalid data found when processing input"),
 ])
-def test_unusable_media_fails_on_the_first_attempt_without_a_retry(failure):
-    r = _drive(failure)
+@pytest.mark.parametrize("pending", [False, True])
+def test_unusable_media_fails_on_the_first_attempt_without_a_retry(failure, pending):
+    r = _drive(failure, pending=pending)
     assert r.outcome == "returned"
     assert r.retries == 0
     assert r.version.processing_status == ProcessingStatus.failed
-    assert r.published == ["transcode_failed"]
+    assert r.published == ([] if pending else ["transcode_failed"])
 
 
 @pytest.mark.parametrize("failure", [

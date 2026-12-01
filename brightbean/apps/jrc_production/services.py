@@ -10,6 +10,7 @@ from django.utils import timezone
 from apps.approvals import services as approvals
 from apps.approvals.edits import reviewed_content
 from apps.approvals.models import PostComment
+from apps.composer.managers import is_pending_content
 from apps.composer.models import PlatformPost, Post
 from apps.composer.services import (
     children_are_locked,
@@ -207,6 +208,7 @@ def create_content(
     publish_at=None,
     script="",
     shotlist=(),
+    pending=False,
 ):
     """Create content with only explicitly selected enabled outputs (none by default).
 
@@ -250,11 +252,18 @@ def create_content(
         author=user,
         caption="",
         social_accounts=[],
-        proposed_publish_at=None if stage == PipelineStage.READY else publish_at,
+        proposed_publish_at=None if stage == PipelineStage.READY and not pending else publish_at,
     )
+    production = PostProduction.objects.create(
+        post=post,
+        stage=stage if pending and stage in ProductionStage.values else ProductionStage.IDEA,
+        stage_changed_by=user,
+        pending_creation=pending,
+        pending_stage=stage if pending and stage not in ProductionStage.values else "",
+    )
+    post.jrc_production = production
     for account, output_format in outputs:
         add_platform_post(post, account, output_format=output_format)
-    PostProduction.objects.create(post=post, stage_changed_by=user)
     if description:
         from apps.jrc_texts.services import create_initial_concept
 
@@ -267,7 +276,7 @@ def create_content(
         from .shotlist import add_initial_items
 
         add_initial_items(post, user, shotlist)
-    if stage != ProductionStage.IDEA:
+    if not pending and stage != ProductionStage.IDEA:
         try:
             post = move_content(
                 post,
@@ -795,6 +804,11 @@ def posting_slot_blocker(child, membership):
     return ""
 
 
+def require_created(post):
+    if is_pending_content(post):
+        raise PermissionDenied("Create the content first.")
+
+
 @transaction.atomic
 def request_content_changes(post, user, comment, *, expected_stage):
     """Send content in review back to the team with a required comment (F7-B02).
@@ -804,6 +818,7 @@ def request_content_changes(post, user, comment, *, expected_stage):
     stage stays Review until the team resubmits.
     """
     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
+    require_created(post)
     membership = content_membership(post.workspace, user)
     children = list(post.platform_posts.select_for_update(of=("self",)).order_by("pk"))
     if pipeline_stage(post) != expected_stage:
@@ -911,6 +926,7 @@ def approval_revisions(post, outputs, thumbnails):
 
 def _lock_for_decision(post, user, permission="approve_posts"):
     post, children = lock_review_outputs(post)
+    require_created(post)
     membership = content_membership(post.workspace, user)
     if not membership.effective_permissions.get(permission, False) or membership.workspace_role == "viewer":
         if permission == "request_changes":
@@ -1027,6 +1043,7 @@ def may_resubmit_output(output, membership):
 def resubmit_output(post, platform_post_id, user, *, expected_status):
     """Send one draft or returned output to review and record the appropriate action."""
     post, outputs = lock_review_outputs(post)
+    require_created(post)
     membership = content_membership(post.workspace, user)
     output = next((child for child in outputs if str(child.pk) == str(platform_post_id)), None)
     if output is None:
@@ -1048,6 +1065,7 @@ def resubmit_output(post, platform_post_id, user, *, expected_status):
 def move_content(post, stage, user, *, expected_stage, scheduled_at=None, comment=""):
     """Serialize changes, authorize the actor and delegate editorial decisions to Brightbean."""
     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
+    require_created(post)
     membership = content_membership(post.workspace, user)
     # Copies by primary key after their content: the publisher's lock order (P1-B37).
     children = list(
@@ -1121,6 +1139,7 @@ def set_publication_date(post, platform_post_id, user, scheduled_at=None, *, que
     if queue is not None:
         _lock_channel(queue)
     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
+    require_created(post)
     membership = content_membership(post.workspace, user)
     if not can_schedule(membership):
         raise PermissionDenied("You cannot schedule content.")
@@ -1182,6 +1201,7 @@ def mark_published_manually(post, platform_post_id, user, *, post_url=""):
     from apps.calendar.services import queue_entries_of
 
     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
+    require_created(post)
     membership = content_membership(post.workspace, user)
     if not can_publish_directly(membership):
         raise PermissionDenied("You cannot mark content as published.")

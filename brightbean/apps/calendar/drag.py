@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from django.db.models import Case, When
 from django.db.models.functions import Coalesce
 
+from apps.composer.managers import is_pending_content
 from apps.composer.models import PlatformPost
 from apps.composer.output_formats import is_custom_format
 from apps.members.permissions import (
@@ -31,6 +32,8 @@ def drop_refusal(pp, membership, *, date_only=False):
     The calendar changes dates without releasing an output. An explicit schedule/retry
     action uses the approval gate. Its endpoint checks planning rights and publication requirements.
     """
+    if is_pending_content(pp.post):
+        return 404, "Output not found."
     changes_existing = pp.publication_timing.at is not None and pp.status != PlatformPost.Status.FAILED
     if (date_only or changes_existing) and not can_change_dates(membership, pp.post, output=True):
         return 403, "You do not have permission to change this output's publication date."

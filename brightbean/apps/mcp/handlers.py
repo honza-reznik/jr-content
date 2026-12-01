@@ -26,7 +26,7 @@ from apps.analytics.api_builders import build_account_analytics, build_post_anal
 from apps.api.limits import check_platform_quota
 from apps.api.pagination import decode_offset_cursor, encode_offset_cursor
 from apps.api.schemas import PostResponse
-from apps.composer.managers import prefetch_labeled_outputs
+from apps.composer.managers import pending_content, prefetch_labeled_outputs
 from apps.composer.models import PlatformPost, Post
 from apps.composer.services import copies_to_schedule, create_post, lock_copies, transition_platform_post
 from apps.inbox.models import InboxMessage, InboxReply
@@ -177,7 +177,8 @@ def _visible_posts_qs(api_key):
         return Post.objects.none()
     children = PlatformPost.objects.filter(post_id=OuterRef("pk"))
     return (
-        Post.objects.filter(workspace_id=api_key.workspace_id)
+        Post.objects.exclude(pending_content())
+        .filter(workspace_id=api_key.workspace_id)
         .filter(Exists(children))
         .exclude(Exists(children.exclude(social_account_id__in=allowed)))
     )
@@ -270,7 +271,12 @@ def _change_output(args: dict, context: dict[str, Any]) -> dict:
     post_id = _parse_uuid(args["post_id"], "post_id")
     try:
         with transaction.atomic():
-            post = Post.objects.select_for_update().filter(pk=post_id, workspace_id=api_key.workspace_id).first()
+            post = (
+                Post.objects.exclude(pending_content())
+                .select_for_update(of=("self",))
+                .filter(pk=post_id, workspace_id=api_key.workspace_id)
+                .first()
+            )
             allowed = {account.pk for account in api_key.social_accounts.all()}
             if post is None or not allowed or post.platform_posts.exclude(social_account_id__in=allowed).exists():
                 raise _content_error("Post not found", 404)

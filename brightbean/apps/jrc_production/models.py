@@ -85,6 +85,10 @@ class PostProduction(models.Model):
     stage = models.CharField(max_length=20, choices=ProductionStage.choices, default=ProductionStage.IDEA)
     stage_changed_at = models.DateTimeField(default=timezone.now)
     stage_changed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)
+    # P2-B51 (JRC-66): started by opening a section of the New content page, not confirmed with
+    # "Create content" yet; "Cancel" archives it in Trash.
+    pending_creation = models.BooleanField(default=False)
+    pending_stage = models.CharField(max_length=20, choices=PipelineStage.choices, blank=True, default="")
 
     class Meta:
         constraints = [

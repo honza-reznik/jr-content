@@ -10,6 +10,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
+from apps.composer.managers import is_pending_content
 from apps.members.access import effective_workspace_membership
 from apps.members.models import WorkspaceMembership
 from apps.members.permissions import can_comment, can_moderate_comments
@@ -42,7 +43,7 @@ def _within_account_scope(comment, allowed_account_ids):
 
 def can_view_comment(comment, user, *, allowed_account_ids=None):
     """Require access to both the comment and every enclosing thread."""
-    if comment.post.trashed_at is not None:
+    if comment.post.trashed_at is not None or (is_pending_content(comment.post) and comment.post.author_id != user.pk):
         return False
     workspace = comment.post.workspace
     membership = effective_workspace_membership(user, workspace)
@@ -117,7 +118,7 @@ def create_comment(
         raise ValueError("Attachment exceeds 5MB limit.")
 
     membership = effective_workspace_membership(author, post.workspace)
-    if not can_comment(membership):
+    if not can_comment(membership) or (is_pending_content(post) and post.author_id != author.pk):
         raise PermissionError("You cannot comment in this workspace.")
     is_client = membership.workspace_role in (
         WorkspaceMembership.WorkspaceRole.CLIENT,
@@ -216,23 +217,22 @@ def create_comment(
         raise ValueError("This version changed. Reload the text before commenting.")
     comment.save()
 
-    if membership.workspace_role == WorkspaceMembership.WorkspaceRole.CLIENT:
+    notify_saved_comment(comment)
+    return comment
+
+
+def notify_saved_comment(comment):
+    post, author = comment.post, comment.author
+    if not author or is_pending_content(post):
+        return
+    membership = effective_workspace_membership(author, post.workspace)
+    if membership and membership.workspace_role == WorkspaceMembership.WorkspaceRole.CLIENT:
         from apps.jrc_production.notifications import notify_client_comment
 
-        notify_client_comment(
-            post,
-            author,
-            tab=section_key(comment)[0],
-            action_url=comment_url(comment),
-        )
-
-    # Parse @mentions and notify
-    workspace = post.workspace
-    mentions = MENTION_REGEX.findall(body)
+        notify_client_comment(post, author, tab=section_key(comment)[0], action_url=comment_url(comment))
+    mentions = MENTION_REGEX.findall(comment.body)
     if mentions:
-        _notify_mentions(mentions, post, author, workspace, body, visibility, comment)
-
-    return comment
+        _notify_mentions(mentions, post, author, post.workspace, comment.body, comment.visibility, comment)
 
 
 def update_comment(comment_id, user, body, *, workspace=None):
