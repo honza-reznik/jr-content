@@ -12,9 +12,11 @@ from typing import NamedTuple
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Max
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
 from apps.approvals.edits import return_edited_to_review, reviewed_content
+from apps.composer.managers import is_pending_content
 from apps.composer.models import PlatformPost, Post
 from apps.jrc_production.detail_navigation import channel_enabled, ordered_outputs
 from apps.jrc_production.notifications import notify_text_version
@@ -64,6 +66,8 @@ def script_output_sections(post, *, include_trashed=False):
 
 
 def _authorize(document, user, *, write=False):
+    if is_pending_content(document.post) and document.post.author_id != user.pk:
+        raise PermissionDenied("You cannot open this text.")
     if document.post.trashed_at is not None:
         raise PermissionDenied("This content is in Trash. Restore it before opening its texts.")
     if document.platform_post_id and not PlatformPost.objects.filter(pk=document.platform_post_id).exists():
@@ -95,6 +99,8 @@ def can_recover_orphan(draft, user):
 def _document(document_id, user, *, write=False):
     query = TextDocument.objects.select_related("post__workspace", "platform_post")
     if write:
+        post_id = TextDocument.objects.values_list("post_id", flat=True).get(pk=document_id)
+        get_object_or_404(Post.objects.select_for_update(), pk=post_id)
         query = query.select_for_update(of=("self",))
     document = query.get(pk=document_id)
     _authorize(document, user, write=write)
@@ -130,7 +136,7 @@ def create_document(
     initial_draft=False,
     output_headings=None,
 ):
-    post = Post.objects.select_for_update().select_related("workspace").get(pk=post_id)
+    post = get_object_or_404(Post.objects.select_for_update().select_related("workspace"), pk=post_id)
     # Authorize before validating any channel-specific data.
     probe = TextDocument(post=post)
     _authorize(probe, user, write=True)
@@ -449,7 +455,7 @@ def save_caption(post_id, platform_post_id, user, text, *, base_version_id=None,
     whose caption changed goes back to review where the approval mode requires it, a planned one out
     of the plan (P-025, P1-B36, P1-B37); ``.returned`` names those copies.
     """
-    post = Post.objects.select_for_update().select_related("workspace").get(pk=post_id)
+    post = get_object_or_404(Post.objects.select_for_update().select_related("workspace"), pk=post_id)
     _authorize(TextDocument(post=post), user, write=True)
     # The snapshot locks all copies in the publisher's order before this one is read (P1-B37).
     before = reviewed_content(post)
@@ -523,7 +529,7 @@ def copy_concept_to_script(post_id, user, *, source="editor"):
     script draft (``ConflictError``), saved versions stay as they are. Copying a text the
     script already has creates no version. Returns ``(version, changed)``.
     """
-    post = Post.objects.select_for_update().select_related("workspace").get(pk=post_id)
+    post = get_object_or_404(Post.objects.select_for_update().select_related("workspace"), pk=post_id)
     _authorize(TextDocument(post=post), user, write=True)
     concept = (
         TextVersion.objects.filter(
@@ -670,7 +676,7 @@ def autosave_text(post_id, user, *, kind, content, base_version_id, revision, de
     """
     if kind not in (TextDocument.Kind.SCRIPT, TextDocument.Kind.CONCEPT):
         raise ValidationError("Choose a valid text.")
-    post = Post.objects.select_for_update().select_related("workspace").get(pk=post_id)
+    post = get_object_or_404(Post.objects.select_for_update().select_related("workspace"), pk=post_id)
     _authorize(TextDocument(post=post), user, write=True)
     device = clean_device(device)
     content, text = normalize_content(content=content)
@@ -705,7 +711,7 @@ def autosave_caption(post_id, platform_post_id, user, text, *, base_version_id, 
     Every change, also one written into an open version, is checked against the approval mode:
     a copy carrying an approval goes back to review whenever what it would publish changed.
     """
-    post = Post.objects.select_for_update().select_related("workspace").get(pk=post_id)
+    post = get_object_or_404(Post.objects.select_for_update().select_related("workspace"), pk=post_id)
     _authorize(TextDocument(post=post), user, write=True)
     device = clean_device(device)
     if not isinstance(text, str):
@@ -832,7 +838,7 @@ def _action_version(version_id, user, *, action):
         )
     except TextVersion.DoesNotExist as exc:
         raise ConflictError("This version no longer exists. Reload the text.") from exc
-    Post.objects.select_for_update().get(pk=post_id)
+    get_object_or_404(Post.objects.select_for_update(), pk=post_id)
     document = (
         TextDocument.objects.select_for_update(of=("self",))
         .select_related("post__workspace", "platform_post")

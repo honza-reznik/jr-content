@@ -241,7 +241,8 @@ def test_trash_uses_the_role_in_the_selected_workspace(client, draft, user, djan
 
 @pytest.mark.parametrize(
     "role,can_keep_schedule",
-    [("owner", True), ("editor", False), ("contributor", False), ("client", False)],
+    # P2-B49: the client holds the planning right (publish_directly) and keeps the date.
+    [("owner", True), ("editor", False), ("contributor", False), ("client", True)],
 )
 def test_restoring_planned_output_drops_saved_date_without_schedule_permission(
     draft, user, django_user_model, role, can_keep_schedule

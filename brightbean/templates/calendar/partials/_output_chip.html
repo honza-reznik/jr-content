@@ -36,7 +36,7 @@
             <span class="calendar-output-title">{{ title }}</span>
             <span class="calendar-stage-label" title="{{ pp.pipeline_stage_label }}">
                 {% if chip_layout == 'month' or chip_layout == 'week' %}
-                    {% if pp.pipeline_stage == 'ready' %}Ready{% elif pp.pipeline_stage == 'published' %}Published{% else %}{{ pp.pipeline_stage_label }}{% endif %}
+                    {% if pp.social_account_id %}{% if pp.pipeline_stage_label == "Published (manually)" %}Manual{% elif pp.pipeline_stage_label == "Published (automatically)" %}Auto{% else %}{{ pp.pipeline_stage_label }}{% endif %}{% elif pp.pipeline_stage == 'ready' %}Ready{% elif pp.pipeline_stage == 'published' %}Published{% else %}{{ pp.pipeline_stage_label }}{% endif %}
                 {% else %}
                     {{ pp.pipeline_stage_label }}
                 {% endif %}

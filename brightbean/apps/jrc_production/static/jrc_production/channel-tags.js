@@ -56,6 +56,7 @@
         }
         close();
         box.innerHTML = result.html;
+        document.dispatchEvent(new CustomEvent("jrc:target-date", { detail: result.target_date_html }));
         window.htmx?.process(box);
         updateTrashCount(result.trash_count);
         if (result.undo) {
@@ -81,6 +82,8 @@
     box.addEventListener("submit", async (event) => {
         const form = event.target.closest("form");
         if (!form || !box.contains(form)) return;
+        // P2-B48: an output's date is saved by the detail page itself, which reloads with the new date.
+        if (form.matches("[data-output-date-form]")) return;
         event.preventDefault();
         if (busy) return;
         const data = new FormData(form);
@@ -179,8 +182,28 @@
     box.addEventListener("click", (event) => {
         const option = event.target.closest("#channel-options [role=option]");
         if (option) { add(option); return; }
-        if (event.target.closest("#channel-options, .channel-tag-remove, .channel-tag-rename")) return;
+        if (event.target.closest("#channel-options, .channel-tag-remove, .channel-tag-rename, .channel-tag-date")) return;
         if (event.target.closest("[data-channel-field].is-editable")) open();
+    });
+    box.addEventListener("toggle", event => {
+        const picker = event.target;
+        if (!picker.matches(".channel-tag-date[open]")) return;
+        box.querySelectorAll(".channel-tag-date[open]").forEach(other => {
+            if (other !== picker) other.open = false;
+        });
+        picker.querySelector("input[type=datetime-local]")?.focus();
+    }, true);
+    box.addEventListener("keydown", event => {
+        const picker = event.target.closest(".channel-tag-date[open]");
+        if (event.key === "Escape" && picker) {
+            picker.open = false;
+            picker.querySelector("summary").focus();
+        }
+    });
+    document.addEventListener("click", event => {
+        box.querySelectorAll(".channel-tag-date[open]").forEach(picker => {
+            if (!picker.contains(event.target)) picker.open = false;
+        });
     });
     box.addEventListener("pointerover", event => {
         const option = event.target.closest("#channel-options [role=option]");
@@ -252,6 +275,7 @@
             if (!response.ok || response.redirected) return;
             const result = await response.json();
             box.innerHTML = result.html;
+            document.dispatchEvent(new CustomEvent("jrc:target-date", { detail: result.target_date_html }));
             window.htmx?.process(box);
             updateTrashCount(result.trash_count);
             // A text version changes the Trash count, but its editor already has the fresh

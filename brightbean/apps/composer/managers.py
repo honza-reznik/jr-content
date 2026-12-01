@@ -1,4 +1,21 @@
+from django.db.models import Q
+
 from apps.common.managers import WorkspaceScopedManager
+
+
+def pending_content(*, prefix=""):
+    """Match unpublished New content drafts across queries that join to their parent Post."""
+    return Q(**{f"{prefix}jrc_production__pending_creation": True})
+
+
+def visible_content(user, *, prefix=""):
+    """The normal visibility rule for draft-aware browser and media lookups."""
+    return ~pending_content(prefix=prefix) | Q(**{f"{prefix}author_id": user.pk})
+
+
+def is_pending_content(post):
+    production = getattr(post, "jrc_production", None)
+    return production is not None and production.pending_creation
 
 
 def with_output_siblings(queryset):

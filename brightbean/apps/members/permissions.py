@@ -23,14 +23,22 @@ def is_client(membership):
 
 
 def can_schedule(membership):
-    """Allow scheduling, queueing or immediate publication on team paths, including REST and MCP.
+    """Allow scheduling or immediate publication on every path, including REST and MCP.
 
-    The approval workflow decides whether the output itself may go out (``release_blocker``).
-    A date-only calendar or detail edit uses ``can_change_dates``.
+    The one planning right is the ``publish_directly`` permission of the member's role; a viewer never
+    plans. P2-B49 (JRC-78): the built-in client role holds it as well, so the client plans like the
+    team (before, the client role was refused here by name). The approval workflow decides whether the
+    output itself may go out (``release_blocker``). A date-only calendar or detail edit uses
+    ``can_change_dates``.
     """
-    if not _active_workspace_member(membership) or getattr(membership, "workspace_role", None) in {"client", "viewer"}:
+    if not _active_workspace_member(membership) or getattr(membership, "workspace_role", None) == "viewer":
         return False
     return bool(membership.effective_permissions.get("publish_directly", False))
+
+
+def can_manage_queues(membership):
+    """Publishing queues configure a whole channel's schedule."""
+    return can_schedule(membership) and membership.effective_permissions.get("manage_social_accounts", False)
 
 
 def can_change_dates(membership, post, *, output=False):
@@ -149,10 +157,10 @@ UNSCHEDULE_REFUSAL = (
 
 
 def can_publish_directly(membership):
-    """Whether this workspace member may mark content as published and download final videos.
+    """Whether this workspace member may mark content as published and download the final files.
 
-    Wider than ``can_schedule``: the client also marks manual publications and downloads the final
-    files (JR rule since F5-B07), but never plans them.
+    This uses the effective ``mark_published`` grant. Scheduling and bypassing approval use
+    the separate ``publish_directly`` grant.
     """
     return bool(
         _active_workspace_member(membership)
@@ -223,24 +231,27 @@ def approval_requirement_text(workspace):
     return ""
 
 
-def release_blocker(workspace, status):
+def release_blocker(workspace, status, membership=None):
     """Why a channel copy in ``status`` may not go out yet because of the approval workflow, or "".
 
     "Go out" means being scheduled, published (also marked as published manually) or having its
     final video and thumbnail downloaded. Copies that already went out (scheduled, publishing,
     published, failed) and approved copies are never blocked by the workflow; a draft only when the
-    mode requires approval. Other conditions (publishing rights, caption, final video, channel kind)
-    are checked by the caller.
+    mode requires approval and the acting ``membership`` may not publish directly. P2-B49 (JRC-78):
+    the member's effective ``publish_directly`` grant lets a draft go out without approval. Copies
+    in review, sent back, rejected or on hold stay where they are for everybody: the
+    review decides them (or the team takes them back to Editing). Other conditions (publishing rights,
+    caption, final video, channel kind) are checked by the caller.
     """
     if status == "draft":
-        if approval_required(workspace):
+        if approval_required(workspace) and not can_schedule(membership):
             return f"It needs {approval_requirement_text(workspace)} first."
         return ""
     return _RELEASE_BLOCKED_BY_STATUS.get(status, "")
 
 
-def can_release(workspace, status):
-    return not release_blocker(workspace, status)
+def can_release(workspace, status, membership=None):
+    return not release_blocker(workspace, status, membership)
 
 
 def approves_for_client(membership):

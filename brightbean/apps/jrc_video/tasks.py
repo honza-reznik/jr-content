@@ -31,9 +31,11 @@ def refresh_video_statuses():
     """F5-B08: conversion states reach Brightbean without anybody keeping the Video tab open."""
     if not getattr(settings, "JRC_FF_SYNC_ENABLED", False):
         return
+    from .services import release_draft_videos
     from .uploads import refresh_all_unfinished
 
     try:
+        release_draft_videos()
         refresh_all_unfinished()
     except Exception:  # noqa: BLE001 - keep the recurring job alive during an outage
         logger.warning("Video status refresh failed; retrying on the next worker cycle.", exc_info=True)

@@ -541,7 +541,8 @@ def test_set_date_persists_freeframe_video_and_preserves_other_channels(client, 
     assert client.get(detail, {"tab": "publish"}).context["publish_channels"][0]["scheduled_at"] is not None
 
 
-@pytest.mark.parametrize("role", ["editor", "client", "viewer"])
+# P2-B49 (JRC-78): the client plans too (test_approval_outputs); editor and viewer do not.
+@pytest.mark.parametrize("role", ["editor", "viewer"])
 def test_set_date_uses_scheduling_permission(client, workspace, user, post, role):
     variant = approved_post(post)
     WorkspaceMembership.objects.filter(workspace=workspace, user=user).update(workspace_role=role)
@@ -573,9 +574,10 @@ def test_set_date_rejects_invalid_past_or_dst_ambiguous_time(client, workspace, 
     assert variant.scheduled_at is None
 
 
-@pytest.mark.parametrize("state", ["draft", "pending_review", "pending_client", "published"])
+@pytest.mark.parametrize("state", ["pending_review", "pending_client", "changes_requested", "published"])
 def test_set_date_rejects_unapproved_or_published_copy(client, workspace, user, post, state):
     # P1-B27: in "No approvals" / "Optional" a draft may be planned (test_approval_modes); here approval is required.
+    # P2-B49: the owner publishes directly, so a draft is planned too; an output waiting for a decision is not.
     workspace.approval_workflow_mode = "required_internal_and_client"
     workspace.save(update_fields=["approval_workflow_mode"])
     variant = post.platform_posts.get()

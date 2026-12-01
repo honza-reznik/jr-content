@@ -1,10 +1,11 @@
 {% extends "base.html" %}
 {% comment %}JR Content: přidáno 2026-11-14 (blok P2-B13), AGPL-3.0. Nástěnka admin přehledu: obsah všech klientů organizace
 podle fáze, filtr klienta, barva a název klienta na kartě. Jen ke čtení.{% endcomment %}
-{% load tz %}
+{% load static tz %}
 {% block title %}Admin overview · JR Content{% endblock %}
 {% block page_header %}{% include "jrc_production/_overview_header.html" %}{% endblock %}
 {% block extra_head %}
+<link rel="stylesheet" href="{% static 'jrc_production/board-dates.css' %}">
 <style>
   .ov-page { color:#292524; font-size:14px; min-width:0; display:flex; flex-direction:column; flex:1 0 auto; }
   .ov-tools { display:flex; flex-wrap:wrap; align-items:flex-end; gap:10px 14px; margin-bottom:10px; }
@@ -81,7 +82,7 @@ podle fáze, filtr klienta, barva a název klienta na kartě. Jen ke čtení.{% 
           <h3><a href="{% url 'jrc_production:overview_content' post_id=post.id %}">{{ post.title|default:"Untitled content" }}</a></h3>
           <div class="ov-meta">
             {% for channel in card.channels %}<span class="ov-channel" style="background:{{ channel.account.jrc_accent_color }};color:{{ channel.account.jrc_accent_text_color }}" title="{{ channel.name }} · {{ channel.formats|join:', ' }}">{% include "jrc_channels/icon.html" with account=channel.account %} <b>{{ channel.formats|join:", " }}</b> · {{ channel.name }}</span>{% empty %}<span>No channel</span>{% endfor %}
-            {% if card.date %}{% timezone post.workspace.effective_timezone %}<time datetime="{{ card.date|date:'c' }}" title="{{ card.date_label }} publication: {{ card.date|date:'M j, Y H:i T' }}">{% if card.date_label == "Proposed" %}Proposed {{ card.date|date:"M j" }}{% else %}{{ card.date|date:"M j, H:i" }}{% endif %}</time>{% endtimezone %}{% endif %}
+            {% include "jrc_production/_card_date.html" %}
             {% if post.shotlist_total %}<span>Shotlist {{ post.shotlist_done }}/{{ post.shotlist_total }}</span>{% endif %}
             {% if card.client_review %}<span class="ov-status">Awaiting client sign-off</span>{% endif %}
           </div>

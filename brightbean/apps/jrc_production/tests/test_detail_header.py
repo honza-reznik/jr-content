@@ -383,9 +383,11 @@ def test_the_field_offers_every_format_the_channel_offers_including_added_ones(c
     expected = [f"{channel.pk}:{value}" for value in channel_formats(channel)]
     expected += [f"{youtube.pk}:{value}" for value in channel_formats(youtube)]
     assert sorted(offered(page)) == sorted(expected)
-    # The tag shows the channel's logo, name and format, without the editorial status.
+    # The tag shows the channel's logo, name and format, and the output's own date and state.
     tag = re.search(r'<li class="channel-tag".*?</li>', page, re.S).group(0)
-    assert "Ella" in tag and "Reel" in tag and "Draft" not in tag
+    assert "Ella" in tag and "Reel" in tag
+    assert 'class="output-date-state output-date-state--draft"' in tag
+    assert '<span class="output-date-missing">No date</span> · Draft' in tag
     assert "Ella Instagram" not in tag
     # Grouped by channel, each group with its logo.
     assert re.search(r'role="group" aria-label="YouTube · Ella"', page)
@@ -545,7 +547,8 @@ def test_output_tabs_render_the_linked_output_only(client, user, workspace, post
         if name in {"caption", "publish", "thumbnails"}:
             assert f"output={second.pk}" in query
     assert f'action="?tab={tab}&amp;output={second.pk}"'.encode() in full_page.content
-    approval = client.get(detail(post, "approval"))
+    # P2-B49: Approval shows one output at a time too; its caption link keeps that output.
+    approval = client.get(detail(post), {"tab": "approval", "output": second.pk})
     assert f'href="?tab=caption&amp;output={second.pk}"'.encode() in approval.content
 
 

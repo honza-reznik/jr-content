@@ -127,10 +127,10 @@ def test_board_and_calendar_load_item_counts_in_bulk(client, output, setup, user
     from apps.composer.models import Post
 
     for index in range(12):
-        post = Post.objects.create(
-            workspace=setup.workspace, author=user, title=f"Bulk {index}", proposed_publish_at=timezone.now()
+        post = Post.objects.create(workspace=setup.workspace, author=user, title=f"Bulk {index}")
+        variant = PlatformPost.objects.create(
+            post=post, social_account=output.social_account, proposed_publish_at=timezone.now()
         )
-        variant = PlatformPost.objects.create(post=post, social_account=output.social_account)
         ContentItem.objects.create(platform_post=variant, kind="image", position=1)
         ContentItem.objects.create(platform_post=variant, kind="image", position=2)
         ContentItem.objects.create(platform_post=variant, kind="image", position=3, trashed_at=timezone.now())
@@ -626,8 +626,13 @@ def test_image_version_trash_hides_comments_and_restores_original_version(client
 
 
 def test_video_version_trash_obeys_roles_and_last_version_rule(client, output, setup, user):
-    from apps.jrc_production.approval import _video_summaries
     from apps.jrc_video.presentation import content_outputs
+
+    def content_item(membership=None):
+        # Content shows the latest finished version, independently of the final version for publication.
+        membership = membership or effective_workspace_membership(user, setup.workspace)
+        fresh = type(output).objects.get(pk=output.pk)  # a new request reads the items again
+        return content_outputs(setup, user, membership, outputs=[fresh], for_content=True)[0]["items"][0]
 
     asset = VideoAsset.objects.create(platform_post=output, ff_asset_id=uuid.uuid4())
     first, second = [
@@ -678,14 +683,14 @@ def test_video_version_trash_obeys_roles_and_last_version_rule(client, output, s
     assert asset.versions.get(pk=second.pk).ff_version_id == second.ff_version_id
 
     client.force_login(user)
-    assert _video_summaries(setup, [output])[0]["number"] == 2
+    assert content_item()["number"] == 2
     assert post_json(client, endpoint(first.pk), {"action": "latest"}).status_code == 200
     membership = effective_workspace_membership(user, setup.workspace)
     cards = uploads.channel_cards(user, setup, membership)
     card = next(card for card in cards if card["key"] == f"item:{asset.content_item.pk}")
     assert [row["number"] for row in card["versions"]] == [1, 2]
     assert card["versions"][0]["action_url"] == endpoint(first.pk)
-    assert _video_summaries(setup, [output])[0]["number"] == 1
+    assert content_item()["number"] == 1
     asset.refresh_from_db()
     assert asset.final_version_id is None
 
@@ -697,7 +702,8 @@ def test_video_version_trash_obeys_roles_and_last_version_rule(client, output, s
         content_outputs(setup, user, membership, outputs=[output], for_content=True)[0]["items"][0]["preview_url"]
         == poster
     )
-    assert _video_summaries(setup, [output])[0]["number"] == 2
+    item = content_item()
+    assert item["number"] == 1  # v1 made latest; v2 is the final
 
 
 def test_content_names_scope_and_image_version_guard(client, output, setup, user):

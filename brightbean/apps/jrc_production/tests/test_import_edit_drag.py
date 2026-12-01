@@ -102,8 +102,9 @@ def _imported(workspace):
     [
         ("none", "owner", "scheduled", None),
         ("optional", "manager", "scheduled", None),
-        ("required_internal", "owner", "draft", "needs approval by the team before"),
-        ("required_internal_and_client", "owner", "draft", "needs approval by the team and then the client before"),
+        # P2-B49 (JRC-78): the owner publishes directly, so dated rows are planned in every mode.
+        ("required_internal", "owner", "scheduled", None),
+        ("required_internal_and_client", "owner", "scheduled", None),
         ("none", "editor", "draft", "scheduling needs publishing rights"),
         ("required_internal", "contributor", "draft", "scheduling needs publishing rights"),
     ],
@@ -261,8 +262,7 @@ DRAG_STATUSES = ["draft", "failed", "scheduled", "approved", "pending_review", "
 def _expected_drop(mode, role, status):
     if role not in PLANNERS:
         return 403
-    if status == "draft" and mode.startswith("required"):
-        return 400  # needs approval first
+    # P2-B49: a planner publishes directly, so a draft is not held back by the mode.
     return 204
 
 

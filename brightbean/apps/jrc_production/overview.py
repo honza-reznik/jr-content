@@ -17,6 +17,7 @@ from django.shortcuts import get_object_or_404, render
 from django.views.decorators.http import require_GET
 
 from apps.approvals.models import PostComment
+from apps.composer.managers import pending_content
 from apps.composer.models import PlatformPost, Post
 from apps.jrc_texts.models import TextDocument, TextVersion
 from apps.members.access import effective_workspace_membership
@@ -24,6 +25,7 @@ from apps.members.models import OrgMembership, WorkspaceMembership
 from apps.workspaces.models import Workspace
 
 from .models import PipelineStage
+from .output_dates import card_date
 from .services import pipeline_stage
 from .shotlist import with_shotlist_progress
 
@@ -79,22 +81,33 @@ def overview_board(request):
         if not shown:
             return HttpResponseBadRequest("Choose a client of this organization.")
     posts = list(
-        with_shotlist_progress(Post.objects.filter(workspace__in=shown).select_related("workspace", "jrc_production"))
+        with_shotlist_progress(
+            Post.objects.exclude(pending_content())
+            .filter(workspace__in=shown)
+            .select_related("workspace", "jrc_production")
+        )
         .prefetch_related(
-            Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel"))
+            Prefetch(
+                "platform_posts",
+                queryset=PlatformPost.objects.select_related("social_account__jrc_channel", "jrc_publication"),
+            )
         )
         .order_by("-updated_at", "id")
     )
     columns = {value: {"value": value, "label": label, "cards": []} for value, label in PipelineStage.choices}
     for post in posts:
         stage = pipeline_stage(post)
-        timing = post.publication_timing
+        dates = card_date(post)
         columns[stage]["cards"].append(
             {
                 "post": post,
                 "stage": stage,
-                "date": timing.at,
-                "date_label": "Proposed" if timing.proposed else "Planned",
+                # P2-B48 (AK3): as on the board.
+                "date": dates.at,
+                "date_label": dates.label,
+                "date_more": dates.more,
+                "output_dates": dates.dated_outputs,
+                "upcoming_date": dates.upcoming_at,
                 "client_review": any(pp.status == "pending_client" for pp in post.platform_posts.all()),
                 # P2-B14 outputs: each channel once with its outputs' formats, as on the board.
                 "channels": _card_channels(post.platform_posts.all()),
@@ -139,7 +152,7 @@ def overview_content(request, post_id):
 
     organization = overview_organization(request)
     post = get_object_or_404(
-        Post.objects.select_related("workspace", "author", "category", "jrc_production"),
+        Post.objects.exclude(pending_content()).select_related("workspace", "author", "category", "jrc_production"),
         pk=post_id,
         workspace__organization=organization,
         workspace__is_archived=False,

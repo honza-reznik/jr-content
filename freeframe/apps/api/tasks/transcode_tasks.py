@@ -123,7 +123,7 @@ def _write_failure(asset_id, version_id, error):
         version.processing_status = ProcessingStatus.failed
         db.commit()
         if asset is not None:
-            _publish_event(str(asset.project_id), "transcode_failed", {
+            _publish_asset_event(asset, "transcode_failed", {
                 "asset_id": asset_id, "error": error,
             })
     finally:
@@ -206,7 +206,7 @@ def process_asset(self, asset_id: str, version_id: str):
         version.processing_status = ProcessingStatus.ready
         db.commit()
         _clear_progress(version_id)
-        _publish_event(str(asset.project_id), "transcode_complete", {
+        _publish_asset_event(asset, "transcode_complete", {
             "asset_id": asset_id,
             "version_id": version_id,
         })
@@ -275,7 +275,7 @@ def _process_video(
             return
         progress_ok["high_water"] = percent
         recorded = _record_progress(str(version.id), percent)
-        delivered = _publish_event(str(asset.project_id), "transcode_progress", {
+        delivered = _publish_asset_event(asset, "transcode_progress", {
             "asset_id": str(asset.id),
             "percent": percent,
         })
@@ -348,6 +348,13 @@ def _process_image(db, asset, version, media_file, s3, output_prefix):
     media_file.s3_key_processed = result.get("webp_key")
     media_file.s3_key_thumbnail = result.get("thumbnail_key")
     db.flush()
+
+
+def _publish_asset_event(asset, event_type, payload):
+    # The author can poll progress; the project event stream reaches other members.
+    if getattr(asset, "jrc_pending_creation", False) is True:
+        return True
+    return _publish_event(str(asset.project_id), event_type, payload)
 
 
 def _publish_event(project_id: str, event_type: str, payload: dict):

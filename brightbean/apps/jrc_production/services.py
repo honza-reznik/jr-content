@@ -1,17 +1,18 @@
+from hashlib import sha256
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
-from django.db.models import Prefetch, prefetch_related_objects
 from django.utils import timezone
 
 from apps.approvals import services as approvals
+from apps.approvals.edits import reviewed_content
 from apps.approvals.models import PostComment
-from apps.calendar.drag import drop_refusal
+from apps.composer.managers import is_pending_content
 from apps.composer.models import PlatformPost, Post
 from apps.composer.services import (
-    can_change_proposal,
     children_are_locked,
     require_publishable,
     set_post_proposal,
@@ -118,7 +119,7 @@ def initial_stages(membership):
         stages = list(ProductionStage.values)
         if review_available(workspace):
             stages.append(PipelineStage.REVIEW)
-    if can_schedule(membership) and not release_blocker(workspace, PlatformPost.Status.DRAFT):
+    if can_schedule(membership) and not release_blocker(workspace, PlatformPost.Status.DRAFT, membership):
         stages.append(PipelineStage.READY)
     return stages
 
@@ -207,6 +208,7 @@ def create_content(
     publish_at=None,
     script="",
     shotlist=(),
+    pending=False,
 ):
     """Create content with only explicitly selected enabled outputs (none by default).
 
@@ -250,11 +252,18 @@ def create_content(
         author=user,
         caption="",
         social_accounts=[],
-        proposed_publish_at=None if stage == PipelineStage.READY else publish_at,
+        proposed_publish_at=None if stage == PipelineStage.READY and not pending else publish_at,
     )
+    production = PostProduction.objects.create(
+        post=post,
+        stage=stage if pending and stage in ProductionStage.values else ProductionStage.IDEA,
+        stage_changed_by=user,
+        pending_creation=pending,
+        pending_stage=stage if pending and stage not in ProductionStage.values else "",
+    )
+    post.jrc_production = production
     for account, output_format in outputs:
         add_platform_post(post, account, output_format=output_format)
-    PostProduction.objects.create(post=post, stage_changed_by=user)
     if description:
         from apps.jrc_texts.services import create_initial_concept
 
@@ -267,7 +276,7 @@ def create_content(
         from .shotlist import add_initial_items
 
         add_initial_items(post, user, shotlist)
-    if stage != ProductionStage.IDEA:
+    if not pending and stage != ProductionStage.IDEA:
         try:
             post = move_content(
                 post,
@@ -553,7 +562,7 @@ class _MoveFacts:
                 bool(children)
                 and can_schedule(self.membership)
                 and statuses <= {"draft", "approved"}
-                and not any(release_blocker(self.post.workspace, status) for status in statuses)
+                and not any(release_blocker(self.post.workspace, status, self.membership) for status in statuses)
             )
         return False
 
@@ -610,7 +619,7 @@ def _decision_refusal(facts):
     if statuses & _WENT_OUT:
         return _went_out_refusal(statuses)
     if "scheduled" in statuses:
-        return "It is already approved and planned for publication."
+        return "It is already planned for publication."
     if "on_hold" in statuses:
         return _waiting_refusal(facts, target=PipelineStage.APPROVED)
     if not statuses <= {"pending_review", "pending_client", "approved"}:
@@ -649,7 +658,7 @@ def _move_refusal(facts, stage):
         if statuses & _WENT_OUT:
             return _went_out_refusal(statuses)
         for status in sorted(statuses):
-            reason = release_blocker(facts.post.workspace, status)
+            reason = release_blocker(facts.post.workspace, status, membership)
             if reason:
                 hint = " Drag it to Approved to send it for approval." if status == "draft" else ""
                 return f"It cannot be planned yet. {reason}{hint}"
@@ -768,9 +777,13 @@ def available_moves(post, membership):
 _UNPUBLISHED = {PlatformPost.Status.DRAFT, PlatformPost.Status.APPROVED, PlatformPost.Status.SCHEDULED}
 
 
-def publication_blocker(child):
-    """Why this channel copy may not be planned or marked as published now, or "" (P1-B27)."""
-    reason = release_blocker(child.post.workspace, child.status)
+def publication_blocker(child, membership):
+    """Why this channel copy may not be planned or marked as published by ``membership`` now, or "" (P1-B27).
+
+    P2-B49 (JRC-78): a member who may publish directly is not held back by the approval a draft
+    would otherwise need (``release_blocker``).
+    """
+    reason = release_blocker(child.post.workspace, child.status, membership)
     if reason:
         return reason
     if child.status not in _UNPUBLISHED:
@@ -778,8 +791,8 @@ def publication_blocker(child):
     return ""
 
 
-def posting_slot_blocker(child):
-    reason = publication_blocker(child)
+def posting_slot_blocker(child, membership):
+    reason = publication_blocker(child, membership)
     if reason or child.is_manual_output:
         return reason
     if child.social_account.needs_reconnect:
@@ -791,6 +804,11 @@ def posting_slot_blocker(child):
     return ""
 
 
+def require_created(post):
+    if is_pending_content(post):
+        raise PermissionDenied("Create the content first.")
+
+
 @transaction.atomic
 def request_content_changes(post, user, comment, *, expected_stage):
     """Send content in review back to the team with a required comment (F7-B02).
@@ -800,6 +818,7 @@ def request_content_changes(post, user, comment, *, expected_stage):
     stage stays Review until the team resubmits.
     """
     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
+    require_created(post)
     membership = content_membership(post.workspace, user)
     children = list(post.platform_posts.select_for_update(of=("self",)).order_by("pk"))
     if pipeline_stage(post) != expected_stage:
@@ -825,10 +844,228 @@ def request_content_changes(post, user, comment, *, expected_stage):
     return post
 
 
+def may_decide_output(output, membership, *, approving=False, requesting_changes=False):
+    """May this member approve (``approving``) or request changes on this one output now (P2-B49, JRC-89)?
+
+    The per-output form of ``can_decide``: the output waits for a decision and the member decides at
+    its step (``can_decide_at_step``: the team in review, the client at the client step of the
+    two-stage mode, an organization owner/admin also approves the client's step for the client).
+    """
+    return (
+        output.status in _WAITING_FOR_APPROVAL
+        and membership is not None
+        and output.social_account.workspace_id == membership.workspace_id
+        and can_decide_at_step(membership, output.status, approving=approving, requesting_changes=requesting_changes)
+    )
+
+
+def lock_review_outputs(post):
+    """Read active review outputs, including disabled channels, under the same locks as their editors."""
+    post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
+    outputs = list(
+        post.platform_posts.filter(social_account__workspace_id=post.workspace_id)
+        .select_related("social_account__jrc_channel")
+        .select_for_update(of=("self",))
+        .order_by("pk")
+    )
+    return post, outputs
+
+
+def approval_thumbnails(outputs):
+    from apps.jrc_thumbnails.models import ChannelThumbnail
+    from apps.jrc_thumbnails.services import latest_versions
+
+    current = {}
+    for thumbnail in latest_versions(ChannelThumbnail.objects.filter(platform_post__in=outputs)):
+        current.setdefault(thumbnail.platform_post_id, thumbnail)
+    return current
+
+
+def approval_revisions(post, outputs, thumbnails):
+    """Fingerprint the publication snapshot and review step while the content is locked."""
+    from apps.jrc_video.downloads import channel_captions
+    from apps.publisher.media import ordered_attachments, publishing_artwork, publishing_attachments
+    from providers import is_video_only
+
+    snapshot = reviewed_content(post)
+    captions = channel_captions([output for output in outputs if output.is_manual_output])
+    attachments = ordered_attachments(post) if any(not output.is_manual_output for output in outputs) else []
+    encoder = DjangoJSONEncoder(separators=(",", ":"))
+    revisions = {}
+    for output in outputs:
+        if output.is_manual_output:
+            media = (
+                captions[output.pk],
+                thumbnails[output.pk].pk if output.pk in thumbnails else None,
+            )
+        else:
+            media = (
+                [
+                    (row.media_asset_id, row.media_asset.file.name, row.media_asset.media_type)
+                    for row in publishing_attachments(attachments, video_only=is_video_only(output.platform))
+                ],
+                [
+                    (field, asset.pk, asset.file.name)
+                    for field, _, asset in publishing_artwork(post, output.platform_extra or {})
+                ],
+            )
+        revision = (
+            output.pk,
+            output.status,
+            output.updated_at.isoformat(),
+            post.workspace.approval_workflow_mode,
+            output.social_account_id,
+            output.output_format,
+            snapshot.shared,
+            snapshot.copies[output.pk],
+            media,
+        )
+        revisions[output.pk] = sha256(encoder.encode(revision).encode()).hexdigest()
+    return revisions
+
+
+def _lock_for_decision(post, user, permission="approve_posts"):
+    post, children = lock_review_outputs(post)
+    require_created(post)
+    membership = content_membership(post.workspace, user)
+    if not membership.effective_permissions.get(permission, False) or membership.workspace_role == "viewer":
+        if permission == "request_changes":
+            raise PermissionDenied("You do not have permission to request changes.")
+        raise PermissionDenied(
+            f"Your role ({_role_name(membership)}) cannot approve content. "
+            "Approvals are made by owners, managers and, at the client step, the client."
+        )
+    return post, membership, children
+
+
+def _record_stage(post, previous, user):
+    post.refresh_from_db()
+    current = pipeline_stage(post)
+    if current != previous:
+        StageChange.objects.create(
+            post=post, from_stage=previous, to_stage=current, user=user, **note_audience(post.workspace, user)
+        )
+    return post
+
+
+def _output_refusal(output, membership, *, approving):
+    """Why this member may not decide on this output now (``may_decide_output`` said no)."""
+    two_stage = client_approval_required(output.post.workspace)
+    if output.status == "pending_client" and two_stage:
+        if approving:
+            return "The team has approved it. Now it waits for the client's approval, which only the client can give."
+        return "Only the client can request changes at the client's step."
+    if membership.workspace_role == "client":
+        if two_stage:
+            return "The team is checking it first. You will be asked to approve after that."
+        return "This client works with approval by the team only, so the team decides on it."
+    return "You cannot decide on this output at its current step."
+
+
+@transaction.atomic
+def decide_output(post, platform_post_id, user, decision, *, expected_status, expected_revision, comment=""):
+    """Approve one output or ask for changes on it from the Approval tab (P2-B49, JRC-89).
+
+    The same rules, permissions, records and notifications as deciding the whole content
+    (``approvals.approve_post`` / ``approvals.request_changes`` with one copy); only the place differs.
+    A decision only applies to the publication snapshot and step shown on the page.
+    """
+    if decision not in {"approve", "request_changes"}:
+        raise ValidationError("Choose Approve or Request changes.")
+    approving = decision == "approve"
+    permission = "approve_posts" if approving else "request_changes"
+    post, membership, children = _lock_for_decision(post, user, permission)
+    output = next((child for child in children if str(child.pk) == str(platform_post_id)), None)
+    if output is None:
+        raise ValidationError("Choose an output of this content.")
+    if output.status != expected_status:
+        raise ValidationError("This output changed. Refresh the page and try again.")
+    if output.status not in _WAITING_FOR_APPROVAL:
+        raise ValidationError("This output is not waiting for a decision.")
+    if not may_decide_output(output, membership, approving=approving, requesting_changes=not approving):
+        raise PermissionDenied(_output_refusal(output, membership, approving=approving))
+    if not expected_revision:
+        raise ValidationError("Refresh the Approval tab and try again.")
+    revisions = approval_revisions(post, [output], approval_thumbnails([output]))
+    if revisions[output.pk] != expected_revision:
+        raise ValidationError("This output changed. Refresh the page and try again.")
+    comment = (comment or "").strip()
+    if len(comment) > 5000:
+        raise ValidationError("Keep the comment under 5,000 characters.")
+    previous = pipeline_stage(post)
+    if approving:
+        approvals.approve_post(output, user, post.workspace, comment=comment)
+    else:
+        if not comment:
+            raise ValidationError("Tell the team what to change before sending the request.")
+        approvals.request_changes(output, user, post.workspace, comment)
+        # P1-B19: the request stays in the shared Discussion too (the approval service notifies).
+        body = f"{output.output_title}: {comment}" if len(children) > 1 else comment
+        PostComment.objects.create(post=post, author=user, body=body, visibility=PostComment.Visibility.EXTERNAL)
+    _record_stage(post, previous, user)
+    output.refresh_from_db()
+    return output
+
+
+@transaction.atomic
+def approve_all_outputs(post, user, *, expected):
+    """Approve every output of the content waiting for this member's approval (P2-B49, "Approve all").
+
+    ``expected``: ``{output id: revision}`` of the outputs the page offered. When any reviewed content
+    or the set of pending outputs changes, the member must look again before approving.
+    """
+    post, membership, children = _lock_for_decision(post, user)
+    waiting = [child for child in children if may_decide_output(child, membership, approving=True)]
+    if not waiting:
+        raise ValidationError("Nothing is waiting for your approval.")
+    revisions = approval_revisions(post, waiting, approval_thumbnails(waiting))
+    if {str(key): value for key, value in revisions.items()} != {str(key): value for key, value in expected.items()}:
+        raise ValidationError("The outputs waiting for approval changed. Refresh the page and try again.")
+    previous = pipeline_stage(post)
+    approvals.approve_post(waiting, user, post.workspace)
+    _record_stage(post, previous, user)
+    return PlatformPost.objects.filter(pk__in=[child.pk for child in waiting]).order_by("pk")
+
+
+def may_resubmit_output(output, membership):
+    from apps.jrc_texts.services import can_edit_text
+
+    return (
+        output.status in {"draft", "changes_requested", "rejected"}
+        and membership.workspace_role != "viewer"
+        and review_available(membership.workspace)
+        and membership.effective_permissions.get("move_stage", False)
+        and can_edit_text(output.post, membership)
+    )
+
+
+@transaction.atomic
+def resubmit_output(post, platform_post_id, user, *, expected_status):
+    """Send one draft or returned output to review and record the appropriate action."""
+    post, outputs = lock_review_outputs(post)
+    require_created(post)
+    membership = content_membership(post.workspace, user)
+    output = next((child for child in outputs if str(child.pk) == str(platform_post_id)), None)
+    if output is None:
+        raise ValidationError("Choose an output of this content.")
+    if output.status != expected_status:
+        raise ValidationError("This output changed. Refresh the page and try again.")
+    if not may_resubmit_output(output, membership):
+        raise PermissionDenied("You cannot send this output to review.")
+    previous = pipeline_stage(post)
+    if output.status == "draft":
+        approvals.submit_for_review(output, user, post.workspace)
+    else:
+        approvals.resubmit_post(output, user, post.workspace)
+    _record_stage(post, previous, user)
+    return output
+
+
 @transaction.atomic
 def move_content(post, stage, user, *, expected_stage, scheduled_at=None, comment=""):
     """Serialize changes, authorize the actor and delegate editorial decisions to Brightbean."""
     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
+    require_created(post)
     membership = content_membership(post.workspace, user)
     # Copies by primary key after their content: the publisher's lock order (P1-B37).
     children = list(
@@ -888,8 +1125,9 @@ def move_content(post, stage, user, *, expected_stage, scheduled_at=None, commen
 
 
 @transaction.atomic
-def set_publication_date(post, platform_post_id, user, scheduled_at=None, *, queue=None):
+def set_publication_date(post, platform_post_id, user, scheduled_at=None, *, queue=None, revision=None):
     """Plan one output in a posting slot, or set a manual output's date directly."""
+    from apps.calendar.drag import date_revision
     from apps.calendar.services import (
         AmbiguousOutputError,
         QueueFullError,
@@ -901,6 +1139,7 @@ def set_publication_date(post, platform_post_id, user, scheduled_at=None, *, que
     if queue is not None:
         _lock_channel(queue)
     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
+    require_created(post)
     membership = content_membership(post.workspace, user)
     if not can_schedule(membership):
         raise PermissionDenied("You cannot schedule content.")
@@ -914,12 +1153,14 @@ def set_publication_date(post, platform_post_id, user, scheduled_at=None, *, que
         raise ValidationError("Choose a channel of this content.")
     if queue is None:
         require_output_date_change(membership, child, scheduled_at)
+        if revision is not None and revision != date_revision(child):
+            raise ValidationError("This output's publication date changed. Refresh and try again.")
     profile = getattr(child.social_account, "jrc_channel", None)
     if not getattr(profile, "is_enabled", True):
         raise ValidationError("Choose an enabled channel.")
     if queue is None and not child.is_manual_output:
         raise ValidationError("Choose an enabled manual channel.")
-    reason = posting_slot_blocker(child) if queue is not None else publication_blocker(child)
+    reason = posting_slot_blocker(child, membership) if queue is not None else publication_blocker(child, membership)
     if reason:
         raise ValidationError(f"This channel cannot be planned yet. {reason}")
     if queue is not None:
@@ -960,6 +1201,7 @@ def mark_published_manually(post, platform_post_id, user, *, post_url=""):
     from apps.calendar.services import queue_entries_of
 
     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
+    require_created(post)
     membership = content_membership(post.workspace, user)
     if not can_publish_directly(membership):
         raise PermissionDenied("You cannot mark content as published.")
@@ -971,7 +1213,7 @@ def mark_published_manually(post, platform_post_id, user, *, post_url=""):
         )
     except (PlatformPost.DoesNotExist, ValueError, TypeError):
         raise ValidationError("Choose a channel of this content.") from None
-    reason = publication_blocker(child)
+    reason = publication_blocker(child, membership)
     if reason:
         raise ValidationError(f"This channel cannot be marked as published yet. {reason}")
     if not (child.platform_specific_caption or child.post.caption or "").strip():
@@ -1015,21 +1257,21 @@ def mark_published_manually(post, platform_post_id, user, *, post_url=""):
 
 
 def may_edit_shared_proposal(post, membership):
-    """The detail header edits the content's shared proposal."""
+    """The detail header edits the content's Target date (P2-B48, JRC-91; formerly the shared proposal).
+
+    Team members need content edit rights. A built-in client with date rights may move
+    an existing Target date.
+    """
     if not can_change_dates(membership, post):
         return False
-    if not is_client(membership):
-        # A custom client can move a single output without editing the shared content.
-        return membership.workspace_role != "client" or membership.effective_permissions.get("create_posts", False)
-    prefetch_related_objects(
-        [post], Prefetch("platform_posts", queryset=PlatformPost.objects.select_related("social_account__jrc_channel"))
-    )
-    timing = post.publication_timing
-    return (
-        timing.proposed
-        and timing.at is not None
-        and all(drop_refusal(output, membership, date_only=True) is None for output in post.platform_posts.all())
-    )
+    if is_client(membership):
+        return post.proposed_publish_at is not None
+    return can_rename_content(post, membership)
+
+
+def shows_target_date(post):
+    """The header shows the Target date when it is set, or when the content has no outputs (AK2)."""
+    return post.proposed_publish_at is not None or not post.platform_posts.all()
 
 
 @transaction.atomic
@@ -1040,13 +1282,11 @@ def change_proposed_date(post, proposed_at, user):
     membership = content_membership(locked.workspace, user)
     if not may_edit_shared_proposal(locked, membership):
         raise PermissionDenied("You cannot change this publication date.")
-    if not can_change_proposal(locked):
-        raise ValidationError("This content already has a publication schedule. Change it in Publish.")
     if is_client(membership) and proposed_at is None:
-        raise ValidationError("Choose a new proposed date.")
+        raise ValidationError("Choose a new target date.")
     if proposed_at is not None and timezone.is_naive(proposed_at):
         raise ValidationError("Choose a date and time with a timezone.")
-    old_at = locked.publication_timing.at
+    old_at = locked.proposed_publish_at
     if set_post_proposal(locked, proposed_at):
         ContentProposalChange.objects.create(post=locked, old_at=old_at, new_at=proposed_at, user=user)
         locked.save(update_fields=["proposed_publish_at", "updated_at"])

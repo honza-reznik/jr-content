@@ -194,6 +194,27 @@ def test_missing_key_retains_pending_event(real_db, monkeypatch):
     assert real_db.get(JrcCommentEvent, comment.id).delivered_at is None
 
 
+def test_draft_video_comment_is_delivered_only_after_release(real_db, monkeypatch):
+    from apps.api.models.asset import Asset
+
+    monkeypatch.setenv("JRC_FF_SSO_SECRET", SECRET)
+    comment = seed(real_db)
+    asset = real_db.get(Asset, comment.asset_id)
+    asset.jrc_pending_creation = True
+    with patch(
+        "apps.api.services.jrc_comment_notifications.httpx.post",
+        return_value=httpx.Response(204, request=httpx.Request("POST", "http://local")),
+    ) as post:
+        assert not deliver_next_jrc_comment(real_db)
+        post.assert_not_called()
+        assert real_db.get(JrcCommentEvent, comment.id).attempts == 0
+
+        asset.jrc_pending_creation = False
+        assert deliver_next_jrc_comment(real_db)
+        post.assert_called_once()
+        assert real_db.get(JrcCommentEvent, comment.id).delivered_at is not None
+
+
 def test_purging_comment_removes_its_event(real_db):
     from apps.api.tasks.cleanup_tasks import _purge_comment, PurgeCounts
 

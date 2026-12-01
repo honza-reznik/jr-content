@@ -17,6 +17,7 @@ from django.views.decorators.http import require_safe
 
 from apps.approvals.comments import can_view_comment
 from apps.approvals.models import PostComment
+from apps.composer.managers import visible_content
 from apps.jrc_video.client import FreeFrameError, FreeFrameUserClient
 from apps.jrc_video.models import VideoAccount
 from apps.media_library.models import MediaAsset
@@ -65,6 +66,7 @@ def _authorized(user, key, workspace=None, *, allow_thumbnail_original=False):
         filenames = (
             ChannelThumbnail.objects.filter(
                 allowed,
+                visible_content(user, prefix="post__"),
                 post__workspace_id__in=workspace_ids,
                 post__trashed_at__isnull=True,
                 platform_post__trashed_at__isnull=True,
@@ -80,6 +82,7 @@ def _authorized(user, key, workspace=None, *, allow_thumbnail_original=False):
         from apps.jrc_video.models import ImageVersion
 
         if ImageVersion.objects.filter(
+            visible_content(user, prefix="item__platform_post__post__"),
             small_image=key,
             item__platform_post__post__workspace_id__in=workspace_ids,
             item__trashed_at__isnull=True,

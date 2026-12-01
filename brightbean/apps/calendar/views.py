@@ -11,13 +11,13 @@ from zoneinfo import ZoneInfo
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Count, Exists, OuterRef, Prefetch, Q, QuerySet
+from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q, QuerySet
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
 from apps.common.validators import is_valid_hex_color
-from apps.composer.managers import prefetch_labeled_outputs, with_content_item_counts
+from apps.composer.managers import pending_content, prefetch_labeled_outputs, with_content_item_counts
 from apps.composer.models import ContentCategory, PlatformPost, Post
 from apps.composer.output_formats import is_custom_format
 from apps.jrc_thumbnails.models import ChannelThumbnail
@@ -25,7 +25,14 @@ from apps.jrc_ui.undo import undo_token
 from apps.members.access import effective_workspace_membership
 from apps.members.decorators import require_permission
 from apps.members.models import WorkspaceMembership
-from apps.members.permissions import can_manage_trash, can_move_to_trash, can_schedule, can_unschedule, is_planned
+from apps.members.permissions import (
+    can_manage_queues,
+    can_manage_trash,
+    can_move_to_trash,
+    can_schedule,
+    can_unschedule,
+    is_planned,
+)
 from apps.social_accounts.models import SocialAccount
 from apps.workspaces.models import Workspace
 
@@ -138,6 +145,7 @@ def _get_filtered_posts(workspace, request):
 
     qs = (
         Post.objects.for_workspace(workspace.id)
+        .exclude(pending_content())
         .select_related("author", "jrc_production")
         .prefetch_related(
             Prefetch(
@@ -300,8 +308,10 @@ def _channel_less_calendar_rows(workspace, request, first_date, last_date):
 def _enabled_platform_posts():
     """Visible variants from explicitly enabled workspace channels."""
     return with_content_item_counts(
-        PlatformPost.objects.filter(social_account__jrc_channel__is_enabled=True)
-    ).select_related("post", "post__jrc_production", "social_account", "social_account__jrc_channel")
+        PlatformPost.objects.exclude(pending_content(prefix="post__")).filter(
+            social_account__jrc_channel__is_enabled=True
+        )
+    ).select_related("post", "post__jrc_production", "social_account", "social_account__jrc_channel", "jrc_publication")
 
 
 def _stage_for_calendar(post):
@@ -310,6 +320,15 @@ def _stage_for_calendar(post):
 
     stage = pipeline_stage(post)
     return stage, PipelineStage(stage).label
+
+
+def _chip_stage(pp):
+    """P2-B48 (AK6): an output chip shows the output's own state; a channel-less idea its content's phase."""
+    if pp.social_account_id is None:
+        return _stage_for_calendar(pp.post)
+    from apps.jrc_production.output_dates import output_stage
+
+    return output_stage(pp)
 
 
 def _waiting_for_me(workspace, user):
@@ -324,12 +343,16 @@ def _waiting_for_me(workspace, user):
     is_client = membership.workspace_role == WorkspaceMembership.WorkspaceRole.CLIENT
     if is_client:
         statuses = [PlatformPost.Status.PENDING_CLIENT]
-        posts = Post.objects.filter(
-            workspace=workspace,
-            platform_posts__status__in=statuses,
-            platform_posts__trashed_at__isnull=True,
-            platform_posts__social_account__jrc_channel__is_enabled=True,
-        ).distinct()
+        posts = (
+            Post.objects.exclude(pending_content())
+            .filter(
+                workspace=workspace,
+                platform_posts__status__in=statuses,
+                platform_posts__trashed_at__isnull=True,
+                platform_posts__social_account__jrc_channel__is_enabled=True,
+            )
+            .distinct()
+        )
     elif membership.effective_permissions.get("approve_posts", False):
         client_change_ids = ApprovalAction.objects.filter(
             post__workspace=workspace,
@@ -338,7 +361,8 @@ def _waiting_for_me(workspace, user):
             note_visibility="external",
         ).values("post_id")
         posts = (
-            Post.objects.filter(workspace=workspace)
+            Post.objects.exclude(pending_content())
+            .filter(workspace=workspace)
             .filter(
                 (
                     Q(platform_posts__status=PlatformPost.Status.PENDING_REVIEW)
@@ -453,7 +477,7 @@ def _get_calendar_slot_occurrences(workspace, request, display_tz, visible_dates
             continue
         local_dt = pp.effective_at.astimezone(display_tz)
         if pp.social_account_id:
-            planned_at = pp.scheduled_at or pp.post.scheduled_at
+            planned_at = pp.scheduled_at
             if planned_at is None:
                 continue
             if manual_publication(pp) and planned_at.astimezone(display_tz).replace(
@@ -502,6 +526,7 @@ def _channel_less_posts(workspace, request):
     """Unassigned content belongs to its workspace, independently of client channels."""
     qs = (
         Post.objects.for_workspace(workspace.id)
+        .exclude(pending_content())
         .exclude(pk__in=PlatformPost.objects.values("post_id"))
         .select_related("author", "jrc_production")
     )
@@ -527,7 +552,10 @@ def _publish_tab_counts(workspace, request):
 
     def _pp(**kwargs):
         return _apply_pp_publish_filters(
-            PlatformPost.objects.filter(post__workspace_id=workspace.id, **kwargs), request
+            PlatformPost.objects.exclude(pending_content(prefix="post__")).filter(
+                post__workspace_id=workspace.id, **kwargs
+            ),
+            request,
         ).count()
 
     # Approvals is a distinct-Post count (one row per post in the redesigned
@@ -540,7 +568,7 @@ def _publish_tab_counts(workspace, request):
         pp_match = pp_match.none()
     if channels:
         pp_match = pp_match.filter(social_account_id__in=channels)
-    approvals = Post.objects.for_workspace(workspace.id).filter(Exists(pp_match))
+    approvals = Post.objects.for_workspace(workspace.id).exclude(pending_content()).filter(Exists(pp_match))
     # Tag is a Post-level attribute (can't cross child rows) — apply it directly.
     tag = request.GET.get("tag")
     if tag:
@@ -655,7 +683,6 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
     Used both by `calendar_view` (initial server render) and the four
     `publish_tab_*` HTMX endpoints so the rendering paths stay in sync.
     """
-    from django.db.models.functions import Coalesce
 
     if tab not in _TAB_TEMPLATES:
         tab = "queue"
@@ -681,7 +708,8 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
     platform_posts: QuerySet[PlatformPost]
     if tab == "queue":
         platform_posts = (
-            PlatformPost.objects.filter(post__workspace_id=workspace.id, status="scheduled")
+            PlatformPost.objects.exclude(pending_content(prefix="post__"))
+            .filter(post__workspace_id=workspace.id, status="scheduled")
             .select_related("post__author", "social_account", "social_account__jrc_channel")
             .prefetch_related("post__media_attachments__media_asset")
             .prefetch_related(
@@ -692,7 +720,7 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
                 )
             )
             .annotate(
-                effective_at=Coalesce("scheduled_at", "post__scheduled_at"),
+                effective_at=F("scheduled_at"),
                 output_in_queue=Exists(QueueEntry.objects.filter(platform_post_id=OuterRef("pk"))),
             )
             .order_by("effective_at", "-post__created_at")
@@ -702,7 +730,8 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
 
     if tab == "drafts":
         platform_posts = (
-            PlatformPost.objects.filter(post__workspace_id=workspace.id, status="draft")
+            PlatformPost.objects.exclude(pending_content(prefix="post__"))
+            .filter(post__workspace_id=workspace.id, status="draft")
             .select_related("post__author", "social_account", "social_account__jrc_channel")
             .prefetch_related("post__media_attachments__media_asset")
             .prefetch_related(
@@ -772,6 +801,7 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
 
     posts_qs = (
         Post.objects.for_workspace(workspace.id)
+        .exclude(pending_content())
         .filter(Exists(pp_match))
         .select_related("author")
         .prefetch_related("platform_posts__social_account", "media_attachments__media_asset", "versions")
@@ -800,6 +830,7 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
     # Pill counts in one conditional-aggregate query (was 6 separate COUNTs).
     counts = (
         Post.objects.for_workspace(workspace.id)
+        .exclude(pending_content())
         .filter(platform_posts__status__in=approval_statuses, platform_posts__trashed_at__isnull=True)
         .aggregate(
             all=Count("id", distinct=True),
@@ -1034,7 +1065,7 @@ def _month_view_data(request, workspace, target_date, context):
     # Group PlatformPosts by date in the display timezone
     posts_by_date = defaultdict(list)
     for pp in platform_posts:
-        pp.pipeline_stage, pp.pipeline_stage_label = _stage_for_calendar(pp.post)
+        pp.pipeline_stage, pp.pipeline_stage_label = _chip_stage(pp)
         if pp.effective_at:
             posts_by_date[pp.effective_at.astimezone(display_tz).date()].append(pp)
 
@@ -1133,7 +1164,7 @@ def _week_view_data(request, workspace, target_date, context):
     week_days_set = set(week_days)
     posts_by_slot = defaultdict(list)
     for pp in platform_posts:
-        pp.pipeline_stage, pp.pipeline_stage_label = _stage_for_calendar(pp.post)
+        pp.pipeline_stage, pp.pipeline_stage_label = _chip_stage(pp)
         if pp.effective_at:
             local_dt = pp.effective_at.astimezone(display_tz)
             if local_dt.date() in week_days_set:
@@ -1227,7 +1258,7 @@ def _day_view_data(request, workspace, target_date, context):
     # Group by hour in the display timezone, filtering to the target date
     posts_by_hour = defaultdict(list)
     for pp in platform_posts:
-        pp.pipeline_stage, pp.pipeline_stage_label = _stage_for_calendar(pp.post)
+        pp.pipeline_stage, pp.pipeline_stage_label = _chip_stage(pp)
         if pp.effective_at:
             local_dt = pp.effective_at.astimezone(display_tz)
             if local_dt.date() == target_date:
@@ -1377,7 +1408,9 @@ def reschedule_post(request, workspace_id):
         return JsonResponse({"error": "platform_post_id and new_datetime required"}, status=400)
 
     pp = get_object_or_404(
-        PlatformPost.objects.select_related("post__workspace", "post__author"),
+        PlatformPost.objects.exclude(pending_content(prefix="post__")).select_related(
+            "post__workspace", "post__author"
+        ),
         id=platform_post_id,
         post__workspace=workspace,
     )
@@ -1461,7 +1494,7 @@ def _calendar_output_action(request, workspace, action):
 
     membership = effective_workspace_membership(request.user, workspace)
     manager = PlatformPost.all_objects if action == "restore" else PlatformPost.objects
-    queryset = manager.filter(
+    queryset = manager.exclude(pending_content(prefix="post__")).filter(
         pk__in=ids, post__workspace=workspace, post__trashed_at__isnull=True, trashed_at__isnull=action != "restore"
     )
     try:
@@ -1635,8 +1668,6 @@ def bulk_platform_action(request, workspace_id):
     action would leave parents whose ``scheduled_at`` aggregate points at
     children that no longer exist.
     """
-    from django.db.models import F
-    from django.db.models.functions import Coalesce
     from django.utils import timezone as _tz
 
     from apps.composer.services import (
@@ -1666,7 +1697,11 @@ def bulk_platform_action(request, workspace_id):
     # P1-B37: lock the selected copies (content first, then copies, the publisher's order) before
     # reading their state, so a copy the publisher claims meanwhile is seen as ``publishing`` and
     # left alone, and every decision below is made on the state it changes.
-    selected = list(PlatformPost.objects.filter(id__in=pp_ids, post__workspace=workspace).values_list("pk", "post_id"))
+    selected = list(
+        PlatformPost.objects.exclude(pending_content(prefix="post__"))
+        .filter(id__in=pp_ids, post__workspace=workspace)
+        .values_list("pk", "post_id")
+    )
     lock_copies({post_id for _, post_id in selected}, [pk for pk, _ in selected])
     # Ordered by the time each row is currently due, because the publish branch
     # staggers same-channel rows in iteration order — an unordered ``id__in``
@@ -1674,12 +1709,17 @@ def bulk_platform_action(request, workspace_id):
     # a later-scheduled Queue post ahead of an earlier one. Rows with no time at
     # all (drafts) sort last, then by creation so the order is fully determined.
     pps = list(
-        PlatformPost.objects.filter(id__in=pp_ids, post__workspace=workspace)
+        PlatformPost.objects.exclude(pending_content(prefix="post__"))
+        .filter(id__in=pp_ids, post__workspace=workspace)
         .select_related("post", "social_account")
-        .annotate(effective_at=Coalesce("scheduled_at", "post__scheduled_at"))
+        .annotate(effective_at=F("scheduled_at"))
         .order_by(F("effective_at").asc(nulls_last=True), "post__created_at", "id")
     )
     pps = [pp for pp in pps if may_edit_bulk_output(pp, membership)]
+    if action == "publish" and not pps:
+        # JR Content (P2-B49): planning rights alone (the client holds them since JRC-78) do not let a
+        # member publish rows they may not edit; say so instead of answering an empty success.
+        return JsonResponse({"error": "You cannot publish the selected posts."}, status=403)
 
     if action == "draft":
         # P1-B36: refuse the whole batch (as Publish does) rather than silently skip
@@ -1716,7 +1756,7 @@ def bulk_platform_action(request, workspace_id):
         blocked = []
         for pp in promoting:
             try:
-                require_release_allowed(workspace, pp.status)
+                require_release_allowed(workspace, pp.status, membership)
                 require_publishable(pp, media_types=media_by_post.get(pp.post_id, set()))
             except ValueError as exc:
                 blocked.append(str(exc))
@@ -2017,6 +2057,7 @@ def queue_list(request, workspace_id):
             "queues": queues,
             "accounts": accounts,
             "categories": categories,
+            "can_manage_queues": can_manage_queues(request.workspace_membership),
         },
     )
 
@@ -2056,7 +2097,6 @@ def queue_create(request, workspace_id):
 @login_required
 def queue_detail(request, workspace_id, queue_id):
     """Show queue entries in order with drag-to-reorder."""
-    from django.db.models import F
 
     workspace = _get_workspace(request, workspace_id)
     queue = get_object_or_404(
@@ -2074,9 +2114,9 @@ def queue_detail(request, workspace_id, queue_id):
         )
         .order_by(F("assigned_slot_datetime").asc(nulls_last=True), "position")
     )
-    may_schedule = can_schedule(effective_workspace_membership(request.user, workspace))
+    may_manage = can_manage_queues(request.workspace_membership)
     taken = {entry.platform_post_id for entry in entries if entry.platform_post_id}
-    if may_schedule:
+    if may_manage:
         for entry in entries:
             if entry.needs_output_resolution:
                 entry.output_choices = sorted(
@@ -2095,6 +2135,7 @@ def queue_detail(request, workspace_id, queue_id):
             "workspace": workspace,
             "queue": queue,
             "entries": entries,
+            "can_manage_queues": may_manage,
         },
     )
 

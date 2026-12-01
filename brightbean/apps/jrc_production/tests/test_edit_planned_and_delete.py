@@ -166,7 +166,8 @@ def test_planned_content_leaves_the_plan_with_a_clear_message(make, mode):
     post.refresh_from_db()
     assert (copy.status, copy.scheduled_at) == ("pending_review", None)
     assert post.scheduled_at is None
-    assert post.proposed_publish_at == when  # the planned date stays as a proposal
+    # P2-B48 (JRC-91): the planned date stays as the output's own proposed date, not the content's.
+    assert copy.proposed_publish_at == when and post.proposed_publish_at is None
     assert not QueueEntry.objects.filter(post=post).exists()
 
 
@@ -585,7 +586,12 @@ def _queue_planner(workspace, organization):
     role = CustomRole.objects.create(
         organization=organization,
         name=f"Queue keeper {uuid4().hex[:6]}",
-        permissions={"publish_directly": True, "create_posts": True, "view_calendar": True},
+        permissions={
+            "publish_directly": True,
+            "manage_social_accounts": True,
+            "create_posts": True,
+            "view_calendar": True,
+        },
     )
     user = User.objects.create_user(
         email=f"b37-queue-{uuid4().hex[:6]}@example.invalid", tos_accepted_at=timezone.now()

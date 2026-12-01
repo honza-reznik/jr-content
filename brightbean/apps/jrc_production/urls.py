@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import board_actions, board_presets, overview, trash_views, version_comments, views
+from . import board_actions, board_presets, new_content, overview, trash_views, version_comments, views
 
 app_name = "jrc_production"
 urlpatterns = [
@@ -25,6 +25,9 @@ urlpatterns = [
     path("board/", views.board, name="board"),
     path("board/new/", views.new_content, name="new_content"),
     path("board/create/", views.create, name="create"),
+    # P2-B51: content started by opening a section of the New content page.
+    path("board/new/<uuid:workspace_id>/<uuid:post_id>/finish/", new_content.finish, name="finish_new_content"),
+    path("board/new/<uuid:workspace_id>/<uuid:post_id>/discard/", new_content.discard, name="discard_new_content"),
     # P2-B13: admin overview (organization owner and admins), read only.
     path("overview/", overview.overview_board, name="overview_board"),
     path("overview/content/<uuid:post_id>/", overview.overview_content, name="overview_content"),

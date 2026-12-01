@@ -27,7 +27,7 @@
 
 {% block content %}
 <div class="max-w-2xl"
-     x-data="{
+     {% if can_manage_queues %}x-data="{
          draggedId: null,
          onDragStart(e, id) { this.draggedId = id; e.dataTransfer.effectAllowed = 'move'; },
          onDragOver(e) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; },
@@ -43,7 +43,7 @@
              });
              this.draggedId = null;
          }
-     }"
+     }"{% endif %}
      id="queue-entries"
      hx-get="{% url 'calendar:queue_detail' workspace_id=workspace.id queue_id=queue.id %}"
      hx-trigger="queueReordered from:body"
@@ -53,19 +53,20 @@
 
     <div id="entries-list" class="space-y-2">
         {% for entry in entries %}
-        <div class="group flex items-center gap-3 p-3 bg-white rounded-lg border border-stone-200 hover:border-stone-300 transition-colors {% if not entry.needs_output_resolution %}cursor-grab active:cursor-grabbing{% endif %}"
-             {% if not entry.needs_output_resolution %}
-             draggable="true"
+        <div class="group flex items-center gap-3 p-3 bg-white rounded-lg border border-stone-200 hover:border-stone-300 transition-colors{% if can_manage_queues and not entry.needs_output_resolution %} cursor-grab active:cursor-grabbing{% endif %}"
+             {% if can_manage_queues and not entry.needs_output_resolution %}
              data-entry-id="{{ entry.id }}"
+             draggable="true"
              @dragstart="onDragStart($event, '{{ entry.id }}')"
              @dragover="onDragOver($event)"
-             @drop="onDrop($event, '{{ entry.id }}')"
-             {% endif %}>
+             @drop="onDrop($event, '{{ entry.id }}')"{% endif %}>
 
+            {% if can_manage_queues and not entry.needs_output_resolution %}
             <!-- Drag handle -->
-            {% if not entry.needs_output_resolution %}<div class="text-stone-300 flex-shrink-0">
+            <div class="text-stone-300 flex-shrink-0">
                 <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><circle cx="9" cy="6" r="1.5"/><circle cx="15" cy="6" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="18" r="1.5"/><circle cx="15" cy="18" r="1.5"/></svg>
-            </div>{% endif %}
+            </div>
+            {% endif %}
 
             <!-- Slot order -->
             <div class="w-6 h-6 rounded-full bg-stone-100 flex items-center justify-center text-[10px] font-bold text-stone-500 flex-shrink-0">
@@ -121,8 +122,9 @@
                 {% endif %}
             </div>
 
+            {% if can_manage_queues and not entry.needs_output_resolution %}
             <!-- Remove from queue (leaves a gap; the slot frees up) -->
-            {% if not entry.needs_output_resolution %}<button type="button"
+            <button type="button"
                     class="text-stone-300 hover:text-red-500 transition-colors flex-shrink-0 opacity-0 group-hover:opacity-100"
                     hx-post="{% url 'calendar:queue_entry_remove' workspace_id=workspace.id queue_id=queue.id entry_id=entry.id %}"
                     hx-confirm="Remove this post from the queue? Its slot will free up."
@@ -130,7 +132,8 @@
                     @dragstart.stop
                     title="Remove from queue">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
-            </button>{% endif %}
+            </button>
+            {% endif %}
         </div>
         {% empty %}
         <div class="text-center py-16">

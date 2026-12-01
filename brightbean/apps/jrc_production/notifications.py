@@ -12,6 +12,7 @@ import logging
 
 from django.db import transaction
 
+from apps.composer.managers import is_pending_content
 from apps.notifications.audience import content_label, content_path, external_members, team_members
 from apps.notifications.engine import notify
 from apps.notifications.models import EventType
@@ -35,6 +36,8 @@ def version_audience(post, exclude_user=None):
 
 
 def _send(post, users, *, event_type, title, body, tab, action_url=""):
+    if is_pending_content(post) or post.trashed_at is not None:
+        return
     data = {
         "post_id": str(post.id),
         "workspace_id": str(post.workspace_id),
@@ -131,3 +134,27 @@ def notify_client_comment(post, actor, *, tab="discussion", isolate=True, action
             send()
     except Exception:  # noqa: BLE001 - saving a comment must succeed even if an alert fails
         logger.exception("Could not send client comment notification for post %s", post.pk)
+
+
+def notify_created_draft(post):
+    """Announce saved versions now that the draft is visible to its team."""
+    from apps.approvals.comments import notify_saved_comment
+    from apps.approvals.models import PostComment
+    from apps.jrc_texts.models import TextVersion
+    from apps.jrc_video.models import VideoVersion
+
+    for version in (
+        TextVersion.objects.filter(document__post=post, state=TextVersion.State.FINAL)
+        .exclude(text="")
+        .select_related("created_by", "document__post__jrc_production", "document__platform_post")
+    ):
+        notify_text_version(version, version.created_by)
+    for version in VideoVersion.objects.filter(
+        video__platform_post__post=post,
+        video__platform_post__trashed_at__isnull=True,
+        video__content_item__trashed_at__isnull=True,
+        status=VideoVersion.Status.READY,
+    ).select_related("uploaded_by", "video__platform_post__post__jrc_production"):
+        notify_video_version(version)
+    for comment in PostComment.objects.filter(post=post, deleted_at__isnull=True).select_related("author"):
+        notify_saved_comment(comment)

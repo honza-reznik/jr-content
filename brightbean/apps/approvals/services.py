@@ -52,21 +52,37 @@ def _resolve_targets(target, *, eligible_from_states=None):
     """Normalise *target* into ``(post, [platform_posts], is_bundled)``.
 
     ``target`` may be a :class:`Post` (returns every child whose current state
-    is in ``eligible_from_states``, or all children if not specified) or a
-    :class:`PlatformPost` (returns just that one). Eligibility filtering keeps
+    is in ``eligible_from_states``, or all children if not specified), a
+    :class:`PlatformPost` (returns just that one) or a non-empty list of
+    platform posts of one post (returns those, P2-B49). Eligibility filtering keeps
     bundled actions from blowing up on already-published or already-approved
     siblings.
     """
-    if isinstance(target, PlatformPost):
-        return target.post, [target], False
+    bundled = isinstance(target, Post)
+    if bundled:
+        post_id = target.pk
+    elif isinstance(target, PlatformPost):
+        post_id = target.post_id
+        targets = [target]
+    elif isinstance(target, (list, tuple)) and target and all(isinstance(pp, PlatformPost) for pp in target):
+        # Approve all records decisions per output and sends one notification.
+        if len({pp.post_id for pp in target}) != 1:
+            raise TypeError("All platform posts of one decision must belong to the same post.")
+        post_id = target[0].post_id
+        targets = list(target)
+    else:
+        raise TypeError(f"Expected Post, PlatformPost or a list of platform posts, got {type(target).__name__}")
 
-    if not isinstance(target, Post):
-        raise TypeError(f"Expected Post or PlatformPost, got {type(target).__name__}")
+    from apps.jrc_production.services import require_created
 
-    children = list(target.platform_posts.select_related("social_account"))
+    post = Post.objects.select_for_update(of=("self",)).get(pk=post_id)
+    require_created(post)
+    if not bundled:
+        return post, targets, False
+    children = list(post.platform_posts.select_related("social_account"))
     if eligible_from_states is not None:
         children = [pp for pp in children if pp.status in eligible_from_states]
-    return target, children, True
+    return post, children, True
 
 
 def _decision_targets(target, user, workspace, *, eligible_from_states, approving=False, requesting_changes=False):
@@ -221,6 +237,7 @@ def _require_review_available(workspace):
         raise ValueError(REVIEW_UNAVAILABLE)
 
 
+@transaction.atomic
 def submit_for_review(target, user, workspace):
     """Submit a post (or single platform post) for internal review."""
     _require_review_available(workspace)
@@ -420,6 +437,7 @@ def reject_post(target, user, workspace, comment):
     return post
 
 
+@transaction.atomic
 def request_hold(target, user, workspace, comment):
     """Client requests a hold on an already-approved post. Comment is required.
 
@@ -450,6 +468,7 @@ def request_hold(target, user, workspace, comment):
     return post
 
 
+@transaction.atomic
 def resume_hold(target, user, workspace):
     """Lift a client-requested hold — move an ``on_hold`` post back to ``approved``.
 
@@ -475,6 +494,7 @@ def resume_hold(target, user, workspace):
     return moved
 
 
+@transaction.atomic
 def resubmit_post(target, user, workspace):
     """Resubmit a post after changes/rejection — or re-review an edited approved post."""
     _require_review_available(workspace)
@@ -535,7 +555,9 @@ def bulk_approve(post_ids, user, workspace):
             workspace=workspace,
             platform_posts__status__in=["pending_review", "pending_client"],
             platform_posts__trashed_at__isnull=True,
-        ).distinct()
+        )
+        .distinct()
+        .order_by("pk")
     )
     _authorize_bulk(posts, user, workspace, _APPROVE_FROM, approving=True)
 
@@ -562,7 +584,9 @@ def bulk_reject(post_ids, user, workspace, comment):
             workspace=workspace,
             platform_posts__status__in=["pending_review", "pending_client"],
             platform_posts__trashed_at__isnull=True,
-        ).distinct()
+        )
+        .distinct()
+        .order_by("pk")
     )
     _authorize_bulk(posts, user, workspace, _DECIDE_FROM)
 

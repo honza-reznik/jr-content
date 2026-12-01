@@ -420,7 +420,8 @@ def test_role_matrix_matches_the_ui(workspace, user, org_owner, content, role, o
     assert api(key, "get", f"{content.pk}/captions/{variant.pk}").status_code == 200
     assert api(key, "get", f"{content.pk}/comments").status_code == 200
     stage = api(key, "get", f"{content.pk}/stage").json()
-    assert bool(stage["available_moves"]) == can_move
+    # P2-B49 (JRC-78): the client may plan (Ready) any content of its client, not only its own.
+    assert bool(stage["available_moves"]) == (can_move or role == "client")
 
     write_script = api(key, "post", f"{content.pk}/script", {"markdown": "Role text"})
     assert write_script.status_code == (201 if can_write_text else 403)
@@ -994,3 +995,11 @@ def test_version_comment_rest_metadata_and_protected_snapshot(workspace, user, o
     listed = api(key, "get", f"{content.pk}/comments").json()
     assert [c["id"] for c in listed] == [str(shared.pk)]
     assert api(key, "get", f"{content.pk}/comments/{shared.pk}/version").status_code == 200
+
+
+def test_pending_content_is_private_even_to_its_authors_key(key, content):
+    content.jrc_production.pending_creation = True
+    content.jrc_production.save(update_fields=["pending_creation"])
+    for path in ("", "/concept", "/shotlist", "/stage", "/captions"):
+        assert api(key, "get", f"{content.pk}{path}").status_code == 404
+    assert api(key, "post", f"{content.pk}/stage", {"stage": "review", "expected_stage": "idea"}).status_code == 404

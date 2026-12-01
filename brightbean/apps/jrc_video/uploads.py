@@ -15,9 +15,11 @@ from urllib.parse import parse_qs, urlsplit
 from django.conf import settings
 from django.core.cache import cache
 from django.db import transaction
+from django.shortcuts import get_object_or_404
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.composer.managers import is_pending_content
 from apps.composer.models import PlatformPost
 from apps.jrc_production.notifications import notify_video_version
 from apps.jrc_texts import services as text_services
@@ -170,7 +172,7 @@ def _resolve_platform_post(post, key):
         try:
             with transaction.atomic():
                 # Same lock order as saving a caption: the post row first.
-                Post.objects.select_for_update().get(pk=post.pk)
+                get_object_or_404(Post.objects.select_for_update(), pk=post.pk)
                 return _create_missing_copy(post, key.removeprefix("new:"))
         except Http404:
             raise UploadError("This channel is not enabled for this client.", 404) from None
@@ -229,7 +231,8 @@ def start_upload(user, workspace, post, membership, *, channel, filename, size, 
     asset_name = f"{post.title or 'Content'} · {variant.output_title}"[:200]
 
     with transaction.atomic():
-        Post.objects.select_for_update().get(pk=post.pk)
+        post = get_object_or_404(Post.objects.select_for_update(), pk=post.pk)
+        draft = is_pending_content(post)
         before = reviewed_content(post)
         # One upload start per channel at a time; held across the FreeFrame calls on purpose.
         locked = PlatformPost.objects.select_for_update(of=("self",)).get(pk=variant.pk)
@@ -260,6 +263,8 @@ def start_upload(user, workspace, post, membership, *, channel, filename, size, 
             "file_size_bytes": size,
         }
         if video is None:
+            if draft:
+                body["jrc_pending_creation"] = True
             started = _call(user, "POST", "/upload/initiate", body)
         else:
             started = _call(user, "POST", f"/assets/{video.ff_asset_id}/versions", body)
@@ -306,7 +311,7 @@ def start_upload(user, workspace, post, membership, *, channel, filename, size, 
             else:
                 raise
         if video is None:
-            video = VideoAsset.objects.create(platform_post=locked, ff_asset_id=ff_asset)
+            video = VideoAsset.objects.create(platform_post=locked, ff_asset_id=ff_asset, draft_release_pending=draft)
         try:
             version = VideoVersion.objects.create(
                 video=video,
@@ -440,6 +445,23 @@ def _check_signed_url(url):
 
 def complete_upload(user, workspace, post, version_id, *, s3_key, upload_id):
     """Step 3: FreeFrame checks that every part is in the storage and starts the conversion."""
+    # FreeFrame can discard a refused file. Commit the matching local cleanup
+    # before returning its 422 to the caller.
+    from apps.composer.models import Post
+
+    refused = None
+    with transaction.atomic():
+        post = get_object_or_404(Post.objects.select_for_update(), pk=post.pk)
+        try:
+            return _complete_locked(user, workspace, post, version_id, s3_key=s3_key, upload_id=upload_id)
+        except UploadError as exc:
+            if exc.status != 422:
+                raise
+            refused = exc
+    raise refused
+
+
+def _complete_locked(user, workspace, post, version_id, *, s3_key, upload_id):
     version = _own_version(user, workspace, post, version_id)
     _require_current_editor(user, post)
     if not isinstance(upload_id, str) or not upload_id or not _key_matches(version, s3_key):
@@ -471,8 +493,12 @@ def complete_upload(user, workspace, post, version_id, *, s3_key, upload_id):
     return {"version": str(version.pk), "status": VideoVersion.Status.PROCESSING}
 
 
+@transaction.atomic
 def abort_upload(user, workspace, post, version_id, *, s3_key, upload_id):
     """Discard an unfinished upload of one's own."""
+    from apps.composer.models import Post
+
+    post = get_object_or_404(Post.objects.select_for_update(), pk=post.pk)
     version = _own_version(user, workspace, post, version_id)
     if not isinstance(upload_id, str) or not upload_id or not _key_matches(version, s3_key):
         raise UploadError("Invalid upload.", 403)
@@ -561,10 +587,17 @@ def _apply_remote(version, remote):
     if status == VideoVersion.Status.READY and version.status != VideoVersion.Status.READY:
         # Only the refresh that really flips the version to ready announces it (F7-B03);
         # a second worker or an open tab updating at the same moment finds it ready already.
-        flipped = VideoVersion.objects.filter(pk=version.pk).exclude(status=VideoVersion.Status.READY).update(**changes)
-        if flipped:
-            version.refresh_from_db()
-            notify_video_version(version)
+        from apps.composer.models import Post
+
+        with transaction.atomic():
+            if not Post.objects.select_for_update().filter(pk=version.video.platform_post.post_id).exists():
+                return
+            flipped = (
+                VideoVersion.objects.filter(pk=version.pk).exclude(status=VideoVersion.Status.READY).update(**changes)
+            )
+            if flipped:
+                version = VideoVersion.objects.get(pk=version.pk)
+                notify_video_version(version)
         return
     if any(getattr(version, key) != value for key, value in changes.items()):
         VideoVersion.objects.filter(pk=version.pk).update(**changes)

@@ -100,6 +100,7 @@ def initiate_upload(
             asset_type=asset_type,
             created_by=current_user.id,
             folder_id=body.folder_id,
+            jrc_pending_creation=bool(project.jrc_managed and current_user.jrc_managed and body.jrc_pending_creation),
         )
         db.add(asset)
         db.flush()

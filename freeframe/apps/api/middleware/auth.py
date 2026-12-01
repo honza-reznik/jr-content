@@ -1,3 +1,4 @@
+import os
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 import uuid
@@ -30,6 +31,11 @@ def get_current_user(
     from .rate_limit import enforce_limit
     write = request is not None and request.method in ("POST", "PUT", "PATCH", "DELETE")
     enforce_limit(f"user:{user.id}", "global_w" if write else "global_r", 300 if write else 600, 60)
+    db.info["asset_viewer_id"] = user.id
+    sync_email = os.environ.get("JRC_FF_SYNC_EMAIL", "")
+    db.info["jrc_service_account"] = bool(
+        sync_email and user.is_superadmin and not user.jrc_managed and user.email.lower() == sync_email.lower()
+    )
     return user
 
 def get_optional_user(

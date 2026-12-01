@@ -12,6 +12,7 @@ from apps.approvals import services as approval_services
 from apps.approvals.comments import get_visible_comments
 from apps.approvals.models import ApprovalAction
 from apps.common.htmx import toast_response
+from apps.composer.managers import pending_content
 from apps.composer.models import Post
 
 from .decorators import portal_auth_required
@@ -90,6 +91,7 @@ def portal_dashboard(request):
 
     pending_count = (
         Post.objects.for_workspace(workspace.id)
+        .exclude(pending_content())
         .filter(platform_posts__status="pending_client", platform_posts__trashed_at__isnull=True)
         .distinct()
         .count()
@@ -97,6 +99,7 @@ def portal_dashboard(request):
 
     recent_published = (
         Post.objects.for_workspace(workspace.id)
+        .exclude(pending_content())
         .filter(platform_posts__status="published", platform_posts__trashed_at__isnull=True)
         .distinct()
         .order_by("-published_at")[:5]
@@ -132,6 +135,7 @@ def portal_approval_queue(request):
 
     base = (
         Post.objects.for_workspace(workspace.id)
+        .exclude(pending_content())
         .select_related("author")
         .prefetch_related("platform_posts__social_account", "media_attachments__media_asset")
     )
@@ -280,6 +284,7 @@ def portal_published(request):
 
     posts = (
         Post.objects.for_workspace(workspace.id)
+        .exclude(pending_content())
         .filter(platform_posts__status="published", platform_posts__trashed_at__isnull=True)
         .distinct()
         .select_related("author")

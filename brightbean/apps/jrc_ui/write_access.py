@@ -64,7 +64,7 @@ _rules("calendar", "reschedule bulk_platform_action", domain="service")
 _rules(
     "calendar",
     "queue_create queue_delete queue_reorder queue_entry_remove queue_entry_reslot queue_entry_resolve",
-    "publish_directly",
+    domain="queue",
 )
 _rules(
     "calendar",
@@ -104,7 +104,7 @@ _rules(
 _rules(
     "jrc_production",
     "create move content_detail rename proposed_date shotlist_action mark_published approval_decision "
-    "channels caption_autosave save_board_preset",
+    "channels caption_autosave save_board_preset finish_new_content discard_new_content",
     domain="service",
 )
 _rules("jrc_production", "board_actions trash_action trash_undo", domain="content_batch")
@@ -348,6 +348,11 @@ def enforce_write_rule(request, rule, kwargs):
     permissions = membership.effective_permissions
     if any(not permissions.get(key, False) for key in rule.permissions):
         raise PermissionDenied("You cannot perform this action in this workspace.")
+    if rule.domain == "queue":
+        from apps.members.permissions import can_manage_queues
+
+        if not can_manage_queues(membership):
+            raise PermissionDenied("You cannot manage publishing queues in this workspace.")
     if "publish_directly" in rule.permissions:
         # P1-B32: planning (queues and their slots) follows the one planning rule, as every other path.
         from apps.members.permissions import can_schedule
@@ -419,6 +424,35 @@ def _require_author(request, membership, kind, kwargs):
     require_authored_content(membership.effective_permissions, request.user.pk, obj.author_id)
 
 
+def _check_pending_content(request, kwargs):
+    """Protect browser URLs naming a draft; indirect lookups use the same parent rule."""
+    if not {"workspace_id", "post_id"} <= kwargs.keys() or not request.user.is_authenticated:
+        return
+    from apps.composer.managers import pending_content
+    from apps.composer.models import Post
+    from apps.jrc_production.services import can_create_content
+    from apps.members.access import effective_workspace_membership
+
+    post = (
+        Post.objects.filter(pending_content(), pk=kwargs["post_id"], workspace_id=kwargs["workspace_id"])
+        .select_related("workspace")
+        .first()
+    )
+    if post is None:
+        return
+    membership = effective_workspace_membership(request.user, post.workspace)
+    if membership is None or post.workspace.is_archived or post.author_id != request.user.pk:
+        raise Http404
+    namespace = request.resolver_match.namespace
+    if namespace == "composer" or (
+        namespace == "approvals"
+        and request.resolver_match.url_name in {"approve", "request_changes", "reject", "resume"}
+    ):
+        raise Http404
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and not can_create_content(membership):
+        raise PermissionDenied("You cannot create content.")
+
+
 class WriteAccessMiddleware:
     """Cover normal, HTMX and unsafe non-POST requests through one gate."""
 
@@ -429,6 +463,7 @@ class WriteAccessMiddleware:
         return self.get_response(request)
 
     def process_view(self, request, view_func, view_args, view_kwargs):
+        _check_pending_content(request, view_kwargs)
         if request.method in {"GET", "HEAD", "OPTIONS"}:
             return None
         match = request.resolver_match

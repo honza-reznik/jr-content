@@ -295,7 +295,7 @@ def test_custom_role_download_permissions(
 @pytest.mark.parametrize(
     "missing",
     [
-        "draft",
+        # P2-B49 (JRC-78): no "draft" here: the owner and the client publish directly without approval.
         "pending_review",
         "rejected",
         "empty-caption",
@@ -532,9 +532,10 @@ def test_screens_include_current_and_complete_history(client, post, variant, use
         assert (thumbnail.small_image if tab == "thumbnails" else thumbnail.preview_image).url.encode() in content
         assert thumbnail.image.url.encode() not in content
     approval = client.get(detail(post), {"tab": "approval"}).content
-    assert b"data-thumbnail-image" not in approval
-    assert b"Thumbnail for Instagram" not in approval
-    assert b"data-thumbnail-form" not in approval
+    # P2-B49 (JRC-89): Approval shows the current thumbnail (small copy), never the original, and offers no upload.
+    assert f'src="{current.small_image.url}"'.encode() in approval
+    assert current.image.url.encode() not in approval
+    assert b"data-thumbnail-image" not in approval and b"data-thumbnail-form" not in approval
 
 
 def test_backfill_thumbnail_previews_is_idempotent(post, variant, user):

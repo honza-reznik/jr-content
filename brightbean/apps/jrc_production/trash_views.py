@@ -22,6 +22,7 @@ from django.utils.html import format_html
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
+from apps.composer.managers import is_pending_content, visible_content
 from apps.composer.models import PlatformPost, Post
 from apps.jrc_thumbnails.services import manage_trash as manage_thumbnail_trash
 from apps.jrc_thumbnails.services import trash_items as thumbnail_items
@@ -232,7 +233,9 @@ def context(request, *, write=False, post_required=True):
         except ValueError as exc:
             raise Http404 from exc
         if post_required:
-            get_object_or_404(Post.all_objects, pk=post_id, workspace=membership.workspace)
+            get_object_or_404(
+                Post.all_objects.filter(visible_content(request.user)), pk=post_id, workspace=membership.workspace
+            )
     kind = request.GET.get("type", "")
     cards = []
     if membership:
@@ -240,6 +243,8 @@ def context(request, *, write=False, post_required=True):
             if kind and kind != key:
                 continue
             for row in loader(membership, post_id or None):
+                if is_pending_content(row["post"]) and row["post"].author_id != request.user.pk:
+                    continue
                 if post_id and str(row["post"].pk) != post_id:
                     continue
                 cards.append(

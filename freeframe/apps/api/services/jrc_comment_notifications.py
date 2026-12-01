@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
+from ..models.asset import Asset
 from ..models.jrc_comment_event import JrcCommentEvent
 
 log = logging.getLogger(__name__)
@@ -33,12 +34,14 @@ def deliver_next_jrc_comment(db):
     now = datetime.now(timezone.utc)
     event = (
         db.query(JrcCommentEvent)
+        .join(Asset, Asset.id == JrcCommentEvent.asset_id)
         .filter(
             JrcCommentEvent.delivered_at.is_(None),
             JrcCommentEvent.next_attempt_at <= now,
+            Asset.jrc_pending_creation.is_(False),
         )
         .order_by(JrcCommentEvent.next_attempt_at, JrcCommentEvent.comment_id)
-        .with_for_update(skip_locked=True)
+        .with_for_update(of=JrcCommentEvent, skip_locked=True)
         .first()
     )
     if event is None:

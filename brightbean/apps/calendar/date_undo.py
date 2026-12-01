@@ -6,7 +6,8 @@ from django.core.exceptions import ValidationError
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from apps.composer.models import PlatformPost, Post
+from apps.composer.models import PlatformPost
+from apps.composer.services import sync_post_scheduled_at
 from apps.jrc_ui.undo import read_undo_token
 
 from .drag import manual_publication, save_publication_date
@@ -23,7 +24,7 @@ def _datetime(value):
 
 
 def date_snapshot(outputs):
-    """Snapshot either actual publications or the plan, including inherited dates and queue entries."""
+    """Snapshot the selected outputs' dates and queue entries."""
     if all(manual_publication(output) for output in outputs):
         return {
             "publications": {
@@ -37,12 +38,7 @@ def date_snapshot(outputs):
             },
         }
 
-    parents = {output.post_id for output in outputs}
     return {
-        "posts": {
-            str(post.pk): [_stamp(post.scheduled_at), _stamp(post.proposed_publish_at)]
-            for post in Post.objects.filter(pk__in=parents)
-        },
         "outputs": {
             str(output.pk): [
                 _stamp(output.scheduled_at),
@@ -50,8 +46,7 @@ def date_snapshot(outputs):
                 output.status,
                 _stamp(output.updated_at),
             ]
-            # Outputs in Trash too: moving every active output also clears their proposals.
-            for output in PlatformPost.all_objects.filter(post_id__in=parents)
+            for output in PlatformPost.objects.filter(pk__in=[item.pk for item in outputs])
         },
         "queue": {
             str(output.pk): {
@@ -84,8 +79,6 @@ def restore_dates(workspace, user, outputs, token):
     now = timezone.now()
     for output in outputs:
         previous = before["outputs"][str(output.pk)][0]
-        if not previous and output.status == PlatformPost.Status.SCHEDULED:
-            previous = before["posts"][str(output.post_id)][0]
         if previous and _datetime(previous) <= now:
             raise ValidationError("The previous publication time has passed. Choose a future time in the calendar.")
 
@@ -94,11 +87,8 @@ def restore_dates(workspace, user, outputs, token):
             PlatformPost.all_objects.filter(pk=pk).update(
                 scheduled_at=_datetime(dates[0]), proposed_publish_at=_datetime(dates[1]), updated_at=now
             )
-    for pk, dates in before["posts"].items():
-        if dates != after["posts"][pk]:
-            Post.objects.filter(pk=pk).update(
-                scheduled_at=_datetime(dates[0]), proposed_publish_at=_datetime(dates[1]), updated_at=now
-            )
+    for post in {output.post_id: output.post for output in outputs}.values():
+        sync_post_scheduled_at(post)
     for output in outputs:
         pk = str(output.pk)
         entries = queue_entries_of(output)

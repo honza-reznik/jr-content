@@ -70,7 +70,8 @@ def test_batch_move_rules_and_request_approval(content, workspace, user, client,
     )
     assert response.status_code == 200
     result = response.json()["results"][0]
-    allowed = actor_role != "viewer" and (target != "ready" or actor_role in {"owner", "manager"})
+    # P2-B49 (JRC-78): the client plans too (publish_directly).
+    allowed = actor_role != "viewer" and (target != "ready" or actor_role in {"owner", "manager", "client"})
     assert result["ok"] is allowed
     content.refresh_from_db()
     if allowed:

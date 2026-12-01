@@ -231,3 +231,27 @@ def queue_workspace(workspace_id, *, using="default"):
 def queue_account(user_id, *, using="default"):
     VideoAccountSyncRequest.objects.using(using).update_or_create(user_id=user_id, defaults={"last_error": ""})
     transaction.on_commit(lambda: try_sync_account(user_id), using=using)
+
+
+def release_draft_videos(post_id=None):
+    """Retry a release until FreeFrame confirms it. Only committed, active content is eligible."""
+    from apps.composer.managers import pending_content
+
+    from .models import VideoAsset
+
+    assets = VideoAsset.objects.filter(
+        draft_release_pending=True,
+        platform_post__post__trashed_at__isnull=True,
+    ).exclude(pending_content(prefix="platform_post__post__"))
+    if post_id is not None:
+        assets = assets.filter(platform_post__post_id=post_id)
+    api = FreeFrameClient(timeout=(2, 3))
+    for asset in assets.order_by("pk")[:50]:
+        try:
+            api.request("PUT", f"/jrc-sync/assets/{asset.ff_asset_id}/release-draft")
+        except FreeFrameError as exc:
+            logger.warning("FreeFrame draft video release pending for %s (HTTP %s)", asset.pk, exc.status_code)
+            if exc.status_code != 404:
+                return
+            continue
+        assets.filter(pk=asset.pk).update(draft_release_pending=False)

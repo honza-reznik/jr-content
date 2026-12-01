@@ -78,6 +78,8 @@ def duplicate_version(
             raise HTTPException(400, "The target video belongs to another project")
         if target.id == source_asset.id:
             raise HTTPException(400, "Choose another video than the source")
+        if source_asset.jrc_pending_creation and not target.jrc_pending_creation:
+            raise HTTPException(409, "Create the source content before copying to a shared video")
         if target.asset_type != AssetType.video:
             raise HTTPException(400, "The target is not a video")
     else:
@@ -86,6 +88,7 @@ def duplicate_version(
             raise HTTPException(422, "A name for the new video is required")
         target = Asset(
             project_id=source_asset.project_id, name=name[:255], asset_type=AssetType.video, created_by=user.id,
+            jrc_pending_creation=source_asset.jrc_pending_creation,
         )
         db.add(target)
         db.flush()

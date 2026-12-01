@@ -209,7 +209,11 @@ def entry_output(entry):
 
 
 def _queue_output(post, queue, output):
+    from apps.composer.models import Post
     from apps.composer.services import lock_copies
+    from apps.jrc_production.services import require_created
+
+    require_created(Post.objects.select_for_update(of=("self",)).get(pk=post.pk))
 
     copies = lock_copies([post.pk], [output.pk] if output is not None else None)
     matching = [copy for copy in copies if copy.social_account_id == queue.social_account_id]
@@ -432,10 +436,7 @@ def remove_from_queue(entry):
     """Remove a single entry, leaving a gap; neighbours are untouched.
 
     Comment §3: delete the QueueEntry and clear the matching PlatformPost's
-    schedule. The child is transitioned ``scheduled→draft`` (which nulls
-    ``scheduled_at``) rather than nulled directly, so it can't become instantly
-    due via the publisher's ``Coalesce(scheduled_at, post__scheduled_at)``
-    fallback while the parent aggregate still points at a past time.
+    schedule by transitioning it from scheduled to draft.
     """
     from django.db import transaction
 
@@ -587,24 +588,7 @@ def repair_future_published_scheduled_at(*, workspace_id=None, apply=True):
 
         with transaction.atomic():
             posts = list(Post.objects.filter(id__in=post_ids))
-            # Snapping a published child back to its past ``published_at`` lowers
-            # the parent ``Post.scheduled_at`` aggregate (min-of-children) into
-            # the past. A SCHEDULED sibling with ``scheduled_at=NULL`` resolves
-            # its due time through the publisher's
-            # ``Coalesce(scheduled_at, post__scheduled_at)`` fallback, so a
-            # backward parent move would make that sibling instantly due and
-            # publish it early. Pin such siblings to their current effective time
-            # *before* lowering the parent, so the repair never drags a pending
-            # post's schedule into the past.
-            for post in posts:
-                if post.scheduled_at is not None:
-                    post.platform_posts.filter(
-                        status=PlatformPost.Status.SCHEDULED,
-                        scheduled_at__isnull=True,
-                    ).update(scheduled_at=post.scheduled_at)
-            # Snap each corrupt published child back to its real publish instant,
-            # then recompute the parent aggregate so listings and Coalesce
-            # fallbacks line up again.
+            # Repair the recorded slot of the published output before refreshing the aggregate.
             affected.update(scheduled_at=F("published_at"))
             for published_at, stale_entries in queue_entry_targets:
                 queue_entry_count += stale_entries.update(assigned_slot_datetime=published_at)

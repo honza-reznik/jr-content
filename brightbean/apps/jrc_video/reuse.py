@@ -21,6 +21,7 @@ import uuid
 
 from django.db import transaction
 
+from apps.composer.managers import is_pending_content
 from apps.composer.models import PlatformPost, Post
 
 from .client import FreeFrameError, FreeFrameUserClient
@@ -126,7 +127,9 @@ def reuse_version(user, workspace, post, membership, version_id, *, target, keep
             raise UploadError("The video service returned an unexpected answer.", 502)
         try:
             if video is None:
-                video = VideoAsset.objects.create(platform_post=locked, ff_asset_id=ff_asset)
+                video = VideoAsset.objects.create(
+                    platform_post=locked, ff_asset_id=ff_asset, draft_release_pending=is_pending_content(locked_post)
+                )
             version = VideoVersion.objects.create(
                 video=video,
                 number=number,
@@ -149,7 +152,8 @@ def reuse_version(user, workspace, post, membership, version_id, *, target, keep
             logger.error("FreeFrame version %s (asset %s) created but not mirrored locally", ff_version, ff_asset)
             raise
         returned = return_edited_to_review(locked_post, before)
-        transaction.on_commit(lambda: notify_video_version(version))
+        if not is_pending_content(locked_post):
+            transaction.on_commit(lambda: notify_video_version(version))
     result = {
         "version": str(version.pk),
         "number": version.number,

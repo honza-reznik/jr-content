@@ -52,18 +52,8 @@
         target.focus();
     });
 
-    if (!holder) {
-        const field = wrapper.closest("form").elements.creation_tab;
-        wrapper.addEventListener("click", event => {
-            const link = event.target.closest("[data-tab-link]");
-            if (!link || link.dataset.tabLink === field.value) return;
-            document.getElementById(`new-tab-${field.value}`).hidden = true;
-            field.value = link.dataset.tabLink;
-            document.getElementById(link.getAttribute("aria-controls")).hidden = false;
-            markActive(field.value);
-        });
-        return;
-    }
+    // P2-B51: on the New content page each section submits the form, which creates the content (no panel here).
+    if (!holder) return;
 
     holder.addEventListener("click", async event => {
         const copy = event.target.closest("[data-copy-tab-link]");

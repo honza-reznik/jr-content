@@ -206,9 +206,12 @@ class TestScheduleRouteHonoursApprovalWorkflow:
     so every draft → scheduled path is covered.
     """
 
-    def test_schedule_route_blocked_when_workspace_requires_approval(
+    def test_schedule_route_lets_publishing_rights_bypass_required_approval(
         self, user, workspace_owner, workspace, social_account
     ):
+        # JR Content (P2-B49, JRC-78): ``publish_directly`` now means "may publish without the approval"
+        # on every path, REST included; the gate still holds copies waiting for a decision
+        # (``test_approval_modes.test_nothing_goes_out_while_waiting_or_sent_back``).
         from apps.api_keys import services
 
         workspace.approval_workflow_mode = "required_internal"
@@ -237,11 +240,9 @@ class TestScheduleRouteHonoursApprovalWorkflow:
             data=json.dumps({"scheduled_at": when}),
             content_type="application/json",
         )
-        assert r.status_code == 422
-        assert "approval" in r.json()["detail"].lower()
-        # And the draft is unchanged.
+        assert r.status_code == 200, r.content
         pp = PlatformPost.objects.get(post=post)
-        assert pp.status == "draft"
+        assert pp.status == "scheduled"
 
 
 # ===========================================================================

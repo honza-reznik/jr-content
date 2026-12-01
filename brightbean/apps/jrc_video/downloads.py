@@ -13,13 +13,14 @@ def _final_ready(video):
     return bool(video and video.final_version_id and video.final_version.status == VideoVersion.Status.READY)
 
 
-def missing_for_publication(variant, *, caption, video, download=False, content=None):
+def missing_for_publication(variant, *, caption, video, download=False, content=None, membership=None):
     """What this channel copy still needs before it may be marked as published or its final files downloaded.
 
     One list for the server rule and for the texts of disabled buttons (P1-B27): the approval
     workflow of the workspace (``release_blocker``: a draft goes out directly only where the mode
-    does not require approval), a saved caption and, when there is a video (always for a download),
-    a ready version marked final. Publishing rights are checked separately.
+    does not require approval or ``membership`` may publish directly, P2-B49), a saved caption and,
+    when there is a video (always for a download), a ready version marked final. Publishing rights
+    are checked separately.
     """
     missing = []
     from .carousel import items, ready
@@ -27,7 +28,7 @@ def missing_for_publication(variant, *, caption, video, download=False, content=
     if content is None:
         content = list(items(variant))
     if variant.status != PlatformPost.Status.PUBLISHED:
-        reason = release_blocker(variant.post.workspace, variant.status)
+        reason = release_blocker(variant.post.workspace, variant.status, membership)
         if reason:
             missing.append(reason)
     if not caption.strip():
@@ -52,7 +53,9 @@ def can_download_final(membership, variant, *, caption, video, content=None):
             PlatformPost.Status.SCHEDULED,
             PlatformPost.Status.PUBLISHED,
         }
-        and not missing_for_publication(variant, caption=caption, video=video, download=True, content=content)
+        and not missing_for_publication(
+            variant, caption=caption, video=video, download=True, content=content, membership=membership
+        )
     )
 
 

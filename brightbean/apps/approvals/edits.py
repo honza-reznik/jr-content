@@ -45,14 +45,16 @@ class ReviewedContent:
     copies: dict
 
 
-def _final_videos(post):
-    """``{copy id: final version id}`` of the channel videos (one video per copy, ADR-002)."""
+def _final_media(post):
+    """Final media for each output, in the carousel order used by Publish."""
     if not django_apps.is_installed("apps.jrc_video"):
         return {}
     from apps.jrc_video.models import ContentItem
 
-    rows = ContentItem.objects.filter(platform_post__post_id=post.pk, trashed_at__isnull=True).values_list(
-        "platform_post_id", "pk", "video__final_version_id", "final_image_id"
+    rows = (
+        ContentItem.objects.filter(platform_post__post_id=post.pk, trashed_at__isnull=True)
+        .order_by("position", "created_at", "pk")
+        .values_list("platform_post_id", "pk", "video__final_version_id", "final_image_id")
     )
     result = {}
     for output_id, item_id, video_final, image_final in rows:
@@ -72,14 +74,14 @@ def reviewed_content(post):
 
     lock_copies([post.pk])
     own_fields = [own for own, _ in COPY_FIELDS]
-    videos = _final_videos(post)
+    final_media = _final_media(post)
     copies = {}
     for pk, *own in PlatformPost.objects.filter(post_id=post.pk).values_list("pk", *own_fields):
         texts = tuple(
             value if value is not None else getattr(post, base)
             for value, (_, base) in zip(own, COPY_FIELDS, strict=True)
         )
-        copies[pk] = (*texts, videos.get(pk))
+        copies[pk] = (*texts, final_media.get(pk))
     media = tuple(
         PostMedia.objects.filter(post_id=post.pk).order_by("position", "id").values_list("media_asset_id", "alt_text")
     )
@@ -106,7 +108,7 @@ def return_edited_to_review(post, before):
         return []
     after = reviewed_content(post)
     whole = before.shared != after.shared
-    returned, planned_times, times_dropped = [], [], False
+    returned, times_dropped = [], False
     candidates = (
         PlatformPost.objects.filter(post_id=post.pk, status__in=PlatformPost.REVIEW_RETURN_STATUSES)
         .select_related("social_account")
@@ -121,37 +123,28 @@ def return_edited_to_review(post, before):
         # Conditional on the state just read (the copies are locked since the snapshot; this also
         # holds for a writer that did not lock): a copy the publisher claimed is never overwritten.
         changes = {"status": PlatformPost.Status.PENDING_REVIEW, "updated_at": timezone.now()}
+        # P2-B48 (JRC-91): the dropped planned time stays visible as this output's own proposed date.
+        planned_at = pp.scheduled_at if timed and is_planned(pp) else None
+        kept_at = planned_at if planned_at is not None and planned_at > timezone.now() else None
         if timed:
             changes["scheduled_at"] = None
+            if kept_at is not None:
+                changes["proposed_publish_at"] = kept_at
         if not PlatformPost.objects.filter(pk=pp.pk, status=pp.status).update(**changes):
             continue
         pp.returned_from = pp.status
         pp.taken_out_of_plan = is_planned(pp)
         if timed:
-            if pp.taken_out_of_plan and pp.scheduled_at is not None:
-                planned_times.append(pp.scheduled_at)
             pp.scheduled_at = None
+            if kept_at is not None:
+                pp.proposed_publish_at = kept_at
             queue_entries_of(pp).delete()  # P2-B14: never the entry of a sibling output
             times_dropped = True
         pp.status = PlatformPost.Status.PENDING_REVIEW
         returned.append(pp)
     if times_dropped:
         sync_post_scheduled_at(post)
-        _keep_planned_time_as_proposal(post, planned_times)
     return returned
-
-
-def _keep_planned_time_as_proposal(post, planned_times):
-    """The dropped planned date stays visible as the content's proposed date (JR detail, board, composer).
-
-    Only when nothing else of the content is still planned (``Post.scheduled_at`` is then empty) and
-    there is no proposal yet; a past time is no proposal.
-    """
-    upcoming = [when for when in planned_times if when > timezone.now()]
-    if not upcoming or post.scheduled_at is not None or post.proposed_publish_at is not None:
-        return
-    post.proposed_publish_at = min(upcoming)
-    post.save(update_fields=["proposed_publish_at", "updated_at"])
 
 
 def _names(copies):

@@ -3,8 +3,8 @@ detail panel supplies data-output for Copy link. Links also work as ordinary nav
 {% if output_links|length > 1 or active_tab == "content" and output_links %}
 <nav class="jrc-output-tabs" aria-label="Outputs">
     {% for item in output_links %}
-    <a href="{{ item.url }}" data-output-link="{{ item.id }}" title="{{ item.title }}" aria-label="{{ item.title }}{% if item.qualifier %} ({{ item.qualifier }}){% endif %}"{% if item.selected %} aria-current="page"{% endif %}>
-        {% include "jrc_channels/icon.html" with account=item.account only %}<span>{{ item.format }}</span>{% if item.qualifier %}<span class="jrc-output-qualifier">{{ item.qualifier }}</span>{% endif %}
+    <a href="{{ item.url }}" data-output-link="{{ item.id }}" title="{{ item.title }}" aria-label="{{ item.title }}{% if item.qualifier %} ({{ item.qualifier }}){% endif %}{% if item.mark %}, {{ item.mark }}{% endif %}"{% if item.selected %} aria-current="page"{% endif %}>
+        {% include "jrc_channels/icon.html" with account=item.account only %}<span>{{ item.format }}</span>{% if item.qualifier %}<span class="jrc-output-qualifier">{{ item.qualifier }}</span>{% endif %}{% if item.mark %}<span class="jrc-output-mark" data-output-mark="{{ item.mark|lower }}" aria-hidden="true">{{ item.mark }}</span>{% endif %}
     </a>
     {% endfor %}
 </nav>
