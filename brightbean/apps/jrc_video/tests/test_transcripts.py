@@ -204,7 +204,8 @@ def test_transcript_uses_video_download_rule(client, workspace, setup, versions,
         version.video.final_version = version
         version.video.save()
     client.force_login(make_user(workspace, f"srt-matrix-{role}@example.invalid", role))
-    status = 200 if role == "client" and approved and is_final else 403
+    # P2-B49 (JRC-78): the client publishes directly, so the missing approval no longer stops the download.
+    status = 200 if role == "client" and is_final else 403
     assert client.get(path).status_code == status
     assert client.get(path + "?preview=1").status_code == status
     rows = client.get(url("upload_status", workspace, setup)).json()["channels"][0]["versions"]

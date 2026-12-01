@@ -64,7 +64,7 @@ _rules("calendar", "reschedule bulk_platform_action", domain="service")
 _rules(
     "calendar",
     "queue_create queue_delete queue_reorder queue_entry_remove queue_entry_reslot queue_entry_resolve",
-    "publish_directly",
+    domain="queue",
 )
 _rules(
     "calendar",
@@ -348,6 +348,11 @@ def enforce_write_rule(request, rule, kwargs):
     permissions = membership.effective_permissions
     if any(not permissions.get(key, False) for key in rule.permissions):
         raise PermissionDenied("You cannot perform this action in this workspace.")
+    if rule.domain == "queue":
+        from apps.members.permissions import can_manage_queues
+
+        if not can_manage_queues(membership):
+            raise PermissionDenied("You cannot manage publishing queues in this workspace.")
     if "publish_directly" in rule.permissions:
         # P1-B32: planning (queues and their slots) follows the one planning rule, as every other path.
         from apps.members.permissions import can_schedule

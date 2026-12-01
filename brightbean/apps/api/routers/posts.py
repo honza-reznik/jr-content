@@ -308,6 +308,7 @@ def create(request, payload: CreatePostRequest):
             author=request.user if not request.user.is_anonymous else None,
             status="scheduled" if payload.action == "schedule" else "draft",
             platform_overrides=platform_overrides,
+            membership=getattr(request, "workspace_membership", None),
         )
         body = _post_to_response(request, post)
         status_code = 201
@@ -519,7 +520,12 @@ def schedule(request, post_id: uuid.UUID, payload: ScheduleRequest):
             raise HttpError(403, str(exc)) from exc
         for pp in drafts:
             try:
-                transition_platform_post(pp, "scheduled", scheduled_at=payload.scheduled_at)
+                transition_platform_post(
+                    pp,
+                    "scheduled",
+                    scheduled_at=payload.scheduled_at,
+                    membership=getattr(request, "workspace_membership", None),
+                )
             except ValueError as exc:
                 raise HttpError(422, str(exc)) from exc
 

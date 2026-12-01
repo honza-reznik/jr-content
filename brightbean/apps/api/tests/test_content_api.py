@@ -420,7 +420,8 @@ def test_role_matrix_matches_the_ui(workspace, user, org_owner, content, role, o
     assert api(key, "get", f"{content.pk}/captions/{variant.pk}").status_code == 200
     assert api(key, "get", f"{content.pk}/comments").status_code == 200
     stage = api(key, "get", f"{content.pk}/stage").json()
-    assert bool(stage["available_moves"]) == can_move
+    # P2-B49 (JRC-78): the client may plan (Ready) any content of its client, not only its own.
+    assert bool(stage["available_moves"]) == (can_move or role == "client")
 
     write_script = api(key, "post", f"{content.pk}/script", {"markdown": "Role text"})
     assert write_script.status_code == (201 if can_write_text else 403)

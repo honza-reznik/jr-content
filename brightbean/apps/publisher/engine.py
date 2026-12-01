@@ -54,6 +54,7 @@ from providers import VIDEO_POST_TYPES, get_provider
 from providers.exceptions import ProviderError, PublishError, RateLimitError
 from providers.types import PostType, PublishContent, PublishState
 
+from .media import ordered_attachments, publishing_artwork, publishing_attachments
 from .models import PublishLog, RateLimitState
 
 logger = logging.getLogger(__name__)
@@ -740,7 +741,7 @@ class PublishEngine:
         """
         account = platform_post.social_account
         platform = account.platform
-        attachments = list(platform_post.post.media_attachments.select_related("media_asset").order_by("position"))
+        attachments = ordered_attachments(platform_post.post)
 
         # Every scheduled row passes through here, however it was scheduled, so
         # this is where a post the platform can only refuse is stopped for
@@ -778,8 +779,7 @@ class PublishEngine:
 
         # For video-only platforms (YouTube, TikTok), skip non-video attachments
         video_only = set(provider.supported_post_types) <= VIDEO_POST_TYPES
-        if video_only:
-            attachments = [pm for pm in attachments if pm.media_asset.media_type == "video"]
+        attachments = publishing_attachments(attachments, video_only=video_only)
 
         # Providers that publish from a hosted URL never read ``media_files``,
         # so pulling the bytes down for them is pure cost — and on a small dyno
@@ -794,8 +794,6 @@ class PublishEngine:
         try:
             for pm in attachments:
                 asset = pm.media_asset
-                if not asset.file:
-                    continue
                 usable_attachments += 1
                 # Track the first media type for post type detection
                 if first_media_type is None:
@@ -838,38 +836,16 @@ class PublishEngine:
             # Pop link_url from extra and set on PublishContent directly
             link_url = extra.pop("link_url", None)
 
-            # Resolve thumbnail_asset_id → temp file path for providers that
-            # need to upload a custom thumbnail (YouTube).
-            thumb_asset_id = extra.pop("thumbnail_asset_id", None)
-            if thumb_asset_id:
-                from apps.media_library.models import MediaAsset
-
-                try:
-                    thumb_asset = MediaAsset.objects.get(id=thumb_asset_id)
-                    if thumb_asset.file:
-                        suffix = os.path.splitext(thumb_asset.filename)[1] or ".jpg"
-                        tmp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)  # noqa: SIM115
-                        tmp.close()
-                        temp_files.append(tmp.name)
-                        download_to_path(thumb_asset.file, tmp.name)
-                        extra["thumbnail_file"] = tmp.name
-                except MediaAsset.DoesNotExist:
-                    logger.warning("Thumbnail asset %s not found", thumb_asset_id)
-
-            # Resolve cover_image_asset_id → temp file (Pinterest video pins)
-            cover_asset_id = extra.pop("cover_image_asset_id", None)
-            if cover_asset_id:
-                try:
-                    cover_asset = MediaAsset.objects.get(id=cover_asset_id)
-                    if cover_asset.file:
-                        suffix = os.path.splitext(cover_asset.filename)[1] or ".jpg"
-                        tmp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)  # noqa: SIM115
-                        tmp.close()
-                        temp_files.append(tmp.name)
-                        download_to_path(cover_asset.file, tmp.name)
-                        extra["cover_image_file"] = tmp.name
-                except MediaAsset.DoesNotExist:
-                    logger.warning("Cover image asset %s not found", cover_asset_id)
+            # Providers upload selected thumbnails and covers from local files.
+            extra.pop("thumbnail_asset_id", None)
+            extra.pop("cover_image_asset_id", None)
+            for file_field, _, asset in publishing_artwork(platform_post.post, platform_extra):
+                suffix = os.path.splitext(asset.filename)[1] or ".jpg"
+                tmp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)  # noqa: SIM115
+                tmp.close()
+                temp_files.append(tmp.name)
+                download_to_path(asset.file, tmp.name)
+                extra[file_field] = tmp.name
 
             post_type = self._resolve_post_type(
                 platform=platform,

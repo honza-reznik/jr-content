@@ -1,80 +1,156 @@
-<div class="mb-5">
-    <p class="mt-1 text-sm text-stone-500">What is being approved, and who decides.</p>
+{% load jrc_thumbnails %}{% comment %}P2-B49 (JRC-89): what goes out, output by output (the output tabs above), with the decision
+for that output and "Approve all" for every output waiting for this member. Concept and Script are not here.{% endcomment %}
+<div class="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <p data-approval-status class="rounded-xl border px-4 py-3 text-sm font-medium {% if approval_waiting %}border-accent-200 bg-accent-50 text-accent-900{% else %}border-stone-200 bg-stone-50 text-stone-700{% endif %}">{{ approval_status|default:"Nothing to decide yet." }}</p>
+    {% if approval_waiting %}
+    <form method="post" action="{% url 'jrc_production:approval_decision' workspace_id=workspace.id post_id=post.id %}" data-approval-all
+          data-jrc-confirm="Approve {% if approval_waiting|length == 1 %}the output{% else %}all {{ approval_waiting|length }} outputs{% endif %} waiting for your approval: {% for entry in approval_waiting %}{{ entry.output.output_title }}{% if not forloop.last %}, {% endif %}{% endfor %}?{% if approval_all_on_behalf %} Where it is the client's turn, you approve on behalf of the client and the decision is recorded under your name.{% endif %}">
+        {% csrf_token %}
+        <input type="hidden" name="decision" value="approve_all">
+        {% for entry in approval_waiting %}<input type="hidden" name="output" value="{{ entry.output.pk }}:{{ entry.revision }}">{% endfor %}
+        <button type="submit" class="w-full rounded-lg bg-accent-500 px-4 py-2.5 text-sm font-semibold text-on-accent hover:bg-accent-600 focus:outline-none focus:ring-2 focus:ring-accent-300 sm:w-auto">Approve all ({{ approval_waiting|length }})</button>
+    </form>
+    {% endif %}
 </div>
 
-<p data-approval-status class="mb-5 rounded-xl border px-4 py-3 text-sm font-medium {% if approval_can_decide %}border-accent-200 bg-accent-50 text-accent-900{% else %}border-stone-200 bg-stone-50 text-stone-700{% endif %}">{{ approval_status|default:"Nothing to decide yet." }}</p>
+{% with panel=approval_panel %}
+{% if panel %}
+<article class="rounded-xl border border-stone-200 p-4 sm:p-5" aria-labelledby="approval-output-title" data-approval-output="{{ panel.output.pk }}">
+    <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <h3 id="approval-output-title" class="min-w-0 break-words font-semibold text-stone-900">{% include "jrc_channels/icon.html" with account=panel.output.social_account %} {{ panel.output.output_title }}</h3>
+        <span class="w-fit rounded-full {% if panel.can_approve or panel.can_request_changes %}bg-accent-100 text-accent-900{% else %}bg-stone-100 text-stone-700{% endif %} px-3 py-1 text-xs font-medium" data-approval-output-status>{{ panel.status_text|default:panel.output.get_status_display }}</span>
+    </div>
 
-<section class="space-y-5" aria-label="What is being approved" data-approval-summary>
-    <article class="rounded-xl border border-stone-200 p-4 sm:p-5">
-        <h3 class="font-semibold text-stone-900">Captions</h3>
-        <ul class="mt-3 space-y-3">
-            {% for item in approval_captions %}
-            <li class="rounded-lg bg-stone-50 p-3" data-approval-caption>
-                <p class="text-xs font-semibold text-stone-500">{{ item.label }}{% if item.number %} · version {{ item.number }}{% endif %}</p>
-                <p class="mt-1 whitespace-pre-wrap break-words text-sm leading-6 text-stone-700">{% if item.text %}{{ item.text }}{% else %}<span class="text-stone-500">No caption yet.</span>{% endif %}</p>
-                <a href="{{ item.url }}" class="mt-2 inline-block text-sm font-medium text-accent-700 hover:text-accent-800" aria-label="Open caption for {{ item.label }}">Open caption</a>
-            </li>
-            {% empty %}
-            <li class="text-sm text-stone-500">No channels yet.</li>
-            {% endfor %}
-        </ul>
-    </article>
-
-    <article class="rounded-xl border border-stone-200 p-4 sm:p-5">
-        <h3 class="font-semibold text-stone-900">Content</h3>
-        <ul class="mt-3 space-y-3">
-            {% for item in approval_videos %}
-            <li class="rounded-lg bg-stone-50 p-3" data-approval-video>
-                <p class="text-xs font-semibold text-stone-500">{{ item.label }}</p>
-                {% if item.kind == "final" %}
-                <p class="mt-1 text-sm text-stone-700"><span class="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800">Final for publishing</span> version {{ item.number }}{% if item.duration %} · {{ item.duration }}{% endif %}{% if item.by %} · marked by {{ item.by }}{% endif %}{% if item.at %} · {{ item.at|date:"M j, Y" }}{% endif %}</p>
-                {% elif item.kind == "latest" %}
-                <p class="mt-1 text-sm text-stone-700">Latest version {{ item.number }}{% if item.duration %} · {{ item.duration }}{% endif %} <span class="text-stone-500">(not marked as final yet)</span></p>
+    <section class="mt-4" aria-label="Content for {{ panel.output.output_title }}" data-approval-content>
+        <h4 class="mb-2 text-xs font-semibold uppercase tracking-wide text-stone-500">Content</h4>
+        {% if panel.attachments %}
+        <ol class="flex flex-col gap-3" aria-label="Content items in publishing order">
+            {% for row in panel.attachments %}
+            {% with asset=row.media_asset %}
+            <li class="rounded-lg border border-stone-200 p-3" data-approval-attachment="{{ asset.pk }}">
+                {% if asset.is_video %}
+                <video src="{{ asset.file.url }}" controls playsinline preload="metadata" class="max-h-96 max-w-full rounded-lg" aria-label="{{ asset.filename }}"></video>
+                {% elif asset.media_type == "image" or asset.media_type == "gif" %}
+                <img src="{{ asset.file.url }}" alt="{{ row.alt_text|default:asset.filename }}" loading="lazy" class="max-h-96 max-w-full rounded-lg">
                 {% else %}
-                <p class="mt-1 text-sm text-stone-500">No content item yet.</p>
+                <a href="{{ asset.file.url }}" class="break-words text-accent-700 underline">{{ asset.filename }}</a>
                 {% endif %}
             </li>
-            {% empty %}
-            <li class="text-sm text-stone-500">No channels yet.</li>
+            {% endwith %}
             {% endfor %}
-        </ul>
-        <a href="?tab=content" class="mt-3 inline-block text-sm font-medium text-accent-700 hover:text-accent-800">View all content items</a>
-    </article>
-</section>
+        </ol>
+        {% elif panel.media.items %}
+        <div class="jrc-approval-stage" data-approval-stage>
+            <form method="post" action="{% url 'video_sso' %}" target="jrc-approval-frame" data-approval-sso hidden>{% csrf_token %}<input type="hidden" name="next" value=""></form>
+            <iframe name="jrc-approval-frame" title="Video player for {{ panel.output.output_title }}" class="jrc-media-frame" data-approval-frame allow="fullscreen" allowfullscreen hidden></iframe>
+            <figure class="jrc-image-preview" data-approval-image hidden><img alt="" data-approval-image-img></figure>
+            <p class="mt-2 rounded-lg border border-dashed border-stone-300 px-4 py-6 text-center text-sm text-stone-500" data-approval-missing hidden></p>
+            <button type="button" class="mt-2 text-sm font-medium text-accent-700 underline" data-approval-version-toggle hidden></button>
+            <p class="mt-2 text-sm text-stone-600" data-approval-stage-label aria-live="polite"></p>
+        </div>
+        <ol class="jrc-media-items mt-3" aria-label="Content items in publishing order"{% if panel.media.items|length == 1 %} hidden{% endif %}>
+            {% for row in panel.media.items %}
+            <li class="jrc-media-item">
+                <button type="button" class="jrc-approval-item" data-approval-item data-kind="{{ row.item.kind }}"
+                        data-label="{% if row.item.name %}{{ row.position }} · {{ row.item.name }}{% else %}Item {{ row.position }}{% endif %} · {{ row.item.get_kind_display }}"
+                        {% if row.ready %}data-final-number="{{ row.number }}"{% if row.player_path %} data-player="{{ row.player_path }}"{% elif row.item.kind == 'image' %} data-image="{{ row.preview_url }}"{% endif %}{% endif %}
+                        {% if row.latest_number %}data-latest-number="{{ row.latest_number }}"{% endif %}{% if row.latest_player_path %} data-latest-player="{{ row.latest_player_path }}"{% endif %}{% if row.latest_preview_url %} data-latest-image="{{ row.latest_preview_url }}"{% endif %}{% if forloop.first %} aria-current="true"{% endif %}>
+                    <span class="jrc-media-thumb">
+                        {% if row.ready and row.preview_url %}<img src="{{ row.preview_url }}" alt="" loading="lazy">{% else %}{{ row.item.get_kind_display }}{% endif %}
+                        {% if row.item.kind == 'video' and row.ready and row.preview_url %}<span data-video-play-icon aria-hidden="true">▶</span>{% endif %}
+                    </span>
+                    <strong class="jrc-media-item-name">{% if row.item.name %}{{ row.position }} · {{ row.item.name }}{% else %}Item {{ row.position }}{% endif %}</strong>
+                    <span>{{ row.item.get_kind_display }}{% if row.ready %} · v{{ row.number }}{% endif %}</span>
+                </button>
+            </li>
+            {% endfor %}
+        </ol>
+        <p class="mt-2 text-xs text-stone-500">{% if panel.media.can_comment %}Comment on the video right in the player. Comments on images and earlier versions are in <a href="{{ panel.content_url }}" class="text-accent-700 underline">Content</a>.{% else %}All versions are in <a href="{{ panel.content_url }}" class="text-accent-700 underline">Content</a>.{% endif %}</p>
+        {% else %}
+        <p class="text-sm text-stone-500" data-approval-no-content>No content item yet. This output goes out with its caption only.</p>
+        {% endif %}
+    </section>
+
+    {% if panel.thumbnail %}
+    <section class="mt-4 border-t border-stone-100 pt-3" aria-label="Thumbnail for {{ panel.output.output_title }}" data-approval-thumbnail>
+        <h4 class="text-xs font-semibold uppercase tracking-wide text-stone-500">Thumbnail</h4>
+        {% channel_thumbnail panel.output "approval" approval_preview=panel.thumbnail %}
+    </section>
+    {% endif %}
+    {% for field, label, asset in panel.artwork %}
+    <section class="mt-4 border-t border-stone-100 pt-3" aria-label="{{ label }} for {{ panel.output.output_title }}" data-approval-artwork="{{ field }}">
+        <h4 class="mb-2 text-xs font-semibold uppercase tracking-wide text-stone-500">{{ label }}</h4>
+        <a href="{{ asset.file.url }}" data-approval-preview>
+            <img src="{{ asset.file.url }}" alt="{{ asset.filename }}" loading="lazy" class="max-h-48 max-w-full rounded-lg">
+        </a>
+    </section>
+    {% endfor %}
+
+    <section class="mt-4 border-t border-stone-100 pt-3" aria-label="Caption for {{ panel.output.output_title }}" data-approval-caption>
+        <h4 class="mb-2 text-xs font-semibold uppercase tracking-wide text-stone-500">Caption</h4>
+        <p class="whitespace-pre-wrap break-words rounded-lg bg-stone-50 p-3 text-sm leading-6 text-stone-800">{% if panel.caption %}{{ panel.caption }}{% else %}<span class="text-stone-500">No caption yet.</span>{% endif %}</p>
+        <a href="{{ panel.caption_url }}" class="mt-2 inline-block text-sm font-medium text-accent-700 hover:text-accent-800" aria-label="Open caption for {{ panel.output.output_title }}">Open caption</a>
+    </section>
+
+    {% if panel.can_approve or panel.can_request_changes %}
+    <section class="mt-5 rounded-xl border border-accent-200 bg-accent-50/50 p-4 sm:p-5" aria-label="Your decision on {{ panel.output.output_title }}" data-approval-decision>
+        <h4 class="font-semibold text-stone-900">Your decision</h4>
+        {% if panel.on_behalf %}
+        <p class="mt-1 text-sm text-stone-600">It is the client's turn. As an owner or admin of the organization you can approve this output on behalf of the client; the history records it so.</p>
+        {% elif approval_two_stage and not is_client and panel.can_approve %}
+        <p class="mt-1 text-sm text-stone-600">This is the team's check. The client approves after you.</p>
+        {% endif %}
+        <div class="mt-4 grid gap-4{% if panel.can_approve and panel.can_request_changes %} md:grid-cols-2{% endif %}">
+            {% if panel.can_approve %}
+            <form method="post" action="{% url 'jrc_production:approval_decision' workspace_id=workspace.id post_id=post.id %}"{% if panel.on_behalf %} data-jrc-confirm="Approve {{ panel.output.output_title }} on behalf of the client? The decision will be recorded under your name."{% endif %}>
+                {% csrf_token %}
+                <input type="hidden" name="decision" value="approve">
+                <input type="hidden" name="platform_post" value="{{ panel.output.pk }}">
+                <input type="hidden" name="expected_status" value="{{ panel.output.status }}">
+                <input type="hidden" name="expected_revision" value="{{ panel.revision }}">
+                <button type="submit" class="w-full rounded-lg bg-accent-500 px-4 py-3 text-sm font-semibold text-on-accent hover:bg-accent-600 focus:outline-none focus:ring-2 focus:ring-accent-300">{% if panel.on_behalf %}Approve on behalf of the client{% else %}Approve{% endif %}</button>
+            </form>
+            {% endif %}
+            {% if panel.can_request_changes %}
+            <form method="post" action="{% url 'jrc_production:approval_decision' workspace_id=workspace.id post_id=post.id %}">
+                {% csrf_token %}
+                <input type="hidden" name="decision" value="request_changes">
+                <input type="hidden" name="platform_post" value="{{ panel.output.pk }}">
+                <input type="hidden" name="expected_status" value="{{ panel.output.status }}">
+                <input type="hidden" name="expected_revision" value="{{ panel.revision }}">
+                <label for="approval-comment" class="block text-sm font-medium text-stone-700">What should change? (required)</label>
+                <textarea id="approval-comment" name="comment" required rows="3" maxlength="5000" aria-describedby="approval-comment-sharing" class="mt-1 w-full rounded-lg border border-stone-300 bg-white p-3 text-sm text-stone-800 placeholder:text-stone-400 focus:border-accent-500 focus:outline-none focus:ring-2 focus:ring-accent-100" placeholder="For example: shorten the ending, use the other photo..."></textarea>
+                <p id="approval-comment-sharing" class="mt-1 text-xs text-stone-500">Your request is shared with the team and client in Discussion.</p>
+                <button type="submit" class="mt-2 w-full rounded-lg border border-stone-300 bg-white px-4 py-3 text-sm font-semibold text-stone-800 hover:bg-stone-50 focus:outline-none focus:ring-2 focus:ring-accent-200">Request changes</button>
+            </form>
+            {% endif %}
+        </div>
+    </section>
+    {% endif %}
+    {% if panel.can_resubmit %}
+    <form method="post" class="mt-5" action="{% url 'jrc_production:approval_decision' workspace_id=workspace.id post_id=post.id %}">
+        {% csrf_token %}
+        <input type="hidden" name="decision" value="resubmit">
+        <input type="hidden" name="platform_post" value="{{ panel.output.pk }}">
+        <input type="hidden" name="expected_status" value="{{ panel.output.status }}">
+        <button type="submit" class="w-full rounded-lg bg-accent-500 px-4 py-3 text-sm font-semibold text-on-accent hover:bg-accent-600 sm:w-auto">{% if panel.output.status == "draft" %}Send to review{% else %}Send back to review{% endif %}</button>
+    </form>
+    {% endif %}
+</article>
+<dialog class="jrc-approval-preview" data-approval-preview-dialog aria-label="Thumbnail preview">
+    <img alt="" data-approval-preview-img>
+    <button type="button" class="mt-3 rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm" data-approval-preview-close>Close</button>
+</dialog>
+{% else %}
+<div class="rounded-xl border border-dashed border-stone-300 px-4 py-10 text-center text-sm text-stone-500">No outputs for this content.</div>
+{% endif %}
+{% endwith %}
 
 {% if approval_latest %}
 <section class="mt-5 rounded-xl border border-stone-200 p-4 sm:p-5" aria-label="Latest decision" data-approval-latest>
     <h3 class="font-semibold text-stone-900">Latest decision</h3>
-    <p class="mt-2 text-sm text-stone-700" data-approval-latest-summary><span class="font-medium">{{ approval_latest.label }}</span> by {{ approval_latest.actor }}{% if approval_latest.on_behalf %} on behalf of the client{% endif %} · {{ approval_latest.at|date:"M j, Y · g:i A" }}</p>
+    <p class="mt-2 text-sm text-stone-700" data-approval-latest-summary><span class="font-medium">{{ approval_latest.label }}</span>{% if approval_latest.output %} · {{ approval_latest.output }}{% endif %} by {{ approval_latest.actor }}{% if approval_latest.on_behalf %} on behalf of the client{% endif %} · {{ approval_latest.at|date:"M j, Y · g:i A" }}</p>
     {% if approval_latest.note %}<p class="mt-2 whitespace-pre-wrap break-words rounded-lg bg-stone-50 p-3 text-sm text-stone-600">{{ approval_latest.note }}</p>{% endif %}
     <a href="?tab=history" class="mt-2 inline-block text-sm font-medium text-accent-700 hover:text-accent-800">See the full history</a>
-</section>
-{% endif %}
-
-{% if approval_can_decide %}
-<section class="mt-5 rounded-xl border border-accent-200 bg-accent-50/50 p-4 sm:p-5" aria-label="Your decision" data-approval-decision>
-    <h3 class="font-semibold text-stone-900">Your decision</h3>
-    <p class="mt-1 text-sm text-stone-600">{% if approval_on_behalf %}It is the client's turn. As an owner or admin of the organization you can approve it on behalf of the client; the history records it so.{% elif approval_two_stage and not is_client %}This is the team's check. The client approves after you.{% else %}Approve it as it is, or tell the team what to change.{% endif %}</p>
-    <div class="mt-4 grid gap-4{% if approval_can_request_changes and approval_can_approve %} md:grid-cols-2{% endif %}">
-        {% if approval_can_approve %}
-        <form method="post" action="{% url 'jrc_production:approval_decision' workspace_id=workspace.id post_id=post.id %}"{% if approval_on_behalf %} data-jrc-confirm="Approve this content on behalf of the client? The decision will be recorded under your name."{% endif %}>
-            {% csrf_token %}
-            <input type="hidden" name="decision" value="approve">
-            <input type="hidden" name="expected_stage" value="{{ pipeline_stage }}">
-            <button type="submit" class="w-full rounded-lg bg-accent-500 px-4 py-3 text-sm font-semibold text-on-accent hover:bg-accent-600 focus:outline-none focus:ring-2 focus:ring-accent-300">{% if approval_on_behalf %}Approve on behalf of the client{% else %}Approve{% endif %}</button>
-        </form>
-        {% endif %}
-        {% if approval_can_request_changes %}
-        <form method="post" action="{% url 'jrc_production:approval_decision' workspace_id=workspace.id post_id=post.id %}">
-            {% csrf_token %}
-            <input type="hidden" name="decision" value="request_changes">
-            <input type="hidden" name="expected_stage" value="{{ pipeline_stage }}">
-            <label for="approval-comment" class="block text-sm font-medium text-stone-700">What should change? (required)</label>
-            <textarea id="approval-comment" name="comment" required rows="3" maxlength="5000" aria-describedby="approval-comment-sharing" class="mt-1 w-full rounded-lg border border-stone-300 bg-white p-3 text-sm text-stone-800 placeholder:text-stone-400 focus:border-accent-500 focus:outline-none focus:ring-2 focus:ring-accent-100" placeholder="For example: shorten the ending, use the other photo..."></textarea>
-            <p id="approval-comment-sharing" class="mt-1 text-xs text-stone-500">Your request is shared with the team and client in Discussion.</p>
-            <button type="submit" class="mt-2 w-full rounded-lg border border-stone-300 bg-white px-4 py-3 text-sm font-semibold text-stone-800 hover:bg-stone-50 focus:outline-none focus:ring-2 focus:ring-accent-200">Request changes</button>
-        </form>
-        {% endif %}
-    </div>
 </section>
 {% endif %}

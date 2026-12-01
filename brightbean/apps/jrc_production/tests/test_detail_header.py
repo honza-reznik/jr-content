@@ -547,7 +547,8 @@ def test_output_tabs_render_the_linked_output_only(client, user, workspace, post
         if name in {"caption", "publish", "thumbnails"}:
             assert f"output={second.pk}" in query
     assert f'action="?tab={tab}&amp;output={second.pk}"'.encode() in full_page.content
-    approval = client.get(detail(post, "approval"))
+    # P2-B49: Approval shows one output at a time too; its caption link keeps that output.
+    approval = client.get(detail(post), {"tab": "approval", "output": second.pk})
     assert f'href="?tab=caption&amp;output={second.pk}"'.encode() in approval.content
 
 

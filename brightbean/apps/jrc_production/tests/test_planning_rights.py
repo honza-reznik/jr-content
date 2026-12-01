@@ -4,9 +4,12 @@
 Expectations are written by hand, not derived from ``apps.members.permissions``:
 
 * Planning (set a date, schedule, queue, publish now, re-time a scheduled copy) needs publishing
-  rights: owner and manager. Editor, contributor, client and viewer never plan, on any path.
+  rights: owner and manager on every path. P2-B49 (JRC-78): the client holds them too and plans on
+  the JR paths (detail Set date, board Ready and REST stage); the composer, calendar, CSV and API need the right to
+  edit content, which the client does not have. Editor, contributor and viewer never plan.
 * What may go out follows the approval mode (P1-B27): a draft only in "No approvals" and
   "Optional approvals", an approved copy in every mode, a copy on hold / sent back / rejected never.
+  P2-B49: whoever publishes directly (the planners above) lets a draft out in every mode.
 * "No approvals" has no review step: nothing offers it and nothing accepts it (PM decision 6. 11.).
 """
 
@@ -40,7 +43,9 @@ pytestmark = pytest.mark.django_db
 MODES = ["none", "optional", "required_internal", "required_internal_and_client"]
 ROLES = ["owner", "manager", "editor", "contributor", "client", "viewer"]
 DIRECT = {"none", "optional"}  # a draft may go out without approval
-PLANNERS = {"owner", "manager"}  # publishing rights
+PLANNERS = {"owner", "manager"}  # publishing rights, every path
+# P2-B49: where the client plans: the JR move rule (detail, board and its REST twin); elsewhere it lacks editing rights.
+CLIENT_PATHS = {"JR detail Set date", "board Ready", "REST stage Ready"}
 
 
 @pytest.fixture
@@ -247,7 +252,8 @@ def test_every_planning_path_needs_publishing_rights_and_the_approval_mode(clien
     results[("draft", "MCP schedule_post")] = (ok, created)
 
     for (state, path), (response, variant) in results.items():
-        goes_out = role in PLANNERS and (state == "approved" or mode in DIRECT)
+        # P2-B49: a planner publishes directly, so the mode no longer holds a draft back.
+        goes_out = role in PLANNERS or (role == "client" and path in CLIENT_PATHS)
         if variant is not None:
             variant.refresh_from_db()
         went_out = variant is not None and variant.status == "scheduled"
@@ -257,9 +263,6 @@ def test_every_planning_path_needs_publishing_rights_and_the_approval_mode(clien
         elif path == "CSV import with a date" and response.status_code == 200:
             # The import itself is allowed to every content creator; a date is planned only with rights.
             assert variant is not None and variant.status == ("scheduled" if goes_out else "draft"), path
-        elif path == "JR detail Set date" and role in PLANNERS and not goes_out:
-            # The detail page answers with the reason next to the form (P1-B27).
-            assert response.status_code == 200 and b"needs approval" in response.content, (state, path)
         elif goes_out:
             assert response.status_code < 400, (state, path, response.status_code, response.content[:300])
         else:
@@ -309,13 +312,15 @@ def test_moving_a_planned_date_is_planning_too(client, setup, organization, role
         original = variant.scheduled_at
         variant.refresh_from_db()
         moved = abs((variant.scheduled_at - when).total_seconds()) < 60
-        assert moved is (role in PLANNERS), (path, response.status_code)
-        if role not in PLANNERS:
+        may = role in PLANNERS or (role == "client" and path in CLIENT_PATHS)
+        assert moved is may, (path, response.status_code)
+        if not may:
             assert response.status_code >= 400 and variant.scheduled_at == original, path
             assert variant.status == "scheduled", path
 
 
-@pytest.mark.parametrize("role", ["viewer", "client"])
+# P2-B49: the client plans with ``publish_directly`` like the team; a viewer never, whatever the grants.
+@pytest.mark.parametrize("role", ["viewer"])
 def test_external_roles_cannot_schedule_even_with_custom_grants(setup, organization, role):
     workspace, account, _owner, actor = setup("none", role)
     custom_role = CustomRole.objects.create(

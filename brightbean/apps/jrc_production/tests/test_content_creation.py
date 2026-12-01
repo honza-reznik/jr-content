@@ -175,8 +175,9 @@ def test_ready_needs_a_planner_a_mode_without_required_approval_and_a_future_dat
     assert pipeline_stage(post) == "ready" and post.scheduled_at == future and post.proposed_publish_at is None
     workspace.approval_workflow_mode = "required_internal"
     workspace.save(update_fields=["approval_workflow_mode"])
-    with pytest.raises(ValidationError, match="stage"):
-        create_content(workspace, "Ready 2", user, stage="ready", social_account_ids=[channel.pk], publish_at=future)
+    # P2-B49 (JRC-78): the owner publishes directly, so Ready stays open where approval is required.
+    post = create_content(workspace, "Ready 2", user, stage="ready", social_account_ids=[channel.pk], publish_at=future)
+    assert pipeline_stage(post) == "ready"
 
 
 def test_publish_date_of_other_stages_is_a_proposal(workspace, user):

@@ -25,7 +25,7 @@ PERMISSION_GROUPS = (
         (
             ("approve_posts", "Approve or reject content"),
             ("request_changes", "Request changes"),
-            ("publish_directly", "Schedule or publish directly (team workflow)"),
+            ("publish_directly", "Schedule or publish directly"),
             ("mark_published", "Mark as published and download final files"),
         ),
     ),
@@ -141,8 +141,6 @@ def fixed_permission(role, key, *, custom=False):
         return True
     if role == "viewer" and key in READ_ONLY_REFUSED:
         return False
-    if role == "client" and key == "publish_directly":
-        return False  # Clients mark manual publication; they do not schedule publisher jobs.
     return None
 
 

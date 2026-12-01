@@ -117,10 +117,20 @@ def decide_url(post):
     return reverse("jrc_production:approval_decision", kwargs={"workspace_id": post.workspace_id, "post_id": post.id})
 
 
-def decide(user, post, decision, comment="", expected="review"):
-    return login(user).post(
-        decide_url(post), {"decision": decision, "comment": comment, "expected_stage": expected}, follow=True
-    )
+def decision_form(browser, post, decision, comment=""):
+    panel = browser.get(detail_url(post)).context["approval_panel"]
+    return {
+        "decision": decision,
+        "platform_post": panel["output"].pk,
+        "expected_status": panel["output"].status,
+        "expected_revision": panel["revision"] or "unavailable",
+        "comment": comment,
+    }
+
+
+def decide(user, post, decision, comment=""):
+    browser = login(user)
+    return browser.post(decide_url(post), decision_form(browser, post, decision, comment), follow=True)
 
 
 @pytest.mark.parametrize("actor_role", ["client", "manager"])
@@ -141,10 +151,12 @@ def test_change_request_is_one_shared_comment_and_one_decision_alert(
     Notification.objects.all().delete()
     actor = ella if actor_role == "client" else manager
     feedback = "Please shorten the ending. @test"
-    response = decide(actor, content, "request_changes", comment=feedback)
+    browser = login(actor)
+    form = decision_form(browser, content, "request_changes", comment=feedback)
+    response = browser.post(decide_url(content), form, follow=True)
     assert response.status_code == 200
     comment = PostComment.objects.get(post=content)
-    assert comment.body == feedback and comment.author == actor and comment.visibility == "external"
+    assert comment.body.endswith(f": {feedback}") and comment.author == actor and comment.visibility == "external"
     assert ApprovalAction.objects.filter(post=content, action="changes_requested", comment=feedback).exists()
     for person in (team, ella):
         assert feedback in login(person).get(detail_url(content, "comments")).content.decode()
@@ -156,7 +168,7 @@ def test_change_request_is_one_shared_comment_and_one_decision_alert(
         event_type__in=[EventType.CONTENT_CLIENT_COMMENT, EventType.COMMENT_MENTION]
     ).exists()
     # A repeated submission cannot add a comment or notify a second time.
-    decide(actor, content, "request_changes", comment=feedback)
+    browser.post(decide_url(content), form)
     assert PostComment.objects.filter(post=content).count() == 1
     assert alerts.count() == 1
 
@@ -197,12 +209,13 @@ def test_card_summarizes_only_caption_and_final_video(workspace, team, ella, con
 
     assert response.status_code == 200
     body = response.content.decode()
-    assert "data-approval-summary" in body
+    # P2-B49: the approval shows the final video and caption for this output.
+    assert "data-approval-content" in body
     assert "data-approval-script" not in body
     assert "Ella waters the roses at dawn." not in body
     assert "Roses at dawn #garden" in body
-    assert "Final for publishing" in body and "version 2" in body and "0:26" in body
-    assert "Waiting for your decision." in body
+    assert 'data-final-number="2"' in body
+    assert "Waiting for your decision on 1 output." in body
     assert 'name="decision" value="approve"' in body
     assert 'name="decision" value="request_changes"' in body
     assert "TEAM ONLY" not in body
@@ -219,7 +232,7 @@ def test_card_without_video_or_script_says_so(workspace, team, ella):
     to_review(post, team)
     body = login(ella).get(detail_url(post)).content.decode()
     assert "data-approval-script" not in body
-    assert "No content item yet." in body
+    assert "No content item yet. This output goes out with its caption only." in body
 
 
 # ---- AK1/AK2: single stage ---------------------------------------------------------------------
@@ -246,7 +259,7 @@ def test_client_requests_changes_with_required_comment(workspace, team, ella, co
     assert not ApprovalAction.objects.filter(post=content, action="changes_requested").exists()
 
     done = decide(ella, content, "request_changes", comment="Please cut the ending at 0:17.")
-    assert "Changes requested." in done.content.decode()
+    assert "Changes requested for" in done.content.decode()
     assert statuses(content) == {"changes_requested"}
     action = ApprovalAction.objects.get(post=content, action="changes_requested")
     assert (action.user, action.comment, action.note_visibility) == (ella, "Please cut the ending at 0:17.", "external")
@@ -314,9 +327,7 @@ def test_two_stage_client_decides_only_after_the_team(workspace, team, ella, con
     page = login(ella).get(detail_url(content)).content.decode()
     assert "Your decision" not in page and "checking this first" in page
     for decision in ("approve", "request_changes"):
-        response = login(ella).post(
-            decide_url(content), {"decision": decision, "comment": "x", "expected_stage": "review"}
-        )
+        response = decide(ella, content, decision, comment="x")
         assert response.status_code == 403
     assert statuses(content) == {"pending_review"}
 
@@ -327,7 +338,7 @@ def test_two_stage_client_decides_only_after_the_team(workspace, team, ella, con
     assert statuses(content) == {"pending_client"}
     assert "Waiting for the client" in login(team).get(detail_url(content)).content.decode()
     assert "Your decision" not in login(team).get(detail_url(content)).content.decode()
-    assert login(team).post(decide_url(content), {"decision": "approve", "expected_stage": "review"}).status_code == 403
+    assert decide(team, content, "approve").status_code == 403
 
     assert can_decide(content, membership)
     decide(ella, content, "approve")
@@ -348,9 +359,7 @@ def test_custom_role_client_cannot_skip_team_stage(workspace, team, content):
     assert not can_decide(content, membership)
     assert "Your decision" not in login(client).get(detail_url(content)).content.decode()
     for decision in ("approve", "request_changes"):
-        response = login(client).post(
-            decide_url(content), {"decision": decision, "comment": "x", "expected_stage": "review"}
-        )
+        response = decide(client, content, decision, comment="x")
         assert response.status_code == 403
     assert statuses(content) == {"pending_review"}
     assert "Waiting for you" not in board_html(client)
@@ -377,9 +386,7 @@ def test_roles_without_approve_posts_cannot_decide(workspace, team, content, rol
     page = login(person).get(detail_url(content))
     assert page.status_code == 200 and b"Your decision" not in page.content
     for decision in ("approve", "request_changes"):
-        response = login(person).post(
-            decide_url(content), {"decision": decision, "comment": "x", "expected_stage": "review"}
-        )
+        response = decide(person, content, decision, comment="x")
         assert response.status_code == 403
     assert statuses(content) == {"pending_review"}
 
@@ -396,9 +403,8 @@ def test_custom_role_follows_its_own_approve_permission(workspace, team, content
     yes, no = make_user("yes@example.test", "Yes"), make_user("no@example.test", "No")
     join(workspace, yes, "editor", allowed)
     join(workspace, no, "editor", denied)
-    body = {"decision": "request_changes", "comment": "Change it.", "expected_stage": "review"}
-    assert login(no).post(decide_url(content), body).status_code == 403
-    assert login(yes).post(decide_url(content), body).status_code == 302
+    assert decide(no, content, "request_changes", comment="Change it.").status_code == 403
+    assert decide(yes, content, "request_changes", comment="Change it.").status_code == 200
     assert statuses(content) == {"changes_requested"}
 
 
@@ -433,12 +439,14 @@ def test_decision_requires_login_csrf_and_known_action(workspace, team, ella, co
 def test_double_submit_and_stale_page_are_refused(workspace, team, ella, content):
     set_mode(workspace, SINGLE)
     to_client_review(content, team)
-    decide(ella, content, "approve")
-    again = decide(ella, content, "approve")
-    assert "This content changed" in again.content.decode()
+    browser = login(ella)
+    form = decision_form(browser, content, "approve")
+    browser.post(decide_url(content), form)
+    again = browser.post(decide_url(content), form, follow=True)
+    assert "This output changed" in again.content.decode()
     assert ApprovalAction.objects.filter(post=content, action="approved", user=ella).count() == 1
     # content that is no longer in review cannot get a change request either
-    stale = decide(ella, content, "request_changes", comment="Too late", expected="approved")
+    stale = decide(ella, content, "request_changes", comment="Too late")
     assert "not waiting for a decision" in stale.content.decode()
     assert statuses(content) == {"approved"}
 

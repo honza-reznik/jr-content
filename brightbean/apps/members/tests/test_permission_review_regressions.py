@@ -23,7 +23,13 @@ from apps.members.permission_management import (
     may_assign,
 )
 from apps.members.permission_policy import fixed_permission
-from apps.members.permissions import can_change_dates, can_manage_trash, can_publish_directly, can_schedule
+from apps.members.permissions import (
+    can_change_dates,
+    can_manage_trash,
+    can_publish_directly,
+    can_schedule,
+    release_blocker,
+)
 from apps.members.services import accept_invitation, create_invitation, resend_invitation
 from apps.members.tests.test_permission_manager import (
     browser,
@@ -144,16 +150,18 @@ def test_custom_viewer_fixed_permissions_match_real_actions(organization, worksp
         trash_content(post, viewer)
 
 
-def test_client_manual_publication_and_scheduling_are_distinct(organization, workspace):
+@pytest.mark.parametrize(("plan", "mark"), [(True, False), (False, True)])
+def test_client_manual_publication_and_scheduling_are_distinct(organization, workspace, plan, mark):
     actor = user("client", organization, workspace, "client")
     admin = browser(user("admin", organization, org_role="owner"))
-    for enabled in (False, True):
-        data = matrix_data(organization, [("client", "publish_directly", True), ("client", "mark_published", enabled)])
-        assert admin.post(matrix_url(organization), data).status_code == 302
-        membership = effective_workspace_membership(actor, workspace)
-        assert not membership.effective_permissions["publish_directly"]
-        assert not can_schedule(membership)
-        assert can_publish_directly(membership) is enabled
+    workspace.approval_workflow_mode = "required_internal_and_client"
+    workspace.save(update_fields=["approval_workflow_mode"])
+    data = matrix_data(organization, [("client", "publish_directly", plan), ("client", "mark_published", mark)])
+    assert admin.post(matrix_url(organization), data).status_code == 302
+    membership = effective_workspace_membership(actor, workspace)
+    assert can_schedule(membership) is plan
+    assert bool(release_blocker(workspace, "draft", membership)) is not plan
+    assert can_publish_directly(membership) is mark
 
 
 def test_api_action_grants_require_scope_and_current_role(organization, workspace):

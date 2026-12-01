@@ -44,6 +44,10 @@
                         {% elif value == 'required_internal_and_client' %}
                             Posts go through internal review, then are sent to the client portal for final sign-off.
                         {% endif %}
+                        {% if value == 'required_internal' or value == 'required_internal_and_client' %}
+                            {# JR Content (P2-B49, JRC-78): publishing rights bypass the approval. #}
+                            Owners, managers and the client may still publish directly without the approval.
+                        {% endif %}
                     </div>
                 </div>
             </label>

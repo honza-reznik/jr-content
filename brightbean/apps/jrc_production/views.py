@@ -53,7 +53,7 @@ from apps.social_accounts.models import SocialAccount
 from apps.workspaces.models import Workspace
 
 from . import shotlist as shotlist_services
-from .approval import approval_context, is_waiting_for
+from .approval import approval_context, is_waiting_for, output_marks
 from .board_presets import BOARD_QUERY_KEY, board_preferences, board_stage_choices
 from .detail_navigation import (
     OUTPUT_TABS,
@@ -79,17 +79,18 @@ from .output_dates import card_date, content_output_dates
 from .services import (
     add_content_channel,
     addable_outputs,
+    approve_all_outputs,
     can_create_content,
     can_manage_channels,
     can_rename_content,
     change_proposed_date,
     content_membership,
     create_content,
+    decide_output,
     initial_stages,
     latest_phase_tab,
     mark_published_manually,
     may_edit_shared_proposal,
-    move_content,
     output_options,
     parse_output_choice,
     pipeline_stage,
@@ -98,7 +99,6 @@ from .services import (
     remove_content_channel,
     rename_content,
     rename_output,
-    request_content_changes,
     set_publication_date,
     shows_target_date,
 )
@@ -1058,13 +1058,17 @@ def content_detail(request, workspace_id, post_id):
         }
         for change in post.jrc_stage_changes.select_related("user").all()
     ]
-    approval_actions = list(ApprovalAction.objects.filter(post=post).select_related("user"))
+    approval_actions = list(
+        ApprovalAction.objects.filter(post=post).select_related("user", "platform_post__social_account__jrc_channel")
+    )
     history.extend(
         {
             "kind": "approval",
             "created_at": action.created_at,
             # P2-B30: "Approved by Jana on behalf of the client" when an owner/admin approved for the client.
-            "label": action.summary() if action.on_behalf_of_client else action.get_action_display(),
+            # P2-B49: a decision about one output names it.
+            "label": (action.summary() if action.on_behalf_of_client else action.get_action_display())
+            + (f" · {action.platform_post.output_title}" if action.platform_post_id else ""),
             "actor": action.user,
             "note": action.comment,
             "can_view_note": can_view_internal_notes or action.note_visibility == "external",
@@ -1246,13 +1250,17 @@ def content_detail(request, workspace_id, post_id):
         video_context = content_panel(post, request.user, membership, output, request.GET, return_to)
     approval_ctx = {}
     if active_tab == "approval":
-        approval_ctx = approval_context(
-            post,
-            membership,
-            enabled_outputs(post),
-            can_view_internal_notes=can_view_internal_notes,
-            return_to=return_to,
-        )
+        try:
+            outputs, output, approval_ctx = approval_context(
+                post,
+                request.user,
+                membership,
+                output_key,
+                can_view_internal_notes=can_view_internal_notes,
+                return_to=return_to,
+            )
+        except Post.DoesNotExist as exc:
+            raise Http404 from exc
     script_sections = (
         text_services.script_output_sections(post, include_trashed=can_view_trash(membership))
         if active_tab == "script"
@@ -1305,11 +1313,11 @@ def content_detail(request, workspace_id, post_id):
             )
             # P1-B27: the approval workflow, caption and final video come from the shared rule, both for
             # what is offered and for the reasons shown next to an unavailable action.
-            schedule_blocker = publication_blocker(variant)
+            schedule_blocker = publication_blocker(variant, membership)
             may_queue = can_schedule(membership) and channel_enabled(account) and variant == output
             may_schedule = can_schedule(membership) and channel_enabled(account) and variant.is_manual_output
             posting_queues = list(account.queues.filter(workspace=workspace, is_active=True)) if may_queue else []
-            slot_blocker = posting_slot_blocker(variant) if posting_queues else ""
+            slot_blocker = posting_slot_blocker(variant, membership) if posting_queues else ""
             date_action = ""
             can_commit_proposed_date = proposed_date and may_schedule and not schedule_blocker
             if scheduled_at and drop_refusal(variant, membership, date_only=True) is None:
@@ -1322,9 +1330,11 @@ def content_detail(request, workspace_id, post_id):
                 and not schedule_blocker
             ):
                 date_action = "set_date"
-            missing = missing_for_publication(variant, caption=caption, video=video, content=content)
+            missing = missing_for_publication(
+                variant, caption=caption, video=video, content=content, membership=membership
+            )
             download_missing = missing_for_publication(
-                variant, caption=caption, video=video, download=True, content=content
+                variant, caption=caption, video=video, download=True, content=content, membership=membership
             )
             publish_channels.append(
                 {
@@ -1414,7 +1424,13 @@ def content_detail(request, workspace_id, post_id):
             "return_to": return_to,
             "detail_tab_query": tab_query(active_tab, output=output.pk if output else None, return_to=return_to),
             "tab_outputs": outputs,
-            "output_links": output_tabs(outputs, output, active_tab, return_to),
+            "output_links": output_tabs(
+                outputs,
+                output,
+                active_tab,
+                return_to,
+                marks=output_marks(outputs) if active_tab == "approval" else None,
+            ),
             "selected_output": output,
             "history": history[:100],
             "empty_initial_text": TextVersion.objects.filter(
@@ -1908,34 +1924,77 @@ def resolve_content_comment(request, workspace_id, post_id, comment_id):
 @login_required
 @require_POST
 def approval_decision(request, workspace_id, post_id):
-    """Approve the content or ask for changes from the Approval tab (F7-B02).
-
-    Both decisions authorize on the server (``move_content`` / ``request_content_changes``);
-    the buttons on the page only mirror ``can_decide``.
-    """
+    """Decide on the publication revision shown in the Approval tab."""
     workspace, post = _comment_post_for_member(request, workspace_id, post_id)
     decision = request.POST.get("decision", "")
-    expected_stage = request.POST.get("expected_stage", "")
+    target = request.POST.get("platform_post", "")
+    revision = request.POST.get("expected_revision", "")
+    output_query = ""
     try:
-        if decision == "approve":
+        if decision == "approve_all":
+            expected = {}
+            for value in request.POST.getlist("output"):
+                key, _sep, output_revision = value.partition(":")
+                if not key or not output_revision or key in expected:
+                    raise ValidationError("Refresh the Approval tab and try again.")
+                expected[key] = output_revision
+            if not expected:
+                raise ValidationError("Refresh the Approval tab and try again.")
+            approved = list(approve_all_outputs(post, request.user, expected=expected))
+            waiting_client = sum(1 for output in approved if output.status == "pending_client")
+            count = len(approved)
+            noun = "output" if count == 1 else "outputs"
+            if waiting_client == count:
+                messages.success(
+                    request, f"Approved {count} {noun} by the team. Now they wait for the client's approval."
+                )
+            elif waiting_client:
+                messages.success(
+                    request,
+                    f"Approved {count} {noun}. {waiting_client} of them now wait for the client's approval.",
+                )
+            else:
+                messages.success(request, f"Approved {count} {noun}. Thank you.")
+        elif target and decision == "resubmit":
+            from .services import resubmit_output
+
+            output_query = target
+            output = resubmit_output(
+                post, target, request.user, expected_status=request.POST.get("expected_status", "")
+            )
+            messages.success(request, f"Sent {output.output_title} to review.")
+        elif decision in {"approve", "request_changes"}:
             from .approval import approves_on_behalf
 
-            on_behalf = approves_on_behalf(post, request.workspace_membership)
-            moved = move_content(post, PipelineStage.APPROVED, request.user, expected_stage=expected_stage)
-            if pipeline_stage(moved) == PipelineStage.APPROVED and on_behalf:
-                messages.success(request, "Approved on behalf of the client.")
-            elif pipeline_stage(moved) == PipelineStage.APPROVED:
-                messages.success(request, "Approved. Thank you.")
+            if not target:
+                raise ValidationError("Refresh the Approval tab and try again.")
+            output_query = target
+            on_behalf = approves_on_behalf(post, request.workspace_membership, {request.POST.get("expected_status")})
+            output = decide_output(
+                post,
+                target,
+                request.user,
+                decision,
+                expected_status=request.POST.get("expected_status", ""),
+                expected_revision=revision,
+                comment=request.POST.get("comment", ""),
+            )
+            title = output.output_title
+            if decision == "request_changes":
+                messages.success(request, f"Changes requested for {title}. The team can see your comment.")
+            elif output.status == "pending_client":
+                messages.success(request, f"Approved by the team: {title}. It now waits for the client's approval.")
+            elif on_behalf:
+                messages.success(request, f"Approved on behalf of the client: {title}.")
             else:
-                messages.success(request, "Approved by the team. It now waits for the client's approval.")
-        elif decision == "request_changes":
-            request_content_changes(post, request.user, request.POST.get("comment", ""), expected_stage=expected_stage)
-            messages.success(request, "Changes requested. The team can see your comment.")
+                messages.success(request, f"Approved: {title}. Thank you.")
         else:
             return HttpResponseBadRequest("Unknown decision.")
+    except Post.DoesNotExist as exc:
+        raise Http404 from exc
     except ValidationError as exc:
         messages.error(request, " ".join(exc.messages))
+    query = tab_query("approval", output=output_query if _UUID_RE.fullmatch(output_query) else None)
     return redirect(
-        reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.id, "post_id": post.id})
-        + "?tab=approval"
+        reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.id, "post_id": post.id}) + query
     )

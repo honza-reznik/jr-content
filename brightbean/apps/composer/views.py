@@ -553,7 +553,7 @@ def _validate_approval_release(request, post, workspace, action, *, post_id):
             if status is None:
                 continue
             try:
-                require_release_allowed(workspace, status)
+                require_release_allowed(workspace, status, request.workspace_membership)
             except ValueError as exc:
                 return JsonResponse({"errors": {"schedule": str(exc)}}, status=400)
     return None
@@ -1632,7 +1632,7 @@ def transition_platform_post(request, workspace_id, post_id, platform_post_id):
         # straight to the publisher, so a failed image-only TikTok row could
         # otherwise be "retried" into the same failure.
         try:
-            require_release_allowed(workspace, pp.status)
+            require_release_allowed(workspace, pp.status, membership)
             require_publishable(pp)
         except ValueError as exc:
             return JsonResponse({"error": str(exc)}, status=400)
@@ -4150,7 +4150,7 @@ def csv_confirm_import(request, workspace_id):
     # dated row is a draft on its date, as for a member who cannot schedule anywhere else.
     from apps.members.permissions import approval_requirement_text, release_blocker
 
-    approval_needed = release_blocker(workspace, "draft")
+    approval_needed = release_blocker(workspace, "draft", request.workspace_membership)
     may_schedule = can_schedule(request.workspace_membership)
 
     platforms = _csv_channel_platforms(workspace)

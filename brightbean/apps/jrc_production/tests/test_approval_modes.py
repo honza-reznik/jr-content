@@ -12,6 +12,10 @@ not derived from ``apps.members.permissions``:
 
 Roles: owner and manager review and schedule; the client marks content as published and downloads the final
 files (JR rule since F5-B07) and decides only at the client step; editor, contributor and viewer do none of it.
+
+P2-B49 (JRC-78, Honza 29. 11.): whoever may publish directly (owner, manager and now also the client, who plans too)
+may let a draft go out without the approval the mode asks for. The modes still decide the review flow, and copies
+waiting for a decision, sent back, rejected or on hold never go out on any path.
 """
 
 import json
@@ -43,7 +47,7 @@ pytestmark = pytest.mark.django_db
 MODES = ["none", "optional", "required_internal", "required_internal_and_client"]
 ROLES = ["owner", "manager", "editor", "contributor", "client", "viewer"]
 DIRECT = {"none", "optional"}  # a draft may go out without approval
-SCHEDULERS = {"owner", "manager"}  # publish_directly
+SCHEDULERS = {"owner", "manager", "client"}  # publish_directly (the client since P2-B49)
 PUBLISHERS = {"owner", "manager", "client"}  # mark as published, download final files
 TEAM_DECIDERS = {"owner", "manager"}
 
@@ -107,7 +111,17 @@ def test_mode_role_action_matrix(client, setup, mode, role):
         for decision in ("approve", "request_changes"):
             post, variant = content(f"{step} {decision}", step)
             url = reverse("jrc_production:approval_decision", kwargs={"workspace_id": workspace.pk, "post_id": post.pk})
-            response = client.post(url, {"decision": decision, "expected_stage": "review", "comment": "Please fix"})
+            panel = client.get(_detail(workspace, post) + "?tab=approval").context["approval_panel"]
+            response = client.post(
+                url,
+                {
+                    "decision": decision,
+                    "platform_post": variant.pk,
+                    "expected_status": step,
+                    "expected_revision": panel["revision"] or "unavailable",
+                    "comment": "Please fix",
+                },
+            )
             variant.refresh_from_db()
             if decides(mode, role, step, decision):
                 assert response.status_code == 302, (step, decision)
@@ -117,7 +131,8 @@ def test_mode_role_action_matrix(client, setup, mode, role):
                 assert variant.status == step, (step, decision)
 
     for state in ("draft", "approved"):
-        goes_out = state == "approved" or mode in DIRECT
+        # P2-B49: publishing rights let a draft out in every mode.
+        goes_out = state == "approved" or mode in DIRECT or role in PUBLISHERS
 
         # set date
         post, variant = content(f"{state} date", state)
@@ -169,16 +184,21 @@ def test_publish_tab_offers_what_the_server_allows_and_says_why(client, setup, m
     client.force_login(owner)
     post, _variant = content("draft", "draft", video=True)
     html = client.get(_detail(workspace, post), {"tab": "publish"}).content.decode()
-    if mode in DIRECT:
-        assert ">Set date<" in html and "Mark as published" in html and "Download final video" in html
-        assert "needs approval" not in html
-    else:
-        assert ">Set date<" not in html and "Mark as published" not in html and "Download final video" not in html
-        need = "the team and then the client" if mode == "required_internal_and_client" else "the team first"
-        assert f"No date can be set yet. It needs approval by {need}" in html
-        assert f"To mark this channel as published: It needs approval by {need}" in html
-        assert f"To download the final video: It needs approval by {need}" in html
+    # P2-B49: the owner publishes directly in every mode.
+    assert ">Set date<" in html and "Mark as published" in html and "Download final video" in html
+    assert "needs approval" not in html
     assert "after approval" not in html
+
+
+@pytest.mark.parametrize("mode", ["required_internal", "required_internal_and_client"])
+def test_publish_tab_says_why_a_waiting_output_cannot_go_out(client, setup, mode):
+    workspace, owner, content = setup(mode, "owner")
+    client.force_login(owner)
+    post, _variant = content("waiting", "pending_review", video=True)
+    html = client.get(_detail(workspace, post), {"tab": "publish"}).content.decode()
+    assert ">Set date<" not in html and "Mark as published" not in html and "Download final video" not in html
+    assert "No date can be set yet. It is waiting for a review decision." in html
+    assert "To mark this channel as published: It is waiting for a review decision." in html
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -187,7 +207,8 @@ def test_board_rest_and_mcp_offer_ready_from_a_draft_only_without_required_appro
     post, _variant = content("board", "draft")
     approved, _ = content("approved", "approved")
     membership = WorkspaceMembership.objects.get(workspace=workspace, user=owner)
-    assert ("ready" in available_moves(post, membership)) is (mode in DIRECT)
+    # P2-B49: the owner publishes directly, so Ready is offered from a draft in every mode.
+    assert "ready" in available_moves(post, membership)
     assert "ready" in available_moves(approved, membership)
     key = issue_api_key(
         workspace=workspace,
@@ -198,7 +219,7 @@ def test_board_rest_and_mcp_offer_ready_from_a_draft_only_without_required_appro
     )
     api = Client(HTTP_AUTHORIZATION=f"Bearer {key.plaintext_token}")
     rest = api.get(f"/api/v1/posts/{post.pk}/stage", secure=True).json()
-    assert ("ready" in rest["available_moves"]) is (mode in DIRECT)
+    assert "ready" in rest["available_moves"]
     rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/call"}
     rpc["params"] = {"name": "jrc_get_stage", "arguments": {"post_id": str(post.pk)}}
     envelope = api.post("/api/v1/mcp/", data=json.dumps(rpc), content_type="application/json", secure=True).json()
@@ -217,10 +238,7 @@ def test_board_move_to_ready_from_draft(client, setup, mode):
         {"stage": "ready", "expected_stage": "idea", "scheduled_at": when},
     )
     variant.refresh_from_db()
-    if mode in DIRECT:
-        assert response.status_code == 302 and variant.status == "scheduled"
-    else:
-        assert response.status_code == 403 and variant.status == "draft"
+    assert response.status_code == 302 and variant.status == "scheduled"  # P2-B49: in every mode
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -294,21 +312,30 @@ def test_upstream_schedule_paths_follow_the_mode(client, setup, mode):
     )
     for name, (response, pp) in results.items():
         pp.refresh_from_db()
-        if mode in DIRECT:
-            assert response.status_code < 400, (name, response.status_code, response.content[:300])
-            assert pp.status == "scheduled", name
-        else:
-            assert response.status_code == 400, (name, response.status_code)
-            assert b"approval" in response.content, name
-            assert pp.status == "draft", name
+        # P2-B49: the owner publishes directly, on every path and in every mode.
+        assert response.status_code < 400, (name, response.status_code, response.content[:300])
+        assert pp.status == "scheduled", name
 
+    # P2-B48 own output dates + P2-B49 direct publishing: the owner's chip schedules in every mode.
     chip_output = results["chip"][1]
-    assert chip_output.scheduled_at == (when if mode in DIRECT else None)
-    assert chip_output.proposed_publish_at == (None if mode in DIRECT else when)
+    assert chip_output.scheduled_at == when
+    assert chip_output.proposed_publish_at is None
 
-    # Service layer used by REST and MCP: drafts only where allowed, approved copies in every mode.
+    # Service layer used by REST and MCP: drafts only where allowed or for who publishes directly (P2-B49),
+    # approved copies in every mode.
+    membership = WorkspaceMembership.objects.get(workspace=workspace, user=owner)
     _post, pp = draft("service draft")
     approved = PlatformPost.objects.create(post=_post, social_account=account, status="approved")
+    _second, by_owner = draft("service draft by the owner")
+    transition_platform_post(by_owner, "scheduled", scheduled_at=when, membership=membership)
+    create_post(
+        workspace=workspace,
+        social_account=custom,
+        caption="x",
+        status="scheduled",
+        scheduled_at=when,
+        membership=membership,
+    )
     if mode in DIRECT:
         transition_platform_post(pp, "scheduled", scheduled_at=when)
         create_post(workspace=workspace, social_account=custom, caption="x", status="scheduled", scheduled_at=when)
@@ -323,9 +350,12 @@ def test_upstream_schedule_paths_follow_the_mode(client, setup, mode):
 @pytest.mark.parametrize("status", ["pending_review", "pending_client", "changes_requested", "rejected", "on_hold"])
 @pytest.mark.parametrize("mode", MODES)
 def test_nothing_goes_out_while_waiting_or_sent_back(setup, mode, status):
-    workspace, _owner, _content = setup(mode, "owner")
+    workspace, owner, _content = setup(mode, "owner")
     with pytest.raises(ValueError):
         require_release_allowed(workspace, status)
+    # P2-B49: publishing directly bypasses a missing approval, never a pending decision.
+    with pytest.raises(ValueError):
+        require_release_allowed(workspace, status, WorkspaceMembership.objects.get(workspace=workspace, user=owner))
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -334,10 +364,7 @@ def test_approval_tab_status_does_not_claim_an_approval_that_was_not_required(cl
     client.force_login(owner)
     post, _ = content("planned", "scheduled")
     html = client.get(_detail(workspace, post), {"tab": "approval"}).content.decode()
-    if mode in DIRECT:
-        assert "Planned for publication." in html and "Approved and planned" not in html
-    else:
-        assert "Approved and planned for publication." in html
+    assert "Planned for publication." in html and "Approved and planned" not in html
 
 
 # Every place that moves a channel copy out (to scheduled / publishing, or creates it scheduled) has been reviewed

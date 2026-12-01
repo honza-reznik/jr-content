@@ -25,7 +25,14 @@ from apps.jrc_ui.undo import undo_token
 from apps.members.access import effective_workspace_membership
 from apps.members.decorators import require_permission
 from apps.members.models import WorkspaceMembership
-from apps.members.permissions import can_manage_trash, can_move_to_trash, can_schedule, can_unschedule, is_planned
+from apps.members.permissions import (
+    can_manage_queues,
+    can_manage_trash,
+    can_move_to_trash,
+    can_schedule,
+    can_unschedule,
+    is_planned,
+)
 from apps.social_accounts.models import SocialAccount
 from apps.workspaces.models import Workspace
 
@@ -1686,6 +1693,10 @@ def bulk_platform_action(request, workspace_id):
         .order_by(F("effective_at").asc(nulls_last=True), "post__created_at", "id")
     )
     pps = [pp for pp in pps if may_edit_bulk_output(pp, membership)]
+    if action == "publish" and not pps:
+        # JR Content (P2-B49): planning rights alone (the client holds them since JRC-78) do not let a
+        # member publish rows they may not edit; say so instead of answering an empty success.
+        return JsonResponse({"error": "You cannot publish the selected posts."}, status=403)
 
     if action == "draft":
         # P1-B36: refuse the whole batch (as Publish does) rather than silently skip
@@ -1722,7 +1733,7 @@ def bulk_platform_action(request, workspace_id):
         blocked = []
         for pp in promoting:
             try:
-                require_release_allowed(workspace, pp.status)
+                require_release_allowed(workspace, pp.status, membership)
                 require_publishable(pp, media_types=media_by_post.get(pp.post_id, set()))
             except ValueError as exc:
                 blocked.append(str(exc))
@@ -2023,6 +2034,7 @@ def queue_list(request, workspace_id):
             "queues": queues,
             "accounts": accounts,
             "categories": categories,
+            "can_manage_queues": can_manage_queues(request.workspace_membership),
         },
     )
 
@@ -2079,9 +2091,9 @@ def queue_detail(request, workspace_id, queue_id):
         )
         .order_by(F("assigned_slot_datetime").asc(nulls_last=True), "position")
     )
-    may_schedule = can_schedule(effective_workspace_membership(request.user, workspace))
+    may_manage = can_manage_queues(request.workspace_membership)
     taken = {entry.platform_post_id for entry in entries if entry.platform_post_id}
-    if may_schedule:
+    if may_manage:
         for entry in entries:
             if entry.needs_output_resolution:
                 entry.output_choices = sorted(
@@ -2100,6 +2112,7 @@ def queue_detail(request, workspace_id, queue_id):
             "workspace": workspace,
             "queue": queue,
             "entries": entries,
+            "can_manage_queues": may_manage,
         },
     )
 

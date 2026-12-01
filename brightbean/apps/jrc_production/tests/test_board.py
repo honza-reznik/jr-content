@@ -301,10 +301,10 @@ def test_two_stage_flow_requires_client_and_internal_roles(post, workspace, user
     "role,stage,initial",
     [
         ("viewer", "script", "idea"),
-        ("client", "ready", "approved"),
+        ("viewer", "ready", "approved"),  # P2-B49: the client plans now (publish_directly)
         ("editor", "ready", "approved"),
         ("owner", "published", "approved"),
-        ("owner", "ready", "idea"),
+        ("owner", "ready", "review"),  # P2-B49: a draft goes out for the owner; a pending decision never
     ],
 )
 def test_forbidden_move_is_atomic_in_service_and_http(post, workspace, user, http, role, stage, initial):
@@ -312,8 +312,8 @@ def test_forbidden_move_is_atomic_in_service_and_http(post, workspace, user, htt
         review(post, user)
     elif initial == "approved":
         approve(post, user)
-    if (stage, initial) == ("ready", "idea"):
-        # P1-B27: Ready straight from a draft only where approval is not required (test_approval_modes).
+    if (stage, initial) == ("ready", "review"):
+        # P1-B27: content waiting for a decision never goes out (test_approval_modes).
         workspace.approval_workflow_mode = "required_internal"
         workspace.save(update_fields=["approval_workflow_mode"])
     before = list(post.platform_posts.values_list("status", flat=True))

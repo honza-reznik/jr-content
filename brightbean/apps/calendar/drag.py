@@ -49,7 +49,7 @@ def drop_refusal(pp, membership, *, date_only=False):
         from apps.composer.services import require_release_allowed
 
         try:
-            require_release_allowed(membership.workspace, pp.status)
+            require_release_allowed(membership.workspace, pp.status, membership)
         except ValueError as exc:
             return 400, str(exc)
     return None
