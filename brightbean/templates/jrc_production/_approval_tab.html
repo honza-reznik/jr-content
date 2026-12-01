@@ -23,7 +23,23 @@ for that output and "Approve all" for every output waiting for this member. Conc
 
     <section class="mt-4" aria-label="Content for {{ panel.output.output_title }}" data-approval-content>
         <h4 class="mb-2 text-xs font-semibold uppercase tracking-wide text-stone-500">Content</h4>
-        {% if panel.media.items %}
+        {% if panel.attachments %}
+        <ol class="flex flex-col gap-3" aria-label="Content items in publishing order">
+            {% for row in panel.attachments %}
+            {% with asset=row.media_asset %}
+            <li class="rounded-lg border border-stone-200 p-3" data-approval-attachment="{{ asset.pk }}">
+                {% if asset.is_video %}
+                <video src="{{ asset.file.url }}" controls playsinline preload="metadata" class="max-h-96 max-w-full rounded-lg" aria-label="{{ asset.filename }}"></video>
+                {% elif asset.media_type == "image" or asset.media_type == "gif" %}
+                <img src="{{ asset.file.url }}" alt="{{ row.alt_text|default:asset.filename }}" loading="lazy" class="max-h-96 max-w-full rounded-lg">
+                {% else %}
+                <a href="{{ asset.file.url }}" class="break-words text-accent-700 underline">{{ asset.filename }}</a>
+                {% endif %}
+            </li>
+            {% endwith %}
+            {% endfor %}
+        </ol>
+        {% elif panel.media.items %}
         <div class="jrc-approval-stage" data-approval-stage>
             <form method="post" action="{% url 'video_sso' %}" target="jrc-approval-frame" data-approval-sso hidden>{% csrf_token %}<input type="hidden" name="next" value=""></form>
             <iframe name="jrc-approval-frame" title="Video player for {{ panel.output.output_title }}" class="jrc-media-frame" data-approval-frame allow="fullscreen" allowfullscreen hidden></iframe>
@@ -61,6 +77,14 @@ for that output and "Approve all" for every output waiting for this member. Conc
         {% channel_thumbnail panel.output "approval" approval_preview=panel.thumbnail %}
     </section>
     {% endif %}
+    {% for field, label, asset in panel.artwork %}
+    <section class="mt-4 border-t border-stone-100 pt-3" aria-label="{{ label }} for {{ panel.output.output_title }}" data-approval-artwork="{{ field }}">
+        <h4 class="mb-2 text-xs font-semibold uppercase tracking-wide text-stone-500">{{ label }}</h4>
+        <a href="{{ asset.file.url }}" data-approval-preview>
+            <img src="{{ asset.file.url }}" alt="{{ asset.filename }}" loading="lazy" class="max-h-48 max-w-full rounded-lg">
+        </a>
+    </section>
+    {% endfor %}
 
     <section class="mt-4 border-t border-stone-100 pt-3" aria-label="Caption for {{ panel.output.output_title }}" data-approval-caption>
         <h4 class="mb-2 text-xs font-semibold uppercase tracking-wide text-stone-500">Caption</h4>
@@ -109,7 +133,7 @@ for that output and "Approve all" for every output waiting for this member. Conc
         <input type="hidden" name="decision" value="resubmit">
         <input type="hidden" name="platform_post" value="{{ panel.output.pk }}">
         <input type="hidden" name="expected_status" value="{{ panel.output.status }}">
-        <button type="submit" class="w-full rounded-lg bg-accent-500 px-4 py-3 text-sm font-semibold text-on-accent hover:bg-accent-600 sm:w-auto">Send back to review</button>
+        <button type="submit" class="w-full rounded-lg bg-accent-500 px-4 py-3 text-sm font-semibold text-on-accent hover:bg-accent-600 sm:w-auto">{% if panel.output.status == "draft" %}Send to review{% else %}Send back to review{% endif %}</button>
     </form>
     {% endif %}
 </article>

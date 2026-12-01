@@ -474,7 +474,16 @@ def test_client_cannot_escalate_through_a_custom_role(organization, workspace, e
     assert WorkspaceMembership.objects.filter(pk=row.pk).exists()
 
 
-def test_client_invitation_for_a_role_that_gains_additional_grants_is_refused_on_acceptance(organization, workspace):
+@pytest.mark.parametrize("client_may_publish", [False, True])
+def test_client_invitation_rechecks_changed_role_grants(organization, workspace, client_may_publish):
+    if not client_may_publish:
+        admin = browser(user("admin", organization, org_role="owner"))
+        assert (
+            admin.post(
+                matrix_url(organization), matrix_data(organization, [("client", "publish_directly", False)])
+            ).status_code
+            == 302
+        )
     client = browser(user("client", organization, workspace, "client"))
     plain = CustomRole.objects.create(organization=organization, name="Cutter", base_role="editor", permissions={})
     invited = user("invitee", organization)
@@ -482,9 +491,14 @@ def test_client_invitation_for_a_role_that_gains_additional_grants_is_refused_on
     assert client.post(users_url(workspace), invite).status_code == 302
     plain.permissions = {"publish_directly": True}
     plain.save()
-    with pytest.raises(ValueError, match="no longer available"):
-        accept_invitation(Invitation.objects.get(email=invited.email), invited)
-    assert not WorkspaceMembership.objects.filter(workspace=workspace, user=invited).exists()
+    invitation = Invitation.objects.get(email=invited.email)
+    if client_may_publish:
+        accept_invitation(invitation, invited)
+        assert WorkspaceMembership.objects.get(workspace=workspace, user=invited).custom_role == plain
+    else:
+        with pytest.raises(ValueError, match="no longer available"):
+            accept_invitation(invitation, invited)
+        assert not WorkspaceMembership.objects.filter(workspace=workspace, user=invited).exists()
 
 
 def test_custom_client_role_cannot_manage_users(organization, workspace):

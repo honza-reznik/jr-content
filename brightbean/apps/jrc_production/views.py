@@ -91,7 +91,6 @@ from .services import (
     latest_phase_tab,
     mark_published_manually,
     may_edit_shared_proposal,
-    move_content,
     output_options,
     parse_output_choice,
     pipeline_stage,
@@ -100,7 +99,6 @@ from .services import (
     remove_content_channel,
     rename_content,
     rename_output,
-    request_content_changes,
     set_publication_date,
 )
 from .trash import can_trash_content
@@ -1859,24 +1857,22 @@ def resolve_content_comment(request, workspace_id, post_id, comment_id):
 @login_required
 @require_POST
 def approval_decision(request, workspace_id, post_id):
-    """Approve or ask for changes from the Approval tab (F7-B02; per output and "Approve all" since P2-B49).
-
-    With ``platform_post`` the decision is about that one output (``decide_output``); ``approve_all``
-    approves every output waiting for this member (``approve_all_outputs``); without either it is about
-    the whole content as on the board (``move_content`` / ``request_content_changes``). Every decision
-    authorizes on the server; the buttons on the page only mirror ``may_decide_output``.
-    """
+    """Decide on the publication revision shown in the Approval tab."""
     workspace, post = _comment_post_for_member(request, workspace_id, post_id)
     decision = request.POST.get("decision", "")
-    expected_stage = request.POST.get("expected_stage", "")
     target = request.POST.get("platform_post", "")
+    revision = request.POST.get("expected_revision", "")
     output_query = ""
     try:
         if decision == "approve_all":
             expected = {}
             for value in request.POST.getlist("output"):
-                key, _sep, revision = value.partition(":")
-                expected[key] = revision
+                key, _sep, output_revision = value.partition(":")
+                if not key or not output_revision or key in expected:
+                    raise ValidationError("Refresh the Approval tab and try again.")
+                expected[key] = output_revision
+            if not expected:
+                raise ValidationError("Refresh the Approval tab and try again.")
             approved = list(approve_all_outputs(post, request.user, expected=expected))
             waiting_client = sum(1 for output in approved if output.status == "pending_client")
             count = len(approved)
@@ -1899,10 +1895,12 @@ def approval_decision(request, workspace_id, post_id):
             output = resubmit_output(
                 post, target, request.user, expected_status=request.POST.get("expected_status", "")
             )
-            messages.success(request, f"Sent {output.output_title} back to review.")
-        elif target and decision in {"approve", "request_changes"}:
+            messages.success(request, f"Sent {output.output_title} to review.")
+        elif decision in {"approve", "request_changes"}:
             from .approval import approves_on_behalf
 
+            if not target:
+                raise ValidationError("Refresh the Approval tab and try again.")
             output_query = target
             on_behalf = approves_on_behalf(post, request.workspace_membership, {request.POST.get("expected_status")})
             output = decide_output(
@@ -1911,7 +1909,7 @@ def approval_decision(request, workspace_id, post_id):
                 request.user,
                 decision,
                 expected_status=request.POST.get("expected_status", ""),
-                expected_revision=request.POST.get("expected_revision", ""),
+                expected_revision=revision,
                 comment=request.POST.get("comment", ""),
             )
             title = output.output_title
@@ -1923,20 +1921,6 @@ def approval_decision(request, workspace_id, post_id):
                 messages.success(request, f"Approved on behalf of the client: {title}.")
             else:
                 messages.success(request, f"Approved: {title}. Thank you.")
-        elif decision == "approve":
-            from .approval import approves_on_behalf
-
-            on_behalf = approves_on_behalf(post, request.workspace_membership)
-            moved = move_content(post, PipelineStage.APPROVED, request.user, expected_stage=expected_stage)
-            if pipeline_stage(moved) == PipelineStage.APPROVED and on_behalf:
-                messages.success(request, "Approved on behalf of the client.")
-            elif pipeline_stage(moved) == PipelineStage.APPROVED:
-                messages.success(request, "Approved. Thank you.")
-            else:
-                messages.success(request, "Approved by the team. It now waits for the client's approval.")
-        elif decision == "request_changes":
-            request_content_changes(post, request.user, request.POST.get("comment", ""), expected_stage=expected_stage)
-            messages.success(request, "Changes requested. The team can see your comment.")
         else:
             return HttpResponseBadRequest("Unknown decision.")
     except Post.DoesNotExist as exc:

@@ -197,6 +197,8 @@ def test_service_entrypoints_authorize_before_changing_data(client, user, data, 
         "resolved": "true",
         "platform_post_id": str(variant.pk),
     }
+    if action == "approval_decision":
+        payload.update(platform_post=variant.pk, expected_status=variant.status, expected_revision="unavailable")
     response = client.post(reverse(f"jrc_production:{action}", args=args), payload)
     # An editor may request approval through Move; this must never approve the content.
     redirects = (action == "mark_published" and role == "client") or (action == "move" and role == "editor")
@@ -269,8 +271,6 @@ def test_team_cannot_decide_for_the_client_in_two_stage_mode(client, user, data,
 @pytest.mark.parametrize("decision", ["approve", "request_changes"])
 def test_board_decision_uses_the_same_stage_rule(client, user, data, mode, status, role, decision):
     """E-08-ex6b-01: the JR approval card follows the rule of the upstream approval paths."""
-    from apps.jrc_production.services import pipeline_stage
-
     ws, member, post, variant = data
     ws.approval_workflow_mode = mode
     ws.save()
@@ -279,9 +279,17 @@ def test_board_decision_uses_the_same_stage_rule(client, user, data, mode, statu
     variant.status = status
     variant.save()
     client.force_login(user)
+    detail_url = reverse("jrc_production:content_detail", args=[ws.pk, post.pk])
+    panel = client.get(detail_url + "?tab=approval").context["approval_panel"]
     response = client.post(
         reverse("jrc_production:approval_decision", args=[ws.pk, post.pk]),
-        {"decision": decision, "expected_stage": pipeline_stage(post), "comment": "Please change"},
+        {
+            "decision": decision,
+            "platform_post": variant.pk,
+            "expected_status": status,
+            "expected_revision": panel["revision"] or "unavailable",
+            "comment": "Please change",
+        },
     )
     variant.refresh_from_db()
     two_stage = mode == "required_internal_and_client"

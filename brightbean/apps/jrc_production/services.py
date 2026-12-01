@@ -872,29 +872,44 @@ def approval_thumbnails(outputs):
 def approval_revisions(post, outputs, thumbnails):
     """Fingerprint the publication snapshot and review step while the content is locked."""
     from apps.jrc_video.downloads import channel_captions
+    from apps.publisher.media import ordered_attachments, publishing_artwork, publishing_attachments
+    from providers import is_video_only
 
     snapshot = reviewed_content(post)
-    captions = channel_captions(outputs)
+    captions = channel_captions([output for output in outputs if output.is_manual_output])
+    attachments = ordered_attachments(post) if any(not output.is_manual_output for output in outputs) else []
     encoder = DjangoJSONEncoder(separators=(",", ":"))
-    return {
-        output.pk: sha256(
-            encoder.encode(
-                (
-                    output.pk,
-                    output.status,
-                    output.updated_at.isoformat(),
-                    post.workspace.approval_workflow_mode,
-                    output.social_account_id,
-                    output.output_format,
-                    snapshot.shared,
-                    snapshot.copies[output.pk],
-                    captions[output.pk],
-                    thumbnails[output.pk].pk if output.pk in thumbnails else None,
-                )
-            ).encode()
-        ).hexdigest()
-        for output in outputs
-    }
+    revisions = {}
+    for output in outputs:
+        if output.is_manual_output:
+            media = (
+                captions[output.pk],
+                thumbnails[output.pk].pk if output.pk in thumbnails else None,
+            )
+        else:
+            media = (
+                [
+                    (row.media_asset_id, row.media_asset.file.name, row.media_asset.media_type)
+                    for row in publishing_attachments(attachments, video_only=is_video_only(output.platform))
+                ],
+                [
+                    (field, asset.pk, asset.file.name)
+                    for field, _, asset in publishing_artwork(post, output.platform_extra or {})
+                ],
+            )
+        revision = (
+            output.pk,
+            output.status,
+            output.updated_at.isoformat(),
+            post.workspace.approval_workflow_mode,
+            output.social_account_id,
+            output.output_format,
+            snapshot.shared,
+            snapshot.copies[output.pk],
+            media,
+        )
+        revisions[output.pk] = sha256(encoder.encode(revision).encode()).hexdigest()
+    return revisions
 
 
 def _lock_for_decision(post, user, permission="approve_posts"):
@@ -956,6 +971,8 @@ def decide_output(post, platform_post_id, user, decision, *, expected_status, ex
         raise ValidationError("This output is not waiting for a decision.")
     if not may_decide_output(output, membership, approving=approving, requesting_changes=not approving):
         raise PermissionDenied(_output_refusal(output, membership, approving=approving))
+    if not expected_revision:
+        raise ValidationError("Refresh the Approval tab and try again.")
     revisions = approval_revisions(post, [output], approval_thumbnails([output]))
     if revisions[output.pk] != expected_revision:
         raise ValidationError("This output changed. Refresh the page and try again.")
@@ -1001,7 +1018,7 @@ def may_resubmit_output(output, membership):
     from apps.jrc_texts.services import can_edit_text
 
     return (
-        output.status in {"changes_requested", "rejected"}
+        output.status in {"draft", "changes_requested", "rejected"}
         and membership.workspace_role != "viewer"
         and review_available(membership.workspace)
         and membership.effective_permissions.get("move_stage", False)
@@ -1011,6 +1028,7 @@ def may_resubmit_output(output, membership):
 
 @transaction.atomic
 def resubmit_output(post, platform_post_id, user, *, expected_status):
+    """Send one draft or returned output to review and record the appropriate action."""
     post, outputs = lock_review_outputs(post)
     membership = content_membership(post.workspace, user)
     output = next((child for child in outputs if str(child.pk) == str(platform_post_id)), None)
@@ -1019,9 +1037,12 @@ def resubmit_output(post, platform_post_id, user, *, expected_status):
     if output.status != expected_status:
         raise ValidationError("This output changed. Refresh the page and try again.")
     if not may_resubmit_output(output, membership):
-        raise PermissionDenied("You cannot send this output back to review.")
+        raise PermissionDenied("You cannot send this output to review.")
     previous = pipeline_stage(post)
-    approvals.resubmit_post(output, user, post.workspace)
+    if output.status == "draft":
+        approvals.submit_for_review(output, user, post.workspace)
+    else:
+        approvals.resubmit_post(output, user, post.workspace)
     _record_stage(post, previous, user)
     return output
 

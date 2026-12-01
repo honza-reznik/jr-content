@@ -273,7 +273,9 @@ def test_owner_and_admin_approve_for_the_client_on_the_detail(org, posts, author
     to_client_step(post, author)
     approver = person(org, org_role)
     client = login(approver)
-    card = client.get(detail_url(post, "approval")).content.decode()
+    page = client.get(detail_url(post, "approval"))
+    card = page.content.decode()
+    panel = page.context["approval_panel"]
     assert "Approve on behalf of the client" in card and "Request changes</button>" not in card
     # P2-B49: the Approval tab decides per output; "Approve all" names the outputs it approves for the client.
     assert 'data-jrc-confirm="Approve the output waiting for your approval:' in card
@@ -281,10 +283,15 @@ def test_owner_and_admin_approve_for_the_client_on_the_detail(org, posts, author
     Notification.objects.all().delete()
     response = client.post(
         reverse("jrc_production:approval_decision", kwargs={"workspace_id": post.workspace_id, "post_id": post.pk}),
-        {"decision": "approve", "expected_stage": "review"},
+        {
+            "decision": "approve",
+            "platform_post": panel["output"].pk,
+            "expected_status": "pending_client",
+            "expected_revision": panel["revision"],
+        },
         follow=True,
     )
-    assert "Approved on behalf of the client." in response.content.decode()
+    assert "Approved on behalf of the client:" in response.content.decode()
     assert set(post.platform_posts.values_list("status", flat=True)) == {"approved"}
     action = ApprovalAction.objects.filter(post=post, action="approved").latest("created_at")
     assert action.on_behalf_of_client and action.user == approver
@@ -399,7 +406,12 @@ def test_nobody_else_approves_for_the_client(org, posts, author, client_user, ws
     assert not can_decide_at_step(membership, "pending_client", approving=True)
     response = login(member).post(
         reverse("jrc_production:approval_decision", kwargs={"workspace_id": post.workspace_id, "post_id": post.pk}),
-        {"decision": "approve", "expected_stage": "review"},
+        {
+            "decision": "approve",
+            "platform_post": post.platform_posts.get().pk,
+            "expected_status": "pending_client",
+            "expected_revision": "unavailable",
+        },
     )
     assert response.status_code == 403
     assert set(post.platform_posts.values_list("status", flat=True)) == {"pending_client"}

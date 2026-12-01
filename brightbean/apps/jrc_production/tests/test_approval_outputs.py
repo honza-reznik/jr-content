@@ -10,9 +10,10 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import User
+from apps.api_keys.services import issue_api_key
 from apps.approvals.models import ApprovalAction, PostComment
 from apps.calendar.models import Queue
-from apps.composer.models import PlatformPost
+from apps.composer.models import PlatformPost, Post
 from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production.models import StageChange
 from apps.jrc_production.services import (
@@ -30,6 +31,7 @@ from apps.jrc_texts import services as texts
 from apps.jrc_thumbnails.models import ChannelThumbnail
 from apps.jrc_video.carousel import change_items
 from apps.jrc_video.models import ContentItem, ImageVersion, VideoAccount, VideoAsset, VideoProject, VideoVersion
+from apps.media_library.models import MediaAsset
 from apps.members.models import (
     BUILTIN_ROLE_PERMISSIONS,
     CustomRole,
@@ -39,6 +41,7 @@ from apps.members.models import (
 )
 from apps.members.permissions import can_publish_directly, can_schedule, release_blocker
 from apps.notifications.models import EventType, Notification
+from apps.social_accounts.models import SocialAccount
 from apps.workspaces.models import Workspace
 
 pytestmark = pytest.mark.django_db
@@ -200,6 +203,61 @@ def decide_as(post, output, user, decision="approve", **kwargs):
 
 
 # ---- AK1: what goes out, per output -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("platform, visible", [("facebook", (0, 1, 2)), ("youtube", (1,))])
+def test_approval_uses_the_automatic_publisher_media_for_a_rest_post(workspace, user, platform, visible):
+    OrgMembership.objects.update_or_create(
+        user=user, organization=workspace.organization, defaults={"org_role": "owner"}
+    )
+    account = SocialAccount.objects.create(
+        workspace=workspace, platform=platform, account_platform_id="test-account", account_name="Test channel"
+    )
+    assets = [
+        MediaAsset.objects.create(workspace=workspace, filename=name, file=file, media_type=kind)
+        for name, file, kind in [
+            ("first.jpg", "test/first.jpg", "image"),
+            ("second.mp4", "test/second.mp4", "video"),
+            ("third.jpg", "test/third.jpg", "image"),
+            ("missing.jpg", "", "image"),
+        ]
+    ]
+    key = issue_api_key(
+        workspace=workspace,
+        social_accounts=[account],
+        issued_by=user,
+        name="Approval test",
+        permissions=["create_posts"],
+    )
+    response = Client(HTTP_AUTHORIZATION=f"Bearer {key.plaintext_token}").post(
+        "/api/v1/posts/",
+        {
+            "social_account_id": str(account.pk),
+            "caption": "Caption for the publisher",
+            "action": "draft",
+            "media_asset_ids": [str(asset.pk) for asset in assets],
+        },
+        content_type="application/json",
+        secure=True,
+    )
+    assert response.status_code == 201, response.content
+    post = Post.objects.get(pk=response.json()["id"])
+    output = post.platform_posts.get()
+    if platform == "youtube":
+        output.platform_extra = {"thumbnail_asset_id": str(assets[0].pk)}
+        output.save(update_fields=["platform_extra"])
+    set_mode(workspace, SINGLE)
+    to_review(post, user)
+    page = login(user).get(detail(post, output))
+    panel = page.context["approval_panel"]
+    assert [row.media_asset_id for row in panel["attachments"]] == [assets[index].pk for index in visible]
+    html = page.content.decode()
+    assert "Caption for the publisher" in html
+    assert "caption only" not in html
+    for index in visible:
+        assert f'data-approval-attachment="{assets[index].pk}"' in html
+    if platform == "youtube":
+        assert 'data-approval-artwork="thumbnail_file"' in html
 
 
 def test_each_output_shows_what_goes_out_and_not_the_script(workspace, user, ella, three):
@@ -435,6 +493,25 @@ def test_approval_refuses_a_reordered_carousel_at_the_same_step(workspace, user,
     assert statuses(post)[output.pk] == "pending_review"
 
 
+@pytest.mark.parametrize(
+    ("decision", "with_output"),
+    [("approve", False), ("request_changes", False), ("approve_all", False), ("approve", True)],
+)
+def test_legacy_approval_form_requires_a_refresh(workspace, user, three, decision, with_output):
+    set_mode(workspace, SINGLE)
+    post, output = three["post"], three["reel"]
+    to_review(post, user)
+    rewrite_caption(post, output, user, "A new caption while the old form is open.")
+    browser = login(user)
+    legacy = {"decision": decision, "expected_stage": "review", "comment": "Change it."}
+    if with_output:
+        legacy.update(platform_post=output.pk, expected_status="pending_review")
+    response = browser.post(decide_url(post), legacy, follow=True)
+    assert b"Refresh the Approval tab" in response.content
+    assert statuses(post)[output.pk] == "pending_review"
+    assert not ApprovalAction.objects.filter(post=post, action__in=["approved", "changes_requested"]).exists()
+
+
 def test_review_includes_outputs_of_a_disabled_channel(workspace, user, three):
     set_mode(workspace, SINGLE)
     post = three["post"]
@@ -479,9 +556,23 @@ def test_editor_resubmits_only_the_returned_output_after_a_sibling_is_published(
     browser = login(editor)
     assert b"Send back to review" in browser.get(detail(post, story)).content
     response = browser.post(decide_url(post), form, follow=True)
-    assert b"back to review." in response.content
+    assert b"to review." in response.content
     assert statuses(post) == {reel.pk: "approved", text.pk: "published", story.pk: "pending_review"}
     assert ApprovalAction.objects.filter(post=post, platform_post=story, action="resubmitted", user=editor).exists()
+
+
+def test_editor_submits_a_draft_after_a_sibling_is_published(workspace, user, ella, editor, three):
+    set_mode(workspace, SINGLE)
+    post = three["post"]
+    reel, story, published = three["reel"], three["story"], three["text"]
+    mark_published_manually(post, published.pk, ella)
+    form = {"decision": "resubmit", "platform_post": story.pk, "expected_status": "draft"}
+    assert login(ella).post(decide_url(post), form).status_code == 403
+    browser = login(editor)
+    assert b"Send to review" in browser.get(detail(post, story)).content
+    assert browser.post(decide_url(post), form).status_code == 302
+    assert statuses(post) == {reel.pk: "draft", story.pk: "pending_review", published.pk: "published"}
+    assert ApprovalAction.objects.filter(post=post, platform_post=story, action="submitted", user=editor).exists()
 
 
 # ---- AK2: the same permissions as today --------------------------------------------------------------

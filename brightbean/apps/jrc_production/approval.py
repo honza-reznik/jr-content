@@ -1,8 +1,7 @@
 """Approval tab of the content detail (F7-B02; per output since P2-B49): what goes out and who decides.
 
-Read-only helpers. Every decision goes through ``services.decide_output``, ``services.approve_all_outputs``
-or, for the whole content, ``services.move_content`` / ``services.request_content_changes``; all of them
-authorize on the server.
+Read-only helpers. Each decision goes through ``services.decide_output`` or
+``services.approve_all_outputs``, which authorize on the server.
 """
 
 from django.db import transaction
@@ -141,18 +140,30 @@ def opening_approval_output(outputs, membership, key):
 
 
 def _output_panel(post, user, membership, output, return_to, thumbnail, revision):
-    """Show the same final selections as Publish, with a separate preview of newer work."""
+    """Show the media and caption this output uses for publication."""
     from apps.jrc_video.presentation import content_outputs
+    from apps.publisher.media import ordered_attachments, publishing_artwork, publishing_attachments
+    from providers import is_video_only
 
-    group = content_outputs(post, user, membership, outputs=[output])[0]
+    group = None
+    attachments, artwork = [], []
+    if output.is_manual_output:
+        group = content_outputs(post, user, membership, outputs=[output])[0]
+        caption = group["caption"]
+    else:
+        attachments = publishing_attachments(ordered_attachments(post), video_only=is_video_only(output.platform))
+        artwork = publishing_artwork(post, output.platform_extra or {})
+        caption = output.effective_caption
     statuses = {output.status}
     return {
         "output": output,
         "media": group,
-        "caption": group["caption"],
+        "attachments": attachments,
+        "artwork": artwork,
+        "caption": caption,
         "caption_url": tab_query("caption", output=output.pk, return_to=return_to),
         "content_url": tab_query("content", output=output.pk, return_to=return_to),
-        "thumbnail": thumbnail,
+        "thumbnail": thumbnail if output.is_manual_output else None,
         "revision": revision,
         "status_text": status_text(post, membership, statuses),
         "can_approve": may_decide_output(output, membership, approving=True),

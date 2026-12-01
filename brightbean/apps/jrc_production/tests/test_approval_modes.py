@@ -111,7 +111,17 @@ def test_mode_role_action_matrix(client, setup, mode, role):
         for decision in ("approve", "request_changes"):
             post, variant = content(f"{step} {decision}", step)
             url = reverse("jrc_production:approval_decision", kwargs={"workspace_id": workspace.pk, "post_id": post.pk})
-            response = client.post(url, {"decision": decision, "expected_stage": "review", "comment": "Please fix"})
+            panel = client.get(_detail(workspace, post) + "?tab=approval").context["approval_panel"]
+            response = client.post(
+                url,
+                {
+                    "decision": decision,
+                    "platform_post": variant.pk,
+                    "expected_status": step,
+                    "expected_revision": panel["revision"] or "unavailable",
+                    "comment": "Please fix",
+                },
+            )
             variant.refresh_from_db()
             if decides(mode, role, step, decision):
                 assert response.status_code == 302, (step, decision)
