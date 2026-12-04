@@ -154,7 +154,7 @@ class WorkspaceTextColors(models.Model):
     so the other colors keep their positions.
     """
 
-    SLOTS = 6
+    SLOTS = 8
 
     workspace = models.OneToOneField("workspaces.Workspace", on_delete=models.CASCADE, related_name="jrc_text_colors")
     colors = models.JSONField(default=list)

@@ -60,6 +60,8 @@ document.querySelectorAll("[data-thumbnail-trash]").forEach((form) => {
     if (!root) return;
     window.jrcMedia.bindMenus(root);
     const dialog = root.querySelector("[data-thumbnail-lightbox]");
+    const copyDialog = root.querySelector("[data-thumbnail-copy-dialog]");
+    const copyForm = copyDialog?.querySelector("[data-thumbnail-copy-form]");
     const previewStatus = dialog?.querySelector("[data-thumbnail-preview-status]");
     let stopPreviewRetry;
 
@@ -112,6 +114,17 @@ document.querySelectorAll("[data-thumbnail-trash]").forEach((form) => {
     }
     document.addEventListener("jrc:panel-unload", cleanupPreviews);
     dialog?.addEventListener("close", () => stopPreviewRetry?.());
+    root.addEventListener("click", event => {
+        const opener = event.target.closest("[data-thumbnail-copy-open]");
+        if (opener && copyDialog && copyForm) {
+            event.preventDefault();
+            opener.closest(":popover-open")?.hidePopover();
+            copyForm.action = opener.dataset.thumbnailCopyOpen;
+            copyDialog.showModal();
+            return;
+        }
+        if (event.target.closest("[data-thumbnail-copy-cancel]")) copyDialog?.close();
+    });
     root.addEventListener("click", event => {
         const trigger = event.target.closest("[data-thumbnail-preview]");
         // Without the dialog (no active version) a link still opens the preview on its own.

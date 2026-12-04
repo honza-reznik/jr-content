@@ -217,6 +217,7 @@ def _visible_comment_counts(posts, user):
 
 def _board_card(post, membership, comment_count=0):
     from .board_actions import can_approve_now, stage_moves
+    from .services import may_decide_output, script_drop_refusal
 
     stage = pipeline_stage(post)
     variants = post.platform_posts.all()
@@ -224,6 +225,13 @@ def _board_card(post, membership, comment_count=0):
     # P2-B25: one rule for the stages a card offers and the detail's Stage field.
     moves = stage_moves(post, membership)
     can_approve = can_approve_now(post, membership, moves)
+    waiting = [pp for pp in variants if pp.status in {"pending_review", "pending_client"}]
+    has_plan = any(pp.publication_timing.at or pp.status == "scheduled" for pp in variants)
+    can_drop_script = has_plan and not script_drop_refusal(post, membership)
+    can_drop_ready = bool(waiting) and all(may_decide_output(pp, membership, approving=True) for pp in waiting)
+    can_drop_published = can_publish_directly(membership) and any(
+        pp.status in {"draft", "approved", "scheduled"} for pp in variants
+    )
     can_trash = can_trash_content(membership, post, list(variants)) and not any(
         pp.status == "publishing" for pp in variants
     )
@@ -234,7 +242,13 @@ def _board_card(post, membership, comment_count=0):
         # P2-B23: the stages a drag or the card menu offers; a drag elsewhere is explained by the server.
         "move_values": " ".join(str(value) for value in moves),
         # Selected with Shift / Cmd / Ctrl (or a held finger) for the action bar.
-        "selectable": bool(moves or can_approve or can_trash),
+        "selectable": bool(
+            moves or can_approve or can_trash or can_drop_script or can_drop_ready or can_drop_published
+        ),
+        "waiting_for_approval": bool(waiting),
+        "can_drop_script": can_drop_script,
+        "can_drop_ready": can_drop_ready,
+        "can_drop_published": can_drop_published,
         "can_approve": can_approve,
         "can_trash": can_trash,
         # Ready needs a date; offered from Approved, and from a draft where approval is not required (P1-B27).

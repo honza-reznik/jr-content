@@ -209,6 +209,10 @@ def change_output_date(output, membership, new_dt, *, proposal_only=False, undat
 
 
 def change_output_dates(outputs, new_dt):
+    change_output_dates_to((output, new_dt) for output in outputs)
+
+
+def change_output_dates_to(changes):
     """Change locked outputs only. A proposed date does not queue publication.
 
     P2-B48 (JRC-91, JRC-85): every output keeps its own date, also when all outputs of a content move
@@ -219,7 +223,7 @@ def change_output_dates(outputs, new_dt):
     from .services import queue_entries_of
 
     changed_plans = {}
-    for output in outputs:
+    for output, new_dt in changes:
         if manual_publication(output):
             save_publication_date(output, new_dt, recorded_at=new_dt)
             continue

@@ -6,16 +6,19 @@
 <section class="permission-page">
   <header>
     <div><h1>Permissions</h1><p>{{ organization.name }} · settings apply to every workspace</p></div>
-    <details class="permission-card">
-      <summary>+ New role</summary>
+    <div x-data>
+    <button type="button" class="permission-button permission-button--primary" @click="$refs.newRole.showModal()">New role</button>
+    <dialog id="new-role-dialog" x-ref="newRole" class="permission-card" aria-labelledby="new-role-title">
       <form method="post" class="permission-form">
         {% csrf_token %}
         <input type="hidden" name="action" value="create">
+        <h2 id="new-role-title">New role</h2>
         <label>Role name<input type="text" name="name" maxlength="100" required></label>
         <label>Copy permissions from<select name="source">{% for value, name in role_choices %}<option value="{{ value }}"{% if value == 'contributor' %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
-        <button class="permission-button permission-button--primary">Create role</button>
+        <div class="permission-toolbar"><button type="button" class="permission-button" @click="$refs.newRole.close()">Cancel</button><button class="permission-button permission-button--primary">Create role</button></div>
       </form>
-    </details>
+    </dialog>
+    </div>
   </header>
   {% if error %}<p role="alert" class="permission-alert">{{ error }}</p>{% endif %}
   <form method="post" class="permission-toolbar" id="permission-matrix">
@@ -43,6 +46,11 @@
           {% endfor %}
         </tbody>
       {% endfor %}
+      <tbody>
+        <tr><th scope="row">Reset to default</th>{% for role in roles %}<td>{% if role.key != 'owner' and not role.custom %}<form method="post">
+          {% csrf_token %}<input type="hidden" name="action" value="reset"><input type="hidden" name="role" value="{{ role.key }}"><button class="permission-button">Reset</button>
+        </form>{% endif %}</td>{% endfor %}</tr>
+      </tbody>
     </table>
   </div>
   <section aria-label="Manage roles">
@@ -78,12 +86,6 @@
                     <button class="permission-button permission-button--danger" type="button" @click="$el.closest('form').submit()">Delete role</button>
                   </div>
                 </dialog>
-              </form>
-            {% else %}
-              <form method="post">
-                {% csrf_token %}
-                <input type="hidden" name="action" value="reset"><input type="hidden" name="role" value="{{ role.key }}">
-                <button class="permission-button">Reset to default</button>
               </form>
             {% endif %}
           </div>
