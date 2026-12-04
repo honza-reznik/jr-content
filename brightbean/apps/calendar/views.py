@@ -42,6 +42,7 @@ from .drag import (
     calendar_output_date,
     calendar_output_date_expression,
     change_output_dates,
+    change_output_dates_to,
     date_target_refusal,
     drop_refusal,
     manual_publication,
@@ -1393,7 +1394,9 @@ def reschedule_post(request, workspace_id):
 
     workspace = _get_workspace(request, workspace_id)
     if request.POST.get("date_only") == "1":
-        action = "undo_date" if request.POST.get("action") == "undo_date" else "date"
+        action = request.POST.get("action")
+        if action not in {"undo_date", "shift_date"}:
+            action = "date"
         return _calendar_output_action(request, workspace, action)
 
     membership = request.workspace_membership
@@ -1500,7 +1503,7 @@ def _calendar_output_action(request, workspace, action):
     try:
         with transaction.atomic():
             parents = set(queryset.values_list("post_id", flat=True))
-            lock_copies(parents, None if action in {"date", "undo_date"} else ids)
+            lock_copies(parents, None if action in {"date", "shift_date", "undo_date"} else ids)
             outputs = list(
                 queryset.select_related("post", "social_account__jrc_channel", "jrc_publication").order_by(
                     "post_id", "pk"
@@ -1512,10 +1515,12 @@ def _calendar_output_action(request, workspace, action):
                 if not can_move_to_trash(None, membership):
                     raise PermissionDenied("You cannot move outputs to Trash.")
                 outputs = [pp for pp in outputs if pp.is_bulk_selectable and can_move_to_trash(pp.post, membership)]
-            elif len(outputs) != len(ids):
+            elif action != "shift_date" and len(outputs) != len(ids):
                 return JsonResponse(
                     {"error": "Some outputs are no longer available. Refresh and try again."}, status=404
                 )
+            if action == "shift_date":
+                return _shift_calendar_dates(request, workspace, membership, ids, outputs, timezone.now())
             if action in {"date", "undo_date"}:
                 for output in outputs:
                     if refusal := drop_refusal(output, membership, date_only=True):
@@ -1536,18 +1541,7 @@ def _calendar_output_action(request, workspace, action):
                 change_output_dates(outputs, new_dt)
                 if not reversible:
                     return HttpResponse(status=204)
-                after = date_snapshot(outputs)
-                token = undo_token(
-                    "calendar",
-                    request.user,
-                    {
-                        "workspace": str(workspace.pk),
-                        "selected": sorted(str(output.pk) for output in outputs),
-                        "before": before,
-                        "after": after,
-                    },
-                )
-                return JsonResponse({"undo": token})
+                return JsonResponse({"undo": _calendar_date_undo(request, workspace, outputs, before)})
             if action in {"trash", "delete"}:
                 for output in outputs:
                     trash_output(output, request.user)
@@ -1568,6 +1562,69 @@ def _calendar_output_action(request, workspace, action):
         count = len(outputs)
         result["message"] = "Output moved to Trash." if count == 1 else f"{count} outputs moved to Trash."
         result["undo_ids"] = [str(output.pk) for output in outputs if can_manage_trash(membership, output.post)]
+    return JsonResponse(result)
+
+
+def _calendar_date_undo(request, workspace, outputs, before, *, shift=False):
+    return undo_token(
+        "calendar",
+        request.user,
+        {
+            "workspace": str(workspace.pk),
+            "selected": sorted(str(output.pk) for output in outputs),
+            "before": before,
+            "after": date_snapshot(outputs),
+            "shift": shift,
+        },
+    )
+
+
+def _shift_calendar_dates(request, workspace, membership, ids, outputs, now):
+    """Apply the anchor's day offset to each eligible output in the selection."""
+    from django.forms.utils import from_current_timezone
+    from django.utils import timezone
+
+    tz = ZoneInfo(_coerce_timezone(request.POST.get("timezone"), workspace.effective_timezone))
+    available = {output.pk: output for output in outputs}
+    try:
+        anchor = available[uuid.UUID(request.POST.get("anchor", ""))]
+        target_day = date.fromisoformat(request.POST.get("new_date", ""))
+        source = calendar_output_date(anchor)
+        if source is None or date.fromisoformat(request.POST.get("source_date", "")) != source.astimezone(tz).date():
+            return JsonResponse({"error": "The dragged output's date changed. Refresh and try again."}, status=409)
+        offset = target_day - source.astimezone(tz).date()
+    except (KeyError, ValueError):
+        return JsonResponse({"error": "Choose a valid date and dragged output."}, status=400)
+    changed = []
+    refused = {str(pk): "This output is no longer available." for pk in ids - available.keys()}
+    if not offset:
+        return JsonResponse({"error": "Drop the selection on a different day."}, status=400)
+    with timezone.override(tz):
+        for output in outputs:
+            at = calendar_output_date(output)
+            if refusal := drop_refusal(output, membership, date_only=True):
+                refused[str(output.pk)] = refusal[1]
+                continue
+            if at is None:
+                refused[str(output.pk)] = "This output does not have a publication date."
+                continue
+            try:
+                local = at.astimezone(tz).replace(tzinfo=None)
+                target = from_current_timezone(local + offset)
+            except (OverflowError, ValidationError):
+                refused[str(output.pk)] = "Choose a date and time that occurs once in the selected time zone."
+                continue
+            if reason := date_target_refusal([output], target, now, tz):
+                refused[str(output.pk)] = reason
+                continue
+            changed.append((output, target))
+
+    moved = [output for output, _ in changed]
+    result = {"ids": [str(output.pk) for output in moved], "refused": refused}
+    if moved:
+        before = date_snapshot(moved)
+        change_output_dates_to(changed)
+        result["undo"] = _calendar_date_undo(request, workspace, moved, before, shift=True)
     return JsonResponse(result)
 
 

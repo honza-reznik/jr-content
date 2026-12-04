@@ -1078,6 +1078,143 @@ def test_undo_calendar_move_restores_the_output_date_and_rejects_a_stale_move(cl
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("offset,refused", [(2, False), (5, True)])
+def test_calendar_drag_shifts_selected_outputs_by_day_and_undos_successes(
+    client, workspace, user, outputs, offset, refused
+):
+    post, reel, sibling = outputs
+    zone = ZoneInfo("Europe/Prague")
+    now = datetime(2035, 3, 29, 12, tzinfo=zone)
+    planned_at = datetime(2035, 3, 30, 11, 25, tzinfo=zone)
+    published_at = datetime(2035, 3, 25, 16, 50, tzinfo=zone)
+    reel.status = "scheduled"
+    reel.scheduled_at = planned_at
+    reel.save()
+    sibling.status = "published"
+    sibling.published_at = published_at
+    sibling.save()
+    publication = ManualPublication.objects.create(platform_post=sibling, published_by=user, published_at=published_at)
+    entry = QueueEntry.objects.create(
+        queue=create_default_queue_and_slots(reel.social_account),
+        post=post,
+        platform_post=reel,
+        position=1,
+        assigned_slot_datetime=planned_at,
+    )
+    url = reverse("calendar:reschedule", args=[workspace.pk])
+    form = {
+        "date_only": "1",
+        "action": "shift_date",
+        "anchor": reel.pk,
+        "timezone": zone.key,
+        "platform_post_ids": [reel.pk, sibling.pk],
+        "source_date": planned_at.date().isoformat(),
+        "new_date": (planned_at + timedelta(days=offset)).date().isoformat(),
+    }
+    with patch("django.utils.timezone.now", return_value=now):
+        client.force_login(user)
+        response = client.post(url, form)
+        assert response.status_code == 200, response.content
+        result = response.json()
+        assert set(result["ids"]) == ({str(reel.pk)} if refused else {str(reel.pk), str(sibling.pk)})
+        if refused:
+            assert "only be corrected to a past" in result["refused"][str(sibling.pk)]
+        else:
+            assert not result["refused"]
+        reel.refresh_from_db()
+        sibling.refresh_from_db()
+        publication.refresh_from_db()
+        entry.refresh_from_db()
+        assert reel.scheduled_at == entry.assigned_slot_datetime == planned_at + timedelta(days=offset)
+        assert (
+            sibling.published_at
+            == publication.published_at
+            == (published_at if refused else published_at + timedelta(days=offset))
+        )
+        undo = {"date_only": "1", "action": "undo_date", "platform_post_ids": result["ids"], "token": result["undo"]}
+        assert client.post(url, undo).status_code == 200
+    reel.refresh_from_db()
+    sibling.refresh_from_db()
+    publication.refresh_from_db()
+    entry.refresh_from_db()
+    assert reel.scheduled_at == entry.assigned_slot_datetime == planned_at
+    assert sibling.published_at == publication.published_at == published_at
+
+
+@pytest.mark.django_db
+def test_calendar_drag_reports_past_date_and_leaves_valid_sibling_shifted(client, workspace, user, outputs):
+    _, reel, sibling = outputs
+    now = datetime(2035, 5, 5, 12, tzinfo=ZoneInfo("UTC"))
+    reel.proposed_publish_at = now + timedelta(days=4)
+    sibling.proposed_publish_at = now + timedelta(days=1, hours=2)
+    reel.save()
+    sibling.save()
+    with patch("django.utils.timezone.now", return_value=now):
+        client.force_login(user)
+        response = client.post(
+            reverse("calendar:reschedule", args=[workspace.pk]),
+            {
+                "date_only": "1",
+                "action": "shift_date",
+                "anchor": reel.pk,
+                "timezone": "UTC",
+                "platform_post_ids": [reel.pk, sibling.pk],
+                "source_date": "2035-05-09",
+                "new_date": "2035-05-07",
+            },
+        )
+    assert response.status_code == 200, response.content
+    result = response.json()
+    assert result["ids"] == [str(reel.pk)]
+    assert "the date is in the past" in result["refused"][str(sibling.pk)]
+    reel.refresh_from_db()
+    sibling.refresh_from_db()
+    assert reel.proposed_publish_at == now + timedelta(days=2)
+    assert sibling.proposed_publish_at == now + timedelta(days=1, hours=2)
+
+
+@pytest.mark.django_db
+def test_calendar_drag_applies_effective_date_rights_per_output(client, workspace, user, outputs, django_user_model):
+    _, allowed, _ = outputs
+    other_author = django_user_model.objects.create_user(email="calendar-other@example.invalid")
+    other_post = create_content(
+        workspace, "Another author's output", user, social_account_ids=[allowed.social_account_id]
+    )
+    Post.objects.filter(pk=other_post.pk).update(author=other_author)
+    refused = other_post.platform_posts.get()
+    start = datetime(2035, 5, 8, 10, tzinfo=ZoneInfo("UTC"))
+    PlatformPost.objects.filter(pk__in=[allowed.pk, refused.pk]).update(proposed_publish_at=start)
+    role = CustomRole.objects.create(
+        name="Plan own outputs",
+        organization=workspace.organization,
+        base_role="manager",
+        permissions={"create_posts": True, "publish_directly": True, "change_dates": True, "edit_others_posts": False},
+    )
+    WorkspaceMembership.objects.filter(workspace=workspace, user=user).update(
+        workspace_role="manager", custom_role=role
+    )
+    client.force_login(user)
+    response = client.post(
+        reverse("calendar:reschedule", args=[workspace.pk]),
+        {
+            "date_only": "1",
+            "action": "shift_date",
+            "anchor": allowed.pk,
+            "platform_post_ids": [allowed.pk, refused.pk],
+            "source_date": "2035-05-08",
+            "new_date": "2035-05-10",
+            "timezone": "UTC",
+        },
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["ids"] == [str(allowed.pk)]
+    assert "permission" in result["refused"][str(refused.pk)]
+    refused.refresh_from_db()
+    assert refused.proposed_publish_at == start
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("scheduled", [False, True])
 def test_move_and_undo_keep_the_date_of_an_output_in_trash(client, workspace, user, outputs, scheduled):
     """A move and its undo are confined to active selected outputs."""

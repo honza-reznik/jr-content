@@ -218,12 +218,22 @@ window.jrcCalendarActions = (root, { refresh }) => {
       const ids = targets.map(target => target.dataset.calendarOutput);
       const result = await send(root.dataset.calendarDateUrl, ids,
         { date_only: '1', with_undo: '1', timezone: targets[0].dataset.outputTimezone, ...fields });
-      finishMove?.(true);
+      const moved = result.ids || ids;
+      finishMove?.(moved.includes(fields.anchor || ids[0]));
       selection.clear();
-      ui.toast({
-        title: 'Publication date updated',
+      const refused = Object.entries(result.refused || {});
+      if (refused.length) {
+        const titles = new Map(targets.map(target => [target.dataset.calendarOutput, linkOf(target).title]));
+        ui.toast({
+          tone: 'error',
+          title: refused.length === 1 ? 'One output could not be moved' : `${refused.length} outputs could not be moved`,
+          body: refused.map(([id, reason]) => `${titles.get(id) || 'Output'}: ${reason}`).join('\n'),
+        });
+      }
+      if (moved.length) ui.toast({
+        title: moved.length === 1 ? 'Publication date updated' : `${moved.length} publication dates updated`,
         tone: 'success',
-        actions: result.undo ? [{ label: 'Undo', run: () => undoCalendar(root.dataset.calendarDateUrl, ids,
+        actions: result.undo ? [{ label: 'Undo', run: () => undoCalendar(root.dataset.calendarDateUrl, moved,
           { date_only: '1', action: 'undo_date', token: result.undo }) }] : [],
       });
     } catch (error) {
@@ -402,8 +412,16 @@ window.jrcCalendarActions = (root, { refresh }) => {
           }
           return;
         }
-        const fields = dropDate ? { new_date: dropDate } : { new_datetime: dropDatetime };
-        changeDate([event.item], fields, finishMove);
+        const anchor = event.item;
+        const chosen = anchor.classList.contains('is-selected') ? selection.selected() : [anchor];
+        const targets = [anchor, ...chosen.filter(output => output.dataset.calendarOutput !== anchor.dataset.calendarOutput)];
+        const fields = targets.length > 1 ? {
+          action: 'shift_date',
+          anchor: anchor.dataset.calendarOutput,
+          source_date: anchor.dataset.outputDate.slice(0, 10),
+          new_date: dropDate || dropDatetime.slice(0, 10),
+        } : dropDate ? { new_date: dropDate } : { new_datetime: dropDatetime };
+        changeDate(targets, fields, finishMove);
       },
     }));
   }
