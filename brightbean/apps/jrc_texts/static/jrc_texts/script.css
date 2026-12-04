@@ -130,10 +130,9 @@
 .script-palette-wrap { position: relative; }
 #script-panel .script-palette-trigger { display: flex; gap: .4rem; align-items: center; }
 .script-color-letter { font-weight: 700; border-bottom: 3px solid var(--chosen-color, #292524); line-height: 1; padding: 0 2px 2px; }
-.script-highlight-letter { background: var(--chosen-color, transparent); color: #292524; border-bottom: 3px solid #78716c; line-height: 1; }
+.script-highlight-letter { display:inline-block; width:1rem; height:1rem; flex:none; }
 .script-palette { position: fixed; z-index: 20; display: grid; grid-template-columns: repeat(4, 36px); gap: .3rem; padding: .5rem; border: 1px solid #d6d3d1; border-radius: .6rem; background: white; box-shadow: 0 6px 20px #0002; max-height: calc(100dvh - 16px); overflow-y: auto; }
 #script-panel .script-palette > button, #script-panel .script-custom-slots > button { min-height: 36px; padding: .2rem; }
-#script-panel .script-palette > button:first-child { grid-column: 1 / -1; }
 #script-panel .script-swatch { background: var(--swatch); border: 1px solid #a8a29e; }
 #script-panel .script-swatch:hover { background: var(--swatch); box-shadow: inset 0 0 0 2px #292524; }
 .caption-paper { padding: .8rem; }
@@ -149,6 +148,8 @@
 #script-panel #script-toolbar .script-swatch[aria-pressed=true] { position: relative; background: var(--swatch); border-color: var(--primary); box-shadow: 0 0 0 1px #fff, 0 0 0 3px var(--primary), 0 0 0 4px #57534e; color: #fff; }
 #script-panel #script-toolbar .script-swatch[aria-pressed=true]::after { content: "✓"; position: absolute; inset: 0; display: grid; place-items: center; font-size: 1rem; font-weight: 800; line-height: 1; color: #fff; text-shadow: 0 0 2px #000, 0 0 3px #000, 0 0 4px #000; }
 #script-panel .script-swatch-empty { background: #fafaf9; border: 1px dashed #d6d3d1; opacity: 1; }
+#script-panel .script-swatch-none { position:relative; background:#fff; font-size:0; }
+#script-panel .script-swatch-none::before { content:""; position:absolute; inset:50% -2px auto; border-top:2px solid #292524; transform:rotate(-45deg); }
 .script-palette-label { grid-column: 1 / -1; margin: .25rem 0 0; font-size: .7rem; color: #57534e; }
 .script-custom-slots { display: contents; }
 #script-panel .script-custom-slots > button:disabled { opacity: 1; }

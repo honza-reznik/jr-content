@@ -114,6 +114,10 @@ def test_matrix_restricts_trash_for_the_organization_and_reset_restores_it(organ
     other = Workspace.objects.create(organization=foreign, name="Other space")
     WorkspaceMembership.objects.create(user=editor, workspace=other, workspace_role="editor")
     admin = browser(user("admin", organization, org_role="admin"))
+    page = admin.get(matrix_url(organization)).content.decode()
+    assert 'id="new-role-dialog"' in page and '@click="$refs.newRole.showModal()"' in page
+    assert page.index("Reset to default") < page.index("</table>")
+    assert 'aria-label="Permissions"' not in page
     post = Post.objects.create(workspace=workspace, author=editor)
     foreign_post = Post.objects.create(workspace=other, author=editor)
     membership = effective_workspace_membership(editor, workspace)

@@ -51,9 +51,9 @@ main[data-jrc-app-main] > .jrc-notices:has(> :not([hidden])) { margin-bottom: 0;
 .jrc-toast[data-jrc-notice=error] { --jrc-notice-tone: #b91c1c; background: #fef2f2; }
 /* P2-B45: Undo stays on the line after the text and wraps below it, right aligned, only when the
    text column would get narrower than 10rem. */
-.jrc-toast-content { display: flex; align-items: center; flex: 1 1 10rem; flex-wrap: wrap; gap: .2rem .45rem; min-width: 0; }
-.jrc-toast-content p { flex: 1 1 100%; min-width: 0; margin: 0; white-space: pre-line; }
-.jrc-toast-actions { display: inline-flex; align-items: center; flex: none; margin-inline-start: auto; }
+.jrc-toast-content { display: flex; align-items: center; flex: 0 1 auto; flex-wrap: wrap; gap: .2rem .45rem; min-width: 0; }
+.jrc-toast-content p { flex: 0 1 auto; min-width: 0; margin: 0; white-space: pre-line; }
+.jrc-toast-actions { display: inline-flex; align-items: center; flex: none; margin-inline-start: 0; }
 .jrc-toast-actions:empty { display: none; }
 .jrc-notice-close { position: absolute; right: .2rem; top: .1rem; display: grid; place-items: center; min-width: 36px; min-height: 36px; border: 0; border-radius: .35rem; background: transparent; color: inherit; font: 22px/1 system-ui; cursor: pointer; }
 .jrc-notice-close:hover, .jrc-toast-action:hover { background: #0000000a; }

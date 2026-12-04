@@ -6,7 +6,7 @@
 #board-action-dialog h2 { font-size:19px; font-weight:700; margin-bottom:8px; }
 #board-action-dialog p { margin:8px 0 12px; overflow-wrap:anywhere; }
 #board-action-dialog input, #board-action-dialog select, #board-action-dialog textarea { width:100%; border:1px solid #d6d3d1; border-radius:6px; padding:8px; margin-bottom:12px; }
-.board-dialog-buttons { display:flex; gap:8px; justify-content:flex-end; }
+.board-dialog-buttons { display:flex; gap:8px; justify-content:center; }
 #board-action-dialog .jrc-select { width:100%; margin-bottom:12px; }
 #board-action-dialog label { display:block; font-size:12px; font-weight:600; margin-bottom:6px; }
 #board-action-dialog .board-dialog-buttons button { min-height:40px; display:inline-flex; align-items:center; justify-content:center; padding:8px 14px; border-radius:7px; font-weight:600; font-size:13px; cursor:pointer; }
