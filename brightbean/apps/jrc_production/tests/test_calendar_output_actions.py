@@ -1142,6 +1142,60 @@ def test_calendar_drag_shifts_selected_outputs_by_day_and_undos_successes(
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("status,undo_status", [("failed", 200), ("scheduled", 409)])
+def test_calendar_drag_undo_of_past_date_depends_on_automatic_publication(
+    client, workspace, user, outputs, status, undo_status
+):
+    _, automatic, other = outputs
+    now = datetime(2035, 5, 10, 12, tzinfo=ZoneInfo("UTC"))
+    old_date, other_date = now - timedelta(days=1), now + timedelta(days=1)
+    offset = timedelta(days=3)
+    profile = automatic.social_account.jrc_channel
+    profile.kind = "connected"
+    profile.save(update_fields=["kind"])
+    automatic.status = status
+    automatic.scheduled_at = automatic.next_retry_at = old_date
+    automatic.retry_count = 3
+    automatic.save()
+    other.status = "scheduled"
+    other.scheduled_at = other_date
+    other.save()
+    url = reverse("calendar:reschedule", args=[workspace.pk])
+    with patch("django.utils.timezone.now", return_value=now):
+        client.force_login(user)
+        moved = client.post(
+            url,
+            {
+                "date_only": "1",
+                "action": "shift_date",
+                "anchor": automatic.pk,
+                "timezone": "UTC",
+                "platform_post_ids": [automatic.pk, other.pk],
+                "source_date": old_date.date().isoformat(),
+                "new_date": (old_date + offset).date().isoformat(),
+            },
+        )
+        assert moved.status_code == 200, moved.content
+        result = moved.json()
+        assert set(result["ids"]) == {str(automatic.pk), str(other.pk)}
+        undone = client.post(
+            url, {"date_only": "1", "action": "undo_date", "platform_post_ids": result["ids"], "token": result["undo"]}
+        )
+    assert undone.status_code == undo_status, undone.content
+    automatic.refresh_from_db()
+    other.refresh_from_db()
+    assert automatic.status == status
+    if status == "failed":
+        assert automatic.scheduled_at == automatic.next_retry_at == old_date
+        assert automatic.retry_count == 3
+        assert other.scheduled_at == other_date
+    else:
+        assert "previous publication time has passed" in undone.json()["error"]
+        assert automatic.scheduled_at == old_date + offset
+        assert other.scheduled_at == other_date + offset
+
+
+@pytest.mark.django_db
 def test_calendar_drag_reports_past_date_and_leaves_valid_sibling_shifted(client, workspace, user, outputs):
     _, reel, sibling = outputs
     now = datetime(2035, 5, 5, 12, tzinfo=ZoneInfo("UTC"))

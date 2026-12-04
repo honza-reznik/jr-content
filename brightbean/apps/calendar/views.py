@@ -1565,7 +1565,7 @@ def _calendar_output_action(request, workspace, action):
     return JsonResponse(result)
 
 
-def _calendar_date_undo(request, workspace, outputs, before, *, shift=False):
+def _calendar_date_undo(request, workspace, outputs, before):
     return undo_token(
         "calendar",
         request.user,
@@ -1574,7 +1574,6 @@ def _calendar_date_undo(request, workspace, outputs, before, *, shift=False):
             "selected": sorted(str(output.pk) for output in outputs),
             "before": before,
             "after": date_snapshot(outputs),
-            "shift": shift,
         },
     )
 
@@ -1624,7 +1623,7 @@ def _shift_calendar_dates(request, workspace, membership, ids, outputs, now):
     if moved:
         before = date_snapshot(moved)
         change_output_dates_to(changed)
-        result["undo"] = _calendar_date_undo(request, workspace, moved, before, shift=True)
+        result["undo"] = _calendar_date_undo(request, workspace, moved, before)
     return JsonResponse(result)
 
 

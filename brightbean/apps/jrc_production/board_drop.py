@@ -9,7 +9,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from apps.calendar.models import Queue, QueueEntry
-from apps.calendar.services import queue_entries_of
+from apps.calendar.services import _lock_channel, _occupied_datetimes, queue_entries_of
 from apps.composer.models import PlatformPost
 from apps.composer.services import sync_post_scheduled_at
 from apps.jrc_ui.undo import read_undo_token, undo_token
@@ -146,8 +146,38 @@ def drop_content(post, outputs, membership, user, stage, *, preview, token):
     }
 
 
-def undo_drop(post, outputs, membership, user, token):
+def prepare_undo_drop(post_id, user, token):
     change = read_undo_token("board.drop", user, token)
+    if str(post_id) != change["after"][0]:
+        raise ValidationError("This Undo belongs to a different content item.")
+    queue_ids = {row[1] for output in change["before"]["outputs"].values() for row in output["queue"]}
+    if not queue_ids:
+        return change, {}
+
+    # Queue scheduling locks channels before content and outputs. Take the same locks in that order.
+    queues = Queue.objects.filter(pk__in=queue_ids)
+    _lock_channel(*queues)
+    return change, {
+        str(queue.pk): queue
+        for queue in queues.select_related("social_account").order_by("pk").select_for_update(of=("self",))
+    }
+
+
+def _restore_queue_entries(rows, slots, outputs, queues):
+    if slots.keys() - queues.keys():
+        raise ValidationError("A previous publication queue is no longer available.")
+    output_ids = [output.pk for output in outputs]
+    for queue_id, dates in slots.items():
+        queue = queues[queue_id]
+        if dates and dates & _occupied_datetimes(queue.social_account, exclude_pp_ids=output_ids):
+            raise ValidationError(f"A previous publication time on {queue.display_name} is now occupied.")
+    created_at = {row.pk: row.created_at for row in rows}
+    QueueEntry.objects.bulk_create(rows)
+    for pk, stamp in created_at.items():
+        QueueEntry.objects.filter(pk=pk).update(created_at=stamp)
+
+
+def undo_drop(post, outputs, membership, user, change, queues):
     stage, before = change["stage"], change["before"]
     after = _publication_state(post, outputs)
     if _signature(post, stage, after) != change["after"]:
@@ -173,6 +203,8 @@ def undo_drop(post, outputs, membership, user, token):
             raise PermissionDenied("You do not have permission to restore these publication dates.")
 
     queue_rows = []
+    queue_slots = {}
+    changes = []
     now = timezone.now()
     for output in outputs:
         key = str(output.pk)
@@ -182,6 +214,29 @@ def undo_drop(post, outputs, membership, user, token):
         scheduled_at = _datetime(original["scheduled_at"])
         if original["status"] == "scheduled" and not output.is_manual_output and scheduled_at and scheduled_at <= now:
             raise ValidationError("The previous automatic publication time has passed.")
+        changes.append((output, original, current, scheduled_at))
+        active_entries = {row[0] for row in current["queue"]}
+        for pk, queue, copy, position, assigned, created in original["queue"]:
+            if pk not in active_entries:
+                assigned_at = _datetime(assigned)
+                slots = queue_slots.setdefault(queue, set())
+                if slot := scheduled_at or assigned_at:
+                    slots.add(slot)
+                queue_rows.append(
+                    QueueEntry(
+                        pk=pk,
+                        post=post,
+                        queue_id=queue,
+                        platform_post_id=copy,
+                        position=position,
+                        assigned_slot_datetime=assigned_at,
+                        created_at=_datetime(created),
+                    )
+                )
+
+    if queue_rows:
+        _restore_queue_entries(queue_rows, queue_slots, outputs, queues)
+    for output, original, current, scheduled_at in changes:
         if original["publication"] is None and current["publication"]:
             ManualPublication.objects.filter(pk=current["publication"][0], platform_post=output).delete()
         PlatformPost.objects.filter(pk=output.pk).update(
@@ -191,35 +246,6 @@ def undo_drop(post, outputs, membership, user, token):
             proposed_publish_at=_datetime(original["proposed_publish_at"]),
             updated_at=now,
         )
-        active_entries = {row[0] for row in current["queue"]}
-        for pk, queue, copy, position, assigned, created in original["queue"]:
-            if pk not in active_entries:
-                queue_rows.append(
-                    QueueEntry(
-                        pk=pk,
-                        post=post,
-                        queue_id=queue,
-                        platform_post_id=copy,
-                        position=position,
-                        assigned_slot_datetime=_datetime(assigned),
-                        created_at=_datetime(created),
-                    )
-                )
-
-    if queue_rows:
-        queues = {
-            str(pk)
-            for pk in Queue.objects.select_for_update()
-            .filter(pk__in={row.queue_id for row in queue_rows})
-            .order_by("pk")
-            .values_list("pk", flat=True)
-        }
-        if any(row.queue_id not in queues for row in queue_rows):
-            raise ValidationError("A previous publication queue is no longer available.")
-        created_at = {row.pk: row.created_at for row in queue_rows}
-        QueueEntry.objects.bulk_create(queue_rows)
-        for pk, stamp in created_at.items():
-            QueueEntry.objects.filter(pk=pk).update(created_at=stamp)
 
     if stage == PipelineStage.SCRIPT:
         if before["production_stage"] is None:

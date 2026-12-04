@@ -166,8 +166,10 @@
 
   // ---- Actions ----
   async function act(items, action, fields = {}) {
-    const rows = await mover.withAlternatives(items, action, fields);
-    if (!rows) return;
+    finish(await mover.withAlternatives(items, action, fields));
+  }
+  function finish(rows) {
+    if (!rows?.length) return;
     // Nothing changed: explain where the board is; otherwise reload it and show the results there.
     if (rows.some(row => row.ok && row.changed !== false)) reloadWith(rows); else report(rows);
   }
@@ -224,34 +226,48 @@
 
   async function dropOnStage(chosen, stage) {
     const items = chosen.filter(card => canDropHere(card, stage)).map(describe);
-    const approving = stage === 'ready' && items.some(({ card }) => card.dataset.waitingForApproval === '1');
-    if (!approving && !['script', 'published'].includes(stage)) return mover.move(items, stage);
+    if (stage === 'ready') {
+      const needsApproval = ({ card }) => card.dataset.waitingForApproval === '1';
+      const waiting = items.filter(needsApproval);
+      if (!waiting.length) return mover.move(items, stage);
+      const scheduling = items.filter(entry => !needsApproval(entry));
+      const rows = await confirmDrop(waiting, stage);
+      if (scheduling.length) {
+        const fields = scheduling.some(entry => entry.moves.includes(stage))
+          ? await new Promise(resolve => mover.openAction(scheduling, stage, 'move', resolve))
+          : { stage };
+        if (fields) rows.push(...(await mover.withAlternatives(scheduling, 'move', fields) || []));
+      }
+      finish(rows);
+    } else if (['script', 'published'].includes(stage)) {
+      finish(await confirmDrop(items, stage));
+    } else {
+      mover.move(items, stage);
+    }
+  }
 
+  async function confirmDrop(items, stage) {
     const preview = await send(items, 'preview_drop', { stage });
-    if (!preview) return;
+    if (!preview) return [];
     const eligible = preview.filter(row => row.ok);
     const refused = preview.filter(row => !row.ok);
-    report(refused);
-    if (!eligible.length) return;
+    if (!eligible.length) return refused;
     const count = eligible.length;
     const outputs = eligible.reduce((total, row) => total + row.count, 0);
     const changed = plural(outputs, 'output');
     if (stage === 'published') {
       if (!await ui.confirm(`Mark ${count} ${count === 1 ? 'content' : 'contents'} (${changed}) as published?`,
-        { title: 'Mark as published', confirmLabel: 'Mark as published', danger: false })) return;
-    } else if (approving) {
+        { title: 'Mark as published', confirmLabel: 'Mark as published', danger: false })) return refused;
+    } else if (stage === 'ready') {
       if (!await ui.confirm(`Approve ${changed} waiting for review?`,
-        { title: 'Approve outputs', confirmLabel: 'Approve', danger: false })) return;
+        { title: 'Approve outputs', confirmLabel: 'Approve', danger: false })) return refused;
     } else if (outputs) {
       if (!await ui.confirm(`This clears the publication plan of ${changed}.`,
-        { title: 'Move to Script', confirmLabel: 'Move to Script', danger: false })) return;
+        { title: 'Move to Script', confirmLabel: 'Move to Script', danger: false })) return refused;
     }
 
     const confirmed = eligible.map(row => ({ ...items.find(item => item.id === row.id), token: row.drop_token }));
-    const results = await send(confirmed, 'drop', { stage });
-    if (!results) return;
-    if (results.some(row => row.ok)) reloadWith([...refused, ...results]);
-    else report(results);
+    return refused.concat(await send(confirmed, 'drop', { stage }) || []);
   }
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !event.defaultPrevented && menu.hidden && !dialogOpen() && selected().length) {

@@ -6,7 +6,7 @@ from django.utils import timezone
 
 from apps.approvals.models import ApprovalAction
 from apps.calendar.models import QueueEntry
-from apps.calendar.services import create_default_queue_and_slots
+from apps.calendar.services import add_post_next_available, create_default_queue_and_slots
 from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production.models import ManualPublication
 from apps.jrc_production.services import create_content, pipeline_stage
@@ -96,6 +96,28 @@ def test_script_clears_and_restores_distinct_dates_and_queue(client, cards):
     assert second.status == "approved" and second.proposed_publish_at == date + timedelta(days=1, hours=2)
     assert entry.assigned_slot_datetime == date and entry.position == 4
     assert not action(client, "undo_drop", [post], tokens=[changed["drop_undo"]])[0]["ok"]
+
+
+@pytest.mark.parametrize("stage", ["script", "published"])
+def test_drop_undo_refuses_to_reclaim_an_occupied_queue_slot(client, cards, stage):
+    post, other = cards
+    output = post.platform_posts.first()
+    competing = other.platform_posts.get(social_account_id=output.social_account_id)
+    queue = create_default_queue_and_slots(output.social_account)
+    output.status = "scheduled"
+    output.save(update_fields=["status"])
+    entry = add_post_next_available(post, queue, output=output)
+    [changed] = confirmed(client, [post], stage, [1 if stage == "script" else 2])
+    competing_entry = add_post_next_available(other, queue, output=competing)
+    assert competing_entry.assigned_slot_datetime == entry.assigned_slot_datetime
+
+    [refused] = action(client, "undo_drop", [post], tokens=[changed["drop_undo"]])
+    assert not refused["ok"] and "is now occupied" in refused["message"]
+    post.refresh_from_db()
+    assert pipeline_stage(post) == stage
+    assert not QueueEntry.objects.filter(pk=entry.pk).exists()
+    competing.refresh_from_db()
+    assert competing.scheduled_at == entry.assigned_slot_datetime
 
 
 @pytest.mark.parametrize("number", [1, 2])

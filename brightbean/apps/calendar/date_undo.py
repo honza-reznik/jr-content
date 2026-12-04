@@ -69,9 +69,9 @@ def restore_dates(workspace, user, outputs, token):
             _, recorded_at, published_at, _ = before["publications"][pk]
             save_publication_date(output, _datetime(published_at), recorded_at=_datetime(recorded_at))
             continue
-        scheduled, proposed, _, _, retry_count, next_retry_at = before["outputs"][pk]
+        scheduled, proposed, status, _, retry_count, next_retry_at = before["outputs"][pk]
         previous = _datetime(scheduled)
-        if previous and previous <= now and (not undo.get("shift") or not output.is_manual_output):
+        if previous and previous <= now and status == PlatformPost.Status.SCHEDULED and not output.is_manual_output:
             raise ValidationError("The previous publication time has passed. Choose a future time in the calendar.")
         PlatformPost.objects.filter(pk=pk).update(
             scheduled_at=previous,

@@ -18,7 +18,7 @@ from apps.jrc_ui.undo import read_undo_token, undo_token
 from apps.members.permissions import can_decide_at_step
 
 from .approval import approves_on_behalf
-from .board_drop import DROP_STAGES, drop_content, undo_drop
+from .board_drop import DROP_STAGES, drop_content, prepare_undo_drop, undo_drop
 from .models import PipelineStage
 from .services import (
     available_moves,
@@ -190,6 +190,8 @@ def batch(request):
                     manage_trash(post_id, request.user, permanently=action == "purge")
                     message = "Permanently deleted." if action == "purge" else "Content restored from Trash."
                 else:
+                    if action == "undo_drop":
+                        change, queues = prepare_undo_drop(post_id, request.user, item.get("token"))
                     post = (
                         Post.objects.exclude(pending_content())
                         .select_for_update(of=("self",))
@@ -201,7 +203,7 @@ def batch(request):
                     if action == "undo_move":
                         message = undo_stage(post, request.user, item.get("token"))
                     elif action == "undo_drop":
-                        message = undo_drop(post, lock_copies([post.pk]), membership, request.user, item.get("token"))
+                        message = undo_drop(post, lock_copies([post.pk]), membership, request.user, change, queues)
                     elif previous != item.get("expected_stage"):
                         raise ValidationError("This content changed. Refresh the board and try again.")
                     elif action in {"preview_drop", "drop"}:
