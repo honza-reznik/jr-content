@@ -72,6 +72,8 @@ class VideoAsset(models.Model):
     ff_asset_id = models.UUIDField(unique=True)
     # FreeFrame keeps this upload private until Brightbean confirms creation.
     draft_release_pending = models.BooleanField(default=False)
+    # A card that has held content survives even after all its versions are purged.
+    keep_when_empty = models.BooleanField(default=False)
     final_version = models.ForeignKey(
         "VideoVersion", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )

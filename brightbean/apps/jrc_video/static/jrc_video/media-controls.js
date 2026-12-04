@@ -185,17 +185,13 @@
 
   function actionNotice({message, notice, undo} = {}, trashed = false) {
     const page = location.pathname;
-    const changedTrash = () => document.body.dispatchEvent(new CustomEvent("jrc:trash-changed", {
-      bubbles: true, detail: {type: "media"},
+    const changedTrash = restored => document.body.dispatchEvent(new CustomEvent("jrc:trash-changed", {
+      bubbles: true, detail: {type: "media", restored},
     }));
     if (trashed) changedTrash();
-    const actions = undo ? [window.jrcUI.trashUndo(undo, async title => {
+    const actions = undo ? [window.jrcUI.trashUndo(undo, title => {
       window.jrcUI.toast({title, tone: "success"});
-      changedTrash();
-      const current = document.querySelector("[data-carousel]");
-      if (location.pathname === page && current && !current.jrcHasQueuedUploads?.() && !current.jrcVideoBusy?.()) {
-        await refreshContent(current, undefined, {beforeSwap: () => !current.jrcHasQueuedUploads?.()});
-      }
+      if (location.pathname === page) changedTrash(true);
     })] : [];
     if (message) window.jrcUI.toast({title: message, tone: "success", actions});
     if (notice) window.jrcUI.toast({title: notice, tone: "info"});

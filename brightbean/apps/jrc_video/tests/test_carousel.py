@@ -757,6 +757,73 @@ def test_content_names_scope_and_last_image_trash_restore(client, output, setup,
     assert video.name == ""
 
 
+def test_undo_restoring_the_last_image_returns_approved_output_to_review(client, output, setup, user):
+    setup.workspace.approval_workflow_mode = "required_internal"
+    setup.workspace.save(update_fields=["approval_workflow_mode"])
+    version = carousel.upload_image(setup, output, user, image())
+    client.force_login(user)
+    response = client.post(
+        action_url(setup, output),
+        {"action": "trash_version", "version": version.pk},
+        HTTP_ACCEPT="application/json",
+    )
+    undo = response.json()["undo"]
+    PlatformPost.objects.filter(pk=output.pk).update(status="approved")
+
+    restored = post_json(client, undo["url"], {"token": undo["token"]})
+
+    assert restored.status_code == 200
+    assert "goes back to review for approval because the image changed." in restored.json()["message"]
+    output.refresh_from_db()
+    assert output.status == "pending_review"
+    version.item.refresh_from_db()
+    assert version.item.final_image_id == version.pk
+
+
+@pytest.mark.parametrize("purge_before_upload", [True, False])
+def test_discard_replacement_preserves_the_original_video_card(client, ff, output, setup, user, purge_before_upload):
+    from apps.jrc_video.version_actions import change_version, manage_media_version
+
+    client.force_login(user)
+    original = start(client, setup.workspace, setup).json()
+    version = VideoVersion.objects.get(pk=original["version"])
+    version.status = "ready"
+    version.save(update_fields=["status"])
+    asset = version.video
+    item = asset.content_item
+    item.name, item.position = "Garden", 3
+    item.save(update_fields=["name", "position"])
+    ff_asset = str(asset.ff_asset_id)
+    change_version(setup, user, "video_version", version.pk, "trash")
+
+    def purge():
+        manage_media_version("video_version", version.pk, user, permanently=True)
+        ff.versions[ff_asset] = [entry for entry in ff.versions[ff_asset] if entry["id"] != str(version.ff_version_id)]
+
+    channel = f"item:{item.pk}"
+    if purge_before_upload:
+        purge()
+    replacement = start(client, setup.workspace, setup, channel=channel).json()
+    if not purge_before_upload:
+        purge()
+    ff.abort_removes_empty_asset = True
+    response = post_json(
+        client,
+        url("upload_abort", setup.workspace, setup, ("version_id", replacement["version"])),
+        {"s3_key": replacement["s3_key"], "upload_id": replacement["upload_id"]},
+    )
+    assert response.status_code == 200 and response.json() == {"discarded": True}
+    item.refresh_from_db()
+    assert (item.name, item.position, item.video_id) == ("Garden", 3, asset.pk)
+    assert not VideoVersion.all_objects.filter(video=asset).exists()
+
+    retry = start(client, setup.workspace, setup, channel=channel)
+    assert retry.status_code == 200, retry.content
+    assert retry.json()["item"] == original["item"]
+    asset.refresh_from_db()
+    assert str(asset.ff_asset_id) != ff_asset
+
+
 def test_content_image_preview_sizes_and_background_backfill(client, output, setup, user, monkeypatch):
     from apps.jrc_storage import views as storage
     from apps.jrc_video.tasks import render_content_image_preview
@@ -788,6 +855,29 @@ def test_content_image_preview_sizes_and_background_backfill(client, output, set
         assert preview.size == (1600, 800)
     render_content_image_preview.now(str(version.pk))
     assert client.get(address, {"preview": "1"}).content.decode() == version.preview_image.name
+
+
+def test_permanent_image_delete_removes_a_preview_created_after_loading_the_row(
+    output,
+    setup,
+    user,
+    django_capture_on_commit_callbacks,
+):
+    from apps.jrc_video.tasks import render_content_image_preview
+
+    version = carousel.upload_image(setup, output, user, image())
+    version.preview_image.delete()
+    stale = ImageVersion.objects.get(pk=version.pk)
+    render_content_image_preview.now(str(version.pk))
+    version.refresh_from_db()
+    paths = [field.name for field in (version.image, version.small_image, version.preview_image)]
+    storage = version.image.storage
+    assert all(storage.exists(path) for path in paths)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        stale.delete()
+
+    assert not any(storage.exists(path) for path in paths)
 
 
 def test_refused_image_menu_action_keeps_version_and_shows_reason(client, output, setup, user):

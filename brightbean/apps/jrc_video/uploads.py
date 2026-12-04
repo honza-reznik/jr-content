@@ -216,7 +216,7 @@ def start_upload(user, workspace, post, membership, *, channel, filename, size, 
     selected = None
     if channel.startswith("item:"):
         try:
-            selected = ContentItem.objects.select_related("platform_post").get(
+            selected = ContentItem.objects.get(
                 pk=channel[5:],
                 platform_post__post=post,
                 platform_post__trashed_at__isnull=True,
@@ -242,19 +242,15 @@ def start_upload(user, workspace, post, membership, *, channel, filename, size, 
             video__platform_post=locked, uploaded_by=user, status=VideoVersion.Status.UPLOADING
         ).exists():
             raise UploadError("You already have an unfinished upload for this channel. Continue or discard it.", 409)
-        video = (
-            selected.video
-            if selected
-            else (
-                None
-                if append
-                else VideoAsset.objects.filter(platform_post=locked)
-                .order_by("content_item__position", "created_at")
-                .first()
+        video = None
+        if selected:
+            video = VideoAsset.objects.filter(platform_post=locked, content_item=selected).first()
+            if video is None:
+                raise UploadError("Item not found.", 404)
+        elif not append:
+            video = (
+                VideoAsset.objects.filter(platform_post=locked).order_by("content_item__position", "created_at").first()
             )
-        )
-        if selected and not ContentItem.objects.filter(pk=selected.pk, trashed_at__isnull=True).exists():
-            raise UploadError("Item not found.", 404)
         body = {
             "project_id": str(project.ff_project_id),
             "asset_name": asset_name,
@@ -262,12 +258,19 @@ def start_upload(user, workspace, post, membership, *, channel, filename, size, 
             "mime_type": mime,
             "file_size_bytes": size,
         }
-        if video is None:
+        remote_asset = video.ff_asset_id if video else None
+        empty_item = video is not None and not VideoVersion.all_objects.filter(video=video).exists()
+        if remote_asset:
+            try:
+                started = _call(user, "POST", f"/assets/{remote_asset}/versions", body)
+            except UploadError as exc:
+                if exc.status != 404 or not empty_item:
+                    raise
+                remote_asset = None
+        if remote_asset is None:
             if draft:
                 body["jrc_pending_creation"] = True
             started = _call(user, "POST", "/upload/initiate", body)
-        else:
-            started = _call(user, "POST", f"/assets/{video.ff_asset_id}/versions", body)
         if not isinstance(started, dict):
             raise UploadError("The video service returned an unexpected answer.", 502)
         ff_asset = _uuid(started.get("asset_id"))
@@ -277,7 +280,7 @@ def start_upload(user, workspace, post, membership, *, channel, filename, size, 
         chunk = _int(started.get("chunk_size_bytes"), 1)
         if not isinstance(upload_id, str) or not upload_id or not isinstance(s3_key, str):
             raise UploadError("The video service returned an unexpected answer.", 502)
-        if video is not None and str(video.ff_asset_id) != ff_asset:
+        if remote_asset is not None and str(remote_asset) != ff_asset:
             raise UploadError("The video service returned an unexpected answer.", 502)
         try:
             number = _remote_number(user, ff_asset, ff_version)
@@ -310,9 +313,18 @@ def start_upload(user, workspace, post, membership, *, channel, filename, size, 
                 number = (last_number or 0) + 1
             else:
                 raise
-        if video is None:
-            video = VideoAsset.objects.create(platform_post=locked, ff_asset_id=ff_asset, draft_release_pending=draft)
         try:
+            if video is None:
+                video = VideoAsset.objects.create(
+                    platform_post=locked, ff_asset_id=ff_asset, draft_release_pending=draft
+                )
+            elif empty_item:
+                video.keep_when_empty = True
+                fields = ["keep_when_empty"]
+                if remote_asset is None:
+                    video.ff_asset_id, video.draft_release_pending = ff_asset, draft
+                    fields.extend(["ff_asset_id", "draft_release_pending"])
+                video.save(update_fields=fields)
             version = VideoVersion.objects.create(
                 video=video,
                 number=number,
@@ -548,8 +560,12 @@ def _forget_if_removed(user, version):
     if remote is None:
         video = version.video
         version.delete()
-        if remote_asset_missing and not video.versions.exists():
-            video.delete()
+        if remote_asset_missing and not VideoVersion.all_objects.filter(video=video).exists():
+            if not video.keep_when_empty:
+                video.delete()
+            elif video.draft_release_pending:
+                video.draft_release_pending = False
+                video.save(update_fields=["draft_release_pending"])
         return {"discarded": True}
 
     _apply_remote(version, remote)

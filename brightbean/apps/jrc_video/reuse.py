@@ -106,13 +106,22 @@ def reuse_version(user, workspace, post, membership, version_id, *, target, keep
         before = reviewed_content(locked_post)
         locked = PlatformPost.objects.select_for_update(of=("self",)).get(pk=output.pk)
         video = VideoAsset.objects.filter(platform_post=locked).order_by("content_item__position", "created_at").first()
-        body = {"copy_comments": keep_comments}
-        if video is None:
-            body["asset_name"] = asset_name
-        else:
-            body["asset_id"] = str(video.ff_asset_id)
+        client = FreeFrameUserClient(user)
+        path = f"/jrc/versions/{source.ff_version_id}/duplicate"
+        remote_asset = video.ff_asset_id if video else None
+        body = {"copy_comments": keep_comments, "asset_name": asset_name}
         try:
-            result = FreeFrameUserClient(user).request("POST", f"/jrc/versions/{source.ff_version_id}/duplicate", body)
+            if remote_asset:
+                try:
+                    result = client.request(
+                        "POST", path, {"copy_comments": keep_comments, "asset_id": str(remote_asset)}
+                    )
+                except FreeFrameError as exc:
+                    if exc.status_code != 404 or VideoVersion.all_objects.filter(video=video).exists():
+                        raise
+                    remote_asset = None
+            if remote_asset is None:
+                result = client.request("POST", path, body)
         except FreeFrameError as exc:
             logger.warning("FreeFrame duplicate of version %s for user %s failed: %s", source.pk, user.pk, exc)
             message, status = _message(exc)
@@ -123,13 +132,17 @@ def reuse_version(user, workspace, post, membership, version_id, *, target, keep
         ff_version = _uuid(result.get("version_id"))
         number = _count(result.get("version_number"), 1)
         copied = _count(result.get("comments_copied"), 0)
-        if video is not None and str(video.ff_asset_id) != ff_asset:
+        if remote_asset is not None and str(remote_asset) != ff_asset:
             raise UploadError("The video service returned an unexpected answer.", 502)
         try:
             if video is None:
                 video = VideoAsset.objects.create(
                     platform_post=locked, ff_asset_id=ff_asset, draft_release_pending=is_pending_content(locked_post)
                 )
+            elif remote_asset is None:
+                video.ff_asset_id = ff_asset
+                video.draft_release_pending = is_pending_content(locked_post)
+                video.save(update_fields=["ff_asset_id", "draft_release_pending"])
             version = VideoVersion.objects.create(
                 video=video,
                 number=number,

@@ -39,6 +39,8 @@ class FakeFreeFrame:
         self.held = [1]
         self.state = "resumable"
         self.abort_keeps_version = False
+        self.abort_removes_empty_asset = False
+        self.missing_assets = set()
 
     def __call__(self, user):
         fake = self
@@ -54,6 +56,8 @@ class FakeFreeFrame:
         return Client()
 
     def answer(self, method, path, payload):
+        if path.startswith("/assets/") and path.split("/")[2] in self.missing_assets:
+            raise FreeFrameError("Missing video", status_code=404)
         if path == "/upload/initiate":
             asset = str(uuid.uuid4())
             return self._new_version(asset, payload, project=payload["project_id"])
@@ -71,6 +75,8 @@ class FakeFreeFrame:
                         item["processing_status"] = "processing"
             else:
                 self.versions[asset] = [item for item in self.versions[asset] if item["id"] != version]
+                if self.abort_removes_empty_asset and not self.versions[asset]:
+                    self.missing_assets.add(asset)
             return None  # FreeFrame's endpoint answers 204.
         if path.startswith("/upload/") and path.endswith("/parts"):
             version = path.split("/")[2]

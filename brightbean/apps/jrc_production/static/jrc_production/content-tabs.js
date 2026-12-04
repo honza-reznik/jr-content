@@ -312,15 +312,46 @@
         scheduleWarm();
         return true;
     }
-    window.jrcTabs = { show, invalidate, preload: warm, reload: () => { invalidate(); return show(location.href); },
-        refresh: async (url, options) => {
-            // A write may finish while a navigation confirmation is open. If the person
-            // stays, show the saved data. If they leave, keep the newly opened panel.
-            while (showing) await showing.catch(() => {});
-            if (options?.beforeSwap && !options.beforeSwap()) return false;
-            invalidate();
-            return show(url, {...options, refresh: true});
-        },
+    async function refresh(url, options) {
+        // A write may finish while a navigation confirmation is open. If the person
+        // stays, show the saved data. If they leave, keep the newly opened panel.
+        while (showing) await showing.catch(() => {});
+        if (options?.beforeSwap && !options.beforeSwap()) return false;
+        invalidate();
+        return show(url, {...options, refresh: true});
+    }
+
+    const mediaTabs = new Set(["content", "approval", "publish", "history"]);
+    const mediaBusy = () => holder.querySelector("[data-carousel]")?.jrcMediaBusy?.();
+    let mediaRefreshPending = false, mediaRefreshRunning = false;
+    async function refreshRestoredMedia() {
+        if (mediaRefreshRunning) return;
+        mediaRefreshRunning = true;
+        try {
+            while (mediaRefreshPending) {
+                while (showing) await showing.catch(() => {});
+                if (mediaBusy()) return;
+                mediaRefreshPending = false;
+                if (!mediaTabs.has(holder.querySelector("[data-tab]")?.dataset.tab)) return;
+                try {
+                    if (!(await refresh(shownURL, {beforeSwap: () => !mediaBusy()}))) mediaRefreshPending = true;
+                } catch (error) {
+                    window.jrcUI.toast({title: error.message, tone: "error"});
+                }
+            }
+        } finally {
+            mediaRefreshRunning = false;
+        }
+    }
+    document.addEventListener("jrc:trash-changed", event => {
+        if (event.detail?.type !== "media" || !event.detail.restored) return;
+        mediaRefreshPending = true;
+        refreshRestoredMedia();
+    });
+    holder.addEventListener("jrc:media-idle", refreshRestoredMedia);
+    document.addEventListener("jrc:panel-ready", refreshRestoredMedia);
+
+    window.jrcTabs = { show, invalidate, preload: warm, reload: () => { invalidate(); return show(location.href); }, refresh,
         readJSON: url => {
             const key = keyOf(url), cached = snapshots.get(key);
             if (fresh(cached)) return structuredClone(cached.data);

@@ -16,6 +16,7 @@
   var pollTimer = null;
   var stopped = false; // P2-B08: the panel was replaced by another tab
   var preparing = false;
+  var pendingDiscard = null;
 
   function show(el, on) { el.classList.toggle("hidden", !on); }
   function sleep(ms, signal) {
@@ -261,12 +262,16 @@
 
   async function run(card, file, info) {
     if (active) { fail(card, "Another upload is running in this tab."); return; }
-    active = { channel: card.dataset.videoChannel, version: info.version, aborted: false, xhr: new Set(), info: info };
+    var controller = new AbortController();
+    var state = active = {
+      channel: card.dataset.videoChannel, version: info.version, aborted: false, xhr: new Set(),
+      controller, signal: controller.signal,
+    };
     window.addEventListener("beforeunload", warnLeave);
     try {
       await refresh(); // shows the new version; its own row has no buttons while this tab uploads it
-      await transfer(file, info, active, (label, fraction) => setProgress(card, label, fraction, true));
-      if (active.aborted) return;
+      await transfer(file, info, state, (label, fraction) => setProgress(card, label, fraction, true));
+      if (state.aborted) return;
       setProgress(card, "Checking the video…", 1, false);
       await finish(info);
       hideProgress(card);
@@ -278,7 +283,9 @@
       }
       return {item: info.item, version: info.version};
     } catch (error) {
-      if (active.aborted) { hideProgress(card); }
+      if (state.aborted) {
+        if (!state.discard) hideProgress(card);
+      }
       else if (error.status === 422) {
         // The content was checked after the upload and refused; nothing to continue (P1-B26).
         hideProgress(card);
@@ -290,6 +297,16 @@
         fail(card, message);
       }
     } finally {
+      if (state.discard) {
+        try {
+          await discardVersion(info);
+          hideProgress(card);
+        } catch (error) {
+          pendingDiscard = info;
+          fail(card, error.message);
+          setProgress(card, "Try discarding the upload again.", 0, true);
+        }
+      }
       active = null;
       window.removeEventListener("beforeunload", warnLeave);
       await refresh();
@@ -351,7 +368,7 @@
       if (stopped) return;
       if (info.size !== file.size) { hideProgress(card); fail(card, "Choose the same file as before."); return; }
       if (info.state === "assembled") {
-        active = { channel: card.dataset.videoChannel, version: info.version, aborted: false, xhr: new Set(), info: info };
+        active = { channel: card.dataset.videoChannel, version: info.version, aborted: false, xhr: new Set() };
         try {
           setProgress(card, "Checking the video…", 1, false);
           await finish(info); hideProgress(card); setNotice("Upload finished. The video is being converted.");
@@ -371,22 +388,50 @@
     }
   }
 
-  async function discard(card, versionId) {
+  async function discardVersion(info) {
+    var result;
+    try {
+      result = await api("POST", versionUrl(info.version, "abort"), { s3_key: info.s3_key, upload_id: info.upload_id });
+    } catch (error) {
+      if (error.status !== 404 && error.status !== 409) throw error;
+      // The response to a previous discard may have been lost, or completion may have won the race.
+      var data = await refresh();
+      if (!data) throw error;
+      var version = data.channels.flatMap(channel => channel.versions).find(row => row.id === info.version);
+      result = {discarded: !version, status: version?.status};
+    }
+    if (result.discarded) setNotice("Upload discarded.");
+    else if (result.status && result.status !== "uploading") setNotice("The video upload already finished.");
+    else throw new Error("The video is still waiting for upload. Try discarding it again.");
+    return result;
+  }
+
+  async function discard(card, versionId, retry) {
+    if (active || preparing) return;
+    preparing = true;
     clearError(card);
     try {
-      var info = await api("GET", versionUrl(versionId, "resume"));
-      var result = await api("POST", versionUrl(versionId, "abort"), { s3_key: info.s3_key, upload_id: info.upload_id });
-      setNotice("Upload discarded.");
+      var info = retry || await api("GET", versionUrl(versionId, "resume"));
+      var result = await discardVersion(info);
+      if (retry) {
+        pendingDiscard = null;
+        hideProgress(card);
+      }
       var data = await refresh();
       if (result.discarded && card.dataset.videoChannel.startsWith("item:") &&
-          data && !data.channels.some(channel => channel.key === card.dataset.videoChannel)) {
+          data && !data.channels.some(channel => channel.key === card.dataset.videoChannel) &&
+          !root.jrcHasQueuedUploads?.()) {
         // Discarding the first upload removed the item itself.
         window.jrcUI.toast({title: "Upload discarded.", tone: "success"});
-        await window.jrcMedia.refreshContent(root, window.jrcMedia.contentURL(root, {item: null}));
+        await window.jrcMedia.refreshContent(root, window.jrcMedia.contentURL(root, {item: null}), {
+          beforeSwap: () => !root.jrcHasQueuedUploads?.(),
+        });
       }
     } catch (error) {
       fail(card, error.message);
       await refresh();
+    } finally {
+      readyForNextUpload();
     }
   }
 
@@ -494,21 +539,23 @@
     if (target.hasAttribute("data-video-upload")) {
       resumeTarget = null; card.querySelector("[data-video-file]").click();
     } else if (target.hasAttribute("data-video-resume")) {
+      if (pendingDiscard) return;
       resumeTarget = target.closest("[data-version]").dataset.version;
       card.querySelector("[data-video-file]").click();
     } else if (target.hasAttribute("data-video-reuse")) {
       openReuse(card, target.closest("[data-version]").dataset.version);
     } else if (target.hasAttribute("data-video-discard-row")) {
-      discard(card, target.closest("[data-version]").dataset.version);
-    } else if (target.hasAttribute("data-video-discard") && active) {
-      var state = active, info = state.info;
-      state.aborted = true;
-      state.xhr.forEach(function (xhr) { xhr.abort(); });
-      // The abort call waits for the running requests to stop, then removes the version.
-      sleep(300).then(function () { return api("POST", versionUrl(info.version, "abort"), { s3_key: info.s3_key, upload_id: info.upload_id }); })
-        .then(function () { setNotice("Upload discarded."); })
-        .catch(function (error) { fail(card, error.message); })
-        .then(refresh);
+      var versionId = target.closest("[data-version]").dataset.version;
+      discard(card, versionId, pendingDiscard?.version === versionId ? pendingDiscard : undefined);
+    } else if (target.hasAttribute("data-video-discard") && !target.classList.contains("hidden")) {
+      if (active?.controller) {
+        active.discard = active.aborted = true;
+        setProgress(card, "Cancelling…", 0, false);
+        active.controller.abort();
+        active.xhr.forEach(function (xhr) { xhr.abort(); });
+      } else if (pendingDiscard) {
+        discard(card, pendingDiscard.version, pendingDiscard);
+      }
     }
   });
 
@@ -521,6 +568,7 @@
   }
 
   root.jrcVideoBusy = () => preparing || !!active;
+  root.jrcVideoCanDrain = () => pendingDiscard === null;
   root.jrcUploadQueuedVideo = async function (job) {
     var card = job.channel ? currentCard() : newVideoCard();
     if (!card) throw new Error("Video upload is unavailable for this format.");
@@ -626,7 +674,7 @@
     if (!file) return;
     if (resumeId) {
       if (!root.jrcHasQueuedUploads?.()) resumeExisting(card, resumeId, file);
-    } else if (active || preparing || root.jrcHasQueuedUploads?.()) {
+    } else if (active || preparing || pendingDiscard || root.jrcHasQueuedUploads?.()) {
       root.jrcQueueUploads([file], {channel: card.dataset.uploadKey || card.dataset.videoChannel});
     } else {
       startNew(card, file);
@@ -651,6 +699,7 @@
     clearTimeout(pollTimer);
     if (active) {
       active.aborted = true;
+      active.controller?.abort();
       active.xhr.forEach(function (request) { request.abort(); });
     }
     if (window.jrcAutosave) window.jrcAutosave.guards.delete(guard);

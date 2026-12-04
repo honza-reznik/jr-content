@@ -167,6 +167,7 @@
 
   async function drain() {
     if (draining || busy || root.jrcVideoBusy?.() || !root.isConnected || lifetime.signal.aborted) return;
+    if (waiting.length && root.jrcVideoCanDrain?.() === false) return;
     draining = true;
     try {
       while (waiting.length && !lifetime.signal.aborted) {
@@ -206,6 +207,9 @@
     } finally {
       draining = false;
       if (waiting.length) drain();
+      else if (root.isConnected && !lifetime.signal.aborted) {
+        root.dispatchEvent(new CustomEvent("jrc:media-idle", {bubbles: true}));
+      }
     }
   }
 
@@ -241,6 +245,7 @@
   });
   root.jrcQueueUploads = addItems;
   root.jrcHasQueuedUploads = uploading;
+  root.jrcMediaBusy = () => draining || locked();
   root.addEventListener("jrc-video:idle", drain);
   imageFile?.addEventListener("change", () => {
     const file = imageFile.files[0];

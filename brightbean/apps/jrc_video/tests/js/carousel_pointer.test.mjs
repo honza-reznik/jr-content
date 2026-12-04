@@ -6,6 +6,7 @@ import { test } from "node:test";
 import vm from "node:vm";
 
 const SOURCE = readFileSync(new URL("../../static/jrc_video/carousel.js", import.meta.url), "utf8");
+const UPLOAD = readFileSync(new URL("../../static/jrc_video/upload.js", import.meta.url), "utf8");
 
 class El {
   constructor(tag, attrs = {}, className = "") {
@@ -76,6 +77,7 @@ class El {
   removeAttribute(name) { delete this.attrs[name]; }
   toggleAttribute(name, on) { if (on) this.setAttribute(name, ""); else this.removeAttribute(name); }
   addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); }
+  dispatchEvent(event) { for (const listener of this.listeners[event.type] || []) listener(event); }
   setPointerCapture(id) { this.captured.push(id); }
   focus() {}
   scrollIntoView() {}
@@ -109,7 +111,7 @@ function strip(upload) {
   const guards = new Set();
   const confirms = [];
   const context = {
-    console, URL, FormData, AbortController, CSS: { escape: value => value },
+    console, URL, FormData, AbortController, CustomEvent, CSS: { escape: value => value },
     location: { href: "http://jrc.test/content/" },
     fetch: async (url, init) => {
       requests.push({ url, order: init.body.getAll("order"), action: init.body.get("action") });
@@ -143,7 +145,7 @@ function strip(upload) {
     for (const listener of list.listeners[type] || []) listener(event);
     return event;
   };
-  return { root, list, items, requests, refreshes, toasts, guards, confirms, fire };
+  return { root, list, items, requests, refreshes, toasts, guards, confirms, fire, context };
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -238,4 +240,74 @@ test("confirming navigation cancels waiting files and waits for the active abort
   release();
   assert.equal(await leaving, true);
   assert.equal(list.querySelectorAll("[data-upload-item]").length, 0);
+});
+
+test("a queued video starts only after the direct upload has been discarded", async () => {
+  const {root, context} = strip(() => {});
+  const card = new El("div", {"data-video-channel": "item:a"});
+  const controls = ["file", "progress", "progress-label", "bar", "discard", "error", "notice"]
+    .map(name => new El(name === "discard" ? "button" : "div", {["data-video-" + name]: ""}));
+  for (const control of controls) {
+    let hidden = false;
+    control.classList = {toggle: (_, hide) => { hidden = hide; }, contains: () => hidden};
+  }
+  const [fileInput, , , , discard, , notice] = controls;
+  const file = name => ({name, type: "video/mp4", size: 1, slice: () => null});
+  fileInput.accept = ".mp4";
+  fileInput.files = [file("first.mp4")];
+  card.append(...controls);
+  root.append(card);
+  root.setAttribute("data-status-url", "/video/status/");
+  root.setAttribute("data-start-url", "/video/start/");
+  const query = root.querySelector.bind(root);
+  root.querySelector = selector => selector === "[data-video-channel]:not(.hidden)" ? card : query(selector);
+  context.document.getElementById = id => id === "jrc-video" ? root : null;
+  context.document.removeEventListener = () => {};
+  context.window.removeEventListener = () => {};
+  context.jrcMedia.bindDrop = () => {};
+  context.setTimeout = () => {};
+  context.clearTimeout = () => {};
+  const response = (body, ok = true) => ({ok, status: ok ? 200 : 503, json: async () => body});
+  const startFiles = [];
+  let releaseAbort;
+  let partRequested = false;
+  let aborts = 0;
+  context.fetch = async (url, options) => {
+    if (url.endsWith("/status/")) return response({channels: []});
+    if (url.endsWith("/start/")) {
+      startFiles.push(JSON.parse(options.body).filename);
+      return response({item: "a", version: "v" + startFiles.length, chunk_size: 1, held_parts: startFiles.length === 1 ? [] : [1]});
+    }
+    if (url.endsWith("/part/")) {
+      partRequested = true;
+      return new Promise((_, reject) => {
+        options.signal.addEventListener("abort", () => reject(options.signal.reason), {once: true});
+      });
+    }
+    if (url.endsWith("/abort/")) {
+      aborts += 1;
+      if (aborts === 1) return new Promise(resolve => { releaseAbort = resolve; });
+      return response({discarded: true});
+    }
+    assert.match(url, /\/v2\/complete\/$/);
+    return response({});
+  };
+  vm.runInNewContext(UPLOAD, context);
+  root.dispatchEvent({type: "change", target: fileInput});
+  await settle();
+  assert.equal(partRequested, true);
+  root.jrcQueueUploads([file("next.mp4")], {channel: "item:a"});
+  root.dispatchEvent({type: "click", target: discard});
+  await settle();
+  assert.equal(aborts, 1);
+  assert.deepEqual(startFiles, ["first.mp4"]);
+  releaseAbort(response({error: "Try again."}, false));
+  await settle();
+  assert.deepEqual(startFiles, ["first.mp4"]);
+  root.dispatchEvent({type: "click", target: discard});
+  await settle();
+  assert.equal(aborts, 2);
+  assert.deepEqual(startFiles, ["first.mp4", "next.mp4"]);
+  assert.equal(root.jrcHasQueuedUploads(), false);
+  assert.equal(notice.classList.contains("hidden"), false);
 });
