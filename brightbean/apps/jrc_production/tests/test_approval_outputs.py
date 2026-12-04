@@ -293,14 +293,13 @@ def test_each_output_shows_what_goes_out_and_not_the_script(workspace, user, ell
         width=1080,
         height=1920,
     )
-    image_url = reverse("jrc_video:image_file", args=[workspace.pk, post.pk, final_image.pk]) + "?preview=1"
+    # Approval and Publish use small previews. Content uses the larger image.
+    image_url = reverse("jrc_video:image_file", args=[workspace.pk, post.pk, final_image.pk]) + "?preview=small"
+    latest_url = reverse("jrc_video:image_file", args=[workspace.pk, post.pk, latest_image.pk]) + "?preview=small"
     story = login(user).get(detail(post, three["story"])).content.decode()
     publish_story = login(user).get(detail(post, three["story"], tab="publish")).content.decode()
     assert f'data-image="{image_url}"' in story and f'src="{image_url}"' in publish_story
-    assert (
-        f'data-latest-image="{reverse("jrc_video:image_file", args=[workspace.pk, post.pk, latest_image.pk])}?preview=1"'
-        in story
-    )
+    assert f'data-latest-image="{latest_url}"' in story
     assert story.index("1 · Roses") < story.index("2 · Basil")
     assert f"/versions/{three['images']['Roses'].pk}/" in story or str(three["images"]["Roses"].pk) in story
     assert "Story caption" in story and "data-approval-thumbnail" not in story
