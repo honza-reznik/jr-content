@@ -238,17 +238,31 @@
     document.addEventListener("visibilitychange", () => { if (!document.hidden) invalidate(); });
     window.addEventListener("focus", () => invalidate());
 
-    let loading = null, shownURL = detailURL(location.href);
+    let loading = null, showing = null, shownURL = detailURL(location.href);
     history.replaceState({jrcDetail: true}, "", shownURL);
-    async function show(url, {push = false, focus = false} = {}) {
+    function show(url, options) {
+        const request = loadPanel(url, options);
+        showing = request;
+        const clear = () => { if (showing === request) showing = null; };
+        request.then(clear, clear);
+        return request;
+    }
+    function clearPanelBusy() {
+        holder.removeAttribute("aria-busy");
+        holder.inert = false;
+    }
+    async function loadPanel(url, {push = false, focus = false, refresh = false, beforeSwap} = {}) {
         url = detailURL(url);
         if (loading) loading.abort();
         const controller = new AbortController();
         loading = controller;
-        const canLeave = window.jrcAutosave ? await window.jrcAutosave.canLeave() : true;
+        const canLeave = refresh || !window.jrcAutosave || await window.jrcAutosave.canLeave();
         if (loading !== controller) return false;
-        if (!canLeave) { loading = null; holder.removeAttribute("aria-busy"); return false; }
+        if (!canLeave) { loading = null; clearPanelBusy(); return false; }
         holder.setAttribute("aria-busy", "true");
+        // The outgoing output is still visible during the fetch. Prevent new actions on it
+        // after its leave guards have already accepted the navigation.
+        holder.inert = !refresh;
         const key = keyOf(url);
         let panel = panels.get(key);
         if (panel && !fresh(panel)) {
@@ -260,20 +274,35 @@
             try { panel = await entry(url, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)])); }
             catch {
                 if (loading !== controller) return false;
-                loading = null; window.location.assign(url); return false;
+                loading = null;
+                clearPanelBusy();
+                if (refresh) throw new Error("The changes were saved, but the tab could not be updated.");
+                window.location.assign(url);
+                return false;
             }
         }
         if (loading !== controller) return false;
         loading = null;
+        if (beforeSwap && !beforeSwap()) {
+            clearPanelBusy();
+            return false;
+        }
         const { html, tab } = panel;
         const old = holder.querySelector("[data-tab]");
+        const strip = refresh ? old?.querySelector(".jrc-media-items") : null;
         document.dispatchEvent(new CustomEvent("jrc:panel-unload", {detail: {panel: holder, tab: old && old.dataset.tab}}));
         holder.innerHTML = html;
+        const replacement = holder.querySelector("[data-tab]");
+        if (strip && old.dataset.output === replacement?.dataset.output) {
+            const nextStrip = replacement.querySelector(".jrc-media-items");
+            if (nextStrip) nextStrip.scrollLeft = strip.scrollLeft;
+        }
         runScripts(holder);
         updateOutputLinks();
-        holder.removeAttribute("aria-busy");
+        clearPanelBusy();
         markActive(tab);
         if (push) history.pushState({jrcDetail: true}, "", url);
+        else if (refresh) history.replaceState(history.state, "", url);
         shownURL = url;
         document.dispatchEvent(new CustomEvent("jrc:panel-ready", {detail: {panel: holder, tab}}));
         if (focus) {
@@ -284,6 +313,14 @@
         return true;
     }
     window.jrcTabs = { show, invalidate, preload: warm, reload: () => { invalidate(); return show(location.href); },
+        refresh: async (url, options) => {
+            // A write may finish while a navigation confirmation is open. If the person
+            // stays, show the saved data. If they leave, keep the newly opened panel.
+            while (showing) await showing.catch(() => {});
+            if (options?.beforeSwap && !options.beforeSwap()) return false;
+            invalidate();
+            return show(url, {...options, refresh: true});
+        },
         readJSON: url => {
             const key = keyOf(url), cached = snapshots.get(key);
             if (fresh(cached)) return structuredClone(cached.data);

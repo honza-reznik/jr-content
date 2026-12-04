@@ -35,7 +35,7 @@ def create_content_item(sender, instance, created, using, raw=False, **kwargs):
 def image_deleted(sender, instance, using, **kwargs):
     from .transcripts import delete_file
 
-    for field in (instance.image, instance.small_image):
+    for field in (instance.image, instance.small_image, instance.preview_image):
         if field:
             transaction.on_commit(lambda field=field: delete_file(field.storage, field.name), using=using)
 

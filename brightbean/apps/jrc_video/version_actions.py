@@ -93,13 +93,8 @@ def change_version(post, user, kind, version_id, action, *, output_id=None, name
             version.save(update_fields=["made_latest_at"])
         return version
 
-    siblings = versions.exclude(pk=version.pk)
-    if isinstance(version, VideoVersion):
-        if version.status == VideoVersion.Status.UPLOADING:
-            raise ValidationError("Discard the unfinished upload from its version tile.")
-        siblings = siblings.exclude(status=VideoVersion.Status.UPLOADING)
-    if not siblings.exists():
-        raise ValidationError("This is the only version of the item. Move the whole item to Trash instead.")
+    if isinstance(version, VideoVersion) and version.status == VideoVersion.Status.UPLOADING:
+        raise ValidationError("Discard the unfinished upload from its version tile.")
     before = reviewed_content(post)
     version.trashed_at = timezone.now()
     version.trashed_by = user
@@ -163,6 +158,9 @@ def manage_media_version(kind, version_id, user, *, permanently=False):
         version.trashed_as_final = False
         fields.append("trashed_as_final")
     version.save(update_fields=fields)
+    if isinstance(version, ImageVersion) and not version.item.final_image_id:
+        version.item.final_image = version
+        version.item.save(update_fields=["final_image"])
     return "Choose the final version again." if choose_final else ""
 
 

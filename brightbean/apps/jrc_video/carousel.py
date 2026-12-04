@@ -15,7 +15,7 @@ from apps.composer.output_formats import channel_allows_images
 from apps.jrc_channels.models import ChannelProfile
 from apps.jrc_production.models import CarouselOrderChange
 from apps.jrc_production.services import content_membership
-from apps.jrc_thumbnails.services import MAX_BYTES, generate_small_image, validate_image
+from apps.jrc_thumbnails.services import MAX_BYTES, PREVIEW_IMAGE_MAX_SIDE, generate_small_image, validate_image
 from apps.members.permissions import can_manage_trash, can_move_to_trash
 
 from .models import ContentItem, ImageVersion, VideoAsset, VideoVersion
@@ -106,8 +106,11 @@ def upload_image(post, output, user, upload, *, item_id=None):
     try:
         version.image.save(f"{uuid.uuid4()}.{found['extension']}", File(upload), save=False)
         stored.append((version.image.storage, version.image.name))
-        version.small_image.save("preview.jpg", generate_small_image(upload), save=False)
+        version.small_image.save("small.jpg", generate_small_image(upload), save=False)
         stored.append((version.small_image.storage, version.small_image.name))
+        preview = generate_small_image(upload, max_side=PREVIEW_IMAGE_MAX_SIDE)
+        version.preview_image.save("preview-large.jpg", preview, save=False)
+        stored.append((version.preview_image.storage, version.preview_image.name))
         version.save()
         item.final_image = version
         item.save(update_fields=["final_image"])

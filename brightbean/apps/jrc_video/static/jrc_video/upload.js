@@ -16,18 +16,31 @@
   var pollTimer = null;
   var stopped = false; // P2-B08: the panel was replaced by another tab
   var preparing = false;
-  var itemProgress = null;
 
   function show(el, on) { el.classList.toggle("hidden", !on); }
-  function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+  function sleep(ms, signal) {
+    return new Promise(function (resolve, reject) {
+      signal?.throwIfAborted();
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", cancel);
+        resolve();
+      }, ms);
+      function cancel() {
+        clearTimeout(timer);
+        reject(signal.reason);
+      }
+      signal?.addEventListener("abort", cancel, {once: true});
+    });
+  }
 
   function setNotice(text) {
     window.jrcUI.message(notice, text, "success");
     notice.className = "mb-4 rounded-lg px-3 py-2 text-sm bg-emerald-50 text-emerald-800" + (text ? "" : " hidden");
   }
 
-  function api(method, url, body) {
+  function api(method, url, body, signal) {
     var options = { method: method, credentials: "same-origin", headers: { "X-CSRFToken": csrf } };
+    if (signal) options.signal = signal;
     if (body !== undefined) {
       options.headers["Content-Type"] = "application/json";
       options.body = JSON.stringify(body);
@@ -126,14 +139,9 @@
     var panel = card.querySelector("[data-video-progress]");
     var visible = label !== null;
     var pct = visible ? Math.max(0, Math.min(100, Math.round(fraction * 100))) : 0;
-    if (itemProgress) {
-      if (visible) itemProgress(label, pct);
-      return;
-    }
     show(panel, visible);
     card.querySelector("[data-video-progress-label]").textContent = visible ? label : "";
-    card.querySelector("[data-video-bar]").style.width = pct + "%";
-    card.querySelector('[role="progressbar"]').setAttribute("aria-valuenow", String(pct));
+    card.querySelector("[data-video-bar]").value = pct;
     show(card.querySelector("[data-video-discard]"), visible && !!discardable);
   }
 
@@ -161,11 +169,12 @@
     var blob = file.slice(start, Math.min(start + info.chunk_size, file.size));
     var lastError;
     for (var attempt = 0; attempt < ATTEMPTS; attempt++) {
-      if (state.aborted) throw new Error("aborted");
+      if (state.aborted || state.halted) throw new DOMException("Upload stopped", "AbortError");
       try {
         // A fresh signed address for every attempt: they are short-lived.
         var signed = await api("POST", versionUrl(info.version, "part"),
-          { part: number, s3_key: info.s3_key, upload_id: info.upload_id });
+          { part: number, s3_key: info.s3_key, upload_id: info.upload_id }, state.signal);
+        if (state.aborted || state.halted) throw new DOMException("Upload stopped", "AbortError");
         await putPart(signed.url, blob, onBytes, state);
         return;
       } catch (error) {
@@ -174,15 +183,14 @@
         // Storage trouble (including an expired address) is retried with a new address; a refusal
         // from the application (permission, wrong upload) will not heal by retrying.
         if (!error.storage && error.status && error.status !== 502 && error.status !== 503) throw error;
-        if (error.message === "aborted") throw error;
-        await sleep(Math.min(8000, 800 * Math.pow(2, attempt)));
+        if (state.aborted || state.halted || error.name === "AbortError" || error.message === "aborted") throw error;
+        await sleep(Math.min(8000, 800 * Math.pow(2, attempt)), state.signal);
       }
     }
     throw lastError;
   }
 
-  async function transfer(card, file, info) {
-    var state = active;
+  async function transfer(file, info, state, report) {
     var total = Math.ceil(file.size / info.chunk_size);
     var held = new Set(info.held_parts);
     var pending = [];
@@ -198,7 +206,9 @@
       var sent = heldBytes + done;
       Object.keys(inFlight).forEach(function (k) { sent += inFlight[k]; });
       var fraction = file.size ? sent / file.size : 1;
-      setProgress(card, (held.size ? "Continuing " : "Uploading ") + file.name + " · " + Math.round(fraction * 100) + "%", fraction, true);
+      if (!state.aborted && !state.halted) {
+        report((held.size ? "Continuing " : "Uploading ") + file.name + " · " + Math.round(fraction * 100) + "%", fraction);
+      }
     }
     update();
     var cursor = 0;
@@ -212,12 +222,20 @@
       }
     }
     var workers = [];
-    for (var i = 0; i < Math.min(PARALLEL, pending.length); i++) workers.push(worker());
+    var failure;
+    for (var i = 0; i < Math.min(PARALLEL, pending.length); i++) {
+      workers.push(worker().catch(error => {
+        if (failure) return;
+        failure = error;
+        state.halted = true;
+        state.xhr.forEach(xhr => xhr.abort());
+      }));
+    }
     await Promise.all(workers);
+    if (failure) throw failure;
   }
 
-  async function finish(card, info) {
-    setProgress(card, "Checking the video…", 1, false);
+  async function finish(info) {
     var lastError;
     for (var attempt = 0; attempt < 4; attempt++) {
       try {
@@ -237,13 +255,8 @@
       return entry.versions.some(function (row) { return row.id === version; });
     });
     if (!channel || !channel.key.startsWith("item:")) return;
-    var url = new URL(location.href);
-    url.searchParams.set("tab", "content");
-    url.searchParams.set("output", channel.output_key);
-    url.searchParams.set("item", channel.key.slice(5));
-    url.searchParams.set("version", version);
-    url.hash = "";
-    location.assign(url);
+    var url = window.jrcMedia.contentURL(root, {output: channel.output_key, item: channel.key.slice(5), version});
+    return window.jrcMedia.refreshContent(root, url, {push: true, beforeSwap: () => !root.jrcHasQueuedUploads?.()});
   }
 
   async function run(card, file, info) {
@@ -252,14 +265,16 @@
     window.addEventListener("beforeunload", warnLeave);
     try {
       await refresh(); // shows the new version; its own row has no buttons while this tab uploads it
-      await transfer(card, file, info);
-      await finish(card, info);
+      await transfer(file, info, active, (label, fraction) => setProgress(card, label, fraction, true));
+      if (active.aborted) return;
+      setProgress(card, "Checking the video…", 1, false);
+      await finish(info);
       hideProgress(card);
       setNotice("Upload finished. The video is being converted.");
-      if (!itemProgress && !(card.dataset.uploadKey || "").startsWith("item:")) {
+      if (!root.jrcHasQueuedUploads?.() && !(card.dataset.uploadKey || "").startsWith("item:")) {
         window.removeEventListener("beforeunload", warnLeave);
         await refresh();
-        openVersion(info.version);
+        await openVersion(info.version);
       }
       return {item: info.item, version: info.version};
     } catch (error) {
@@ -267,17 +282,11 @@
       else if (error.status === 422) {
         // The content was checked after the upload and refused; nothing to continue (P1-B26).
         hideProgress(card);
-        if (itemProgress) throw error;
         fail(card, error.message);
       } else {
         hideProgress(card);
         var message = (error.status ? error.message : "The connection was interrupted.") +
           " Your progress is saved: choose “Continue upload” to send only what is missing.";
-        if (itemProgress) {
-          var interrupted = new Error(message);
-          interrupted.upload = {item: info.item, version: info.version};
-          throw interrupted;
-        }
         fail(card, message);
       }
     } finally {
@@ -299,27 +308,35 @@
     return true;
   }
 
-  async function startNew(card, file, channel) {
+  function startRequest(file, channel) {
+    return api("POST", root.dataset.startUrl, {channel, filename: file.name, size: file.size, type: file.type});
+  }
+
+  function readyForNextUpload() {
+    preparing = false;
+    root.dispatchEvent(new CustomEvent("jrc-video:idle"));
+  }
+
+  async function startNew(card, file) {
     clearError(card); setNotice("");
     if (active || preparing) { fail(card, "Another upload is running in this tab."); return; }
-    if (!validate(card, file, channel ? message => { throw new Error(message); } : undefined)) return;
+    if (!validate(card, file)) return;
     preparing = true;
     try {
       setProgress(card, "Preparing…", 0, false);
-      var info = await api("POST", root.dataset.startUrl,
-        { channel: channel || card.dataset.uploadKey || card.dataset.videoChannel, filename: file.name, size: file.size, type: file.type });
-      return await run(card, file, info);
+      var info = await startRequest(file, card.dataset.uploadKey || card.dataset.videoChannel);
+      if (!stopped) return await run(card, file, info);
     } catch (error) {
       hideProgress(card);
       await refresh();
-      if (channel) throw error;
       fail(card, error.message);
     } finally {
-      preparing = false;
+      readyForNextUpload();
     }
   }
 
   async function resumeExisting(card, versionId, file) {
+    if (preparing || active) return;
     clearError(card); setNotice("");
     var row = card.querySelector('[data-video-versions] > [data-version="' + CSS.escape(versionId) + '"]');
     if (!validate(card, file)) return;
@@ -327,17 +344,20 @@
       fail(card, "Choose the same file as before: " + row.dataset.name + ".");
       return;
     }
+    preparing = true;
     try {
       setProgress(card, "Checking what is already uploaded…", 0, false);
       var info = await api("GET", versionUrl(versionId, "resume"));
+      if (stopped) return;
       if (info.size !== file.size) { hideProgress(card); fail(card, "Choose the same file as before."); return; }
       if (info.state === "assembled") {
         active = { channel: card.dataset.videoChannel, version: info.version, aborted: false, xhr: new Set(), info: info };
         try {
-          await finish(card, info); hideProgress(card); setNotice("Upload finished. The video is being converted.");
-          if (!(card.dataset.uploadKey || "").startsWith("item:")) {
+          setProgress(card, "Checking the video…", 1, false);
+          await finish(info); hideProgress(card); setNotice("Upload finished. The video is being converted.");
+          if (!root.jrcHasQueuedUploads?.() && !(card.dataset.uploadKey || "").startsWith("item:")) {
             await refresh();
-            openVersion(info.version);
+            await openVersion(info.version);
           }
         }
         finally { active = null; await refresh(); schedulePoll(); }
@@ -346,6 +366,8 @@
       await run(card, file, info);
     } catch (error) {
       hideProgress(card); fail(card, error.message); await refresh();
+    } finally {
+      readyForNextUpload();
     }
   }
 
@@ -359,11 +381,8 @@
       if (result.discarded && card.dataset.videoChannel.startsWith("item:") &&
           data && !data.channels.some(channel => channel.key === card.dataset.videoChannel)) {
         // Discarding the first upload removed the item itself.
-        var url = new URL(location.href);
-        url.searchParams.delete("item");
-        url.searchParams.delete("version");
-        window.jrcUI.flash({title: "Upload discarded.", tone: "success"});
-        location.replace(url);
+        window.jrcUI.toast({title: "Upload discarded.", tone: "success"});
+        await window.jrcMedia.refreshContent(root, window.jrcMedia.contentURL(root, {item: null}));
       }
     } catch (error) {
       fail(card, error.message);
@@ -440,12 +459,12 @@
         { target: target.value, keep_comments: keep.value === "yes" });
       closeReuse();
       var copied = result.comments_copied;
-      setNotice("v" + source.version.number + " is now v" + result.number + " of " + result.target_label + "." +
+      var message = "v" + source.version.number + " is now v" + result.number + " of " + result.target_label + "." +
         (copied === null || copied === undefined ? "" : copied === 1 ? " 1 comment copied." : " " + copied + " comments copied.") +
-        (result.review_notice ? " " + result.review_notice : ""));
+        (result.review_notice ? " " + result.review_notice : "");
       await refresh();
-      window.jrcUI.flash({title: "Video added to " + result.target_label + ".", tone: "success"});
-      openVersion(result.version);
+      window.jrcUI.toast({title: message, tone: "success"});
+      await openVersion(result.version);
     } catch (error) {
       reuseError(error.message);
       submit.disabled = false; submit.textContent = "Use video";
@@ -470,7 +489,8 @@
     var target = event.target.closest("button");
     if (!target || !root.contains(target)) return;
     var card = cardOf(target);
-    if (root.hasAttribute("data-adding-items")) return;
+    if (root.jrcHasQueuedUploads?.() && !target.hasAttribute("data-video-upload") &&
+        !target.hasAttribute("data-video-discard")) return;
     if (target.hasAttribute("data-video-upload")) {
       resumeTarget = null; card.querySelector("[data-video-file]").click();
     } else if (target.hasAttribute("data-video-resume")) {
@@ -500,14 +520,50 @@
     return root.querySelector('[data-video-channel]:not(.hidden)') || newVideoCard();
   }
 
-  root.jrcUploadNewVideo = async function (file, progress) {
-    var card = newVideoCard();
-    if (!card || active || preparing) throw new Error("A video upload is already running or unavailable.");
-    itemProgress = progress;
+  root.jrcVideoBusy = () => preparing || !!active;
+  root.jrcUploadQueuedVideo = async function (job) {
+    var card = job.channel ? currentCard() : newVideoCard();
+    if (!card) throw new Error("Video upload is unavailable for this format.");
+    var {file, channel, controller} = job;
+    var signal = controller.signal;
+    var state = {aborted: false, xhr: new Set(), signal};
+    var info;
+    var cancel = () => {
+      state.aborted = true;
+      state.xhr.forEach(xhr => xhr.abort());
+    };
+    validate(card, file, message => { throw new Error(message); });
+    signal.addEventListener("abort", cancel, {once: true});
     try {
-      return await startNew(card, file, "append:" + root.dataset.selectedOutput);
+      signal.throwIfAborted();
+      job.report("Preparing…", 0);
+      info = await startRequest(file, channel || "append:" + root.dataset.selectedOutput);
+      signal.throwIfAborted();
+      await transfer(file, info, state, (label, fraction) => job.report(label, fraction * 100));
+      signal.throwIfAborted();
+      job.commit("Checking the video…");
+      await finish(info);
+      return {item: info.item, version: info.version};
+    } catch (error) {
+      if (!info || error.status === 422) throw error;
+      var selection = {item: info.item, version: info.version};
+      if (state.aborted) {
+        try {
+          var result = await api("POST", versionUrl(info.version, "abort"), {s3_key: info.s3_key, upload_id: info.upload_id});
+          if (result.discarded) return;
+          if (result.status !== "uploading") return {...selection, message: "The video upload already finished."};
+          throw new Error("The video is still waiting for upload.");
+        } catch (discardError) {
+          error = new Error("Could not discard the video upload. " + discardError.message);
+        }
+      } else {
+        error = new Error((error.status ? error.message : "The connection was interrupted.") +
+          " Your progress is saved: choose “Continue upload” to send only what is missing.");
+      }
+      error.upload = selection;
+      throw error;
     } finally {
-      itemProgress = null;
+      signal.removeEventListener("abort", cancel);
     }
   };
 
@@ -519,15 +575,15 @@
       return;
     }
     if (kind === "new") {
-      root.dispatchEvent(new CustomEvent("jrc-media:add", {detail: files}));
+      root.jrcQueueUploads(files);
       return;
     }
     var card = currentCard();
     if (!card) return;
     resumeTarget = null;
-    if (files.length !== 1) { fail(card, "Drop one file at a time in this field."); return; }
     var file = files[0], srt = /\.srt$/i.test(file.name);
     if (kind === "srt") {
+      if (files.length !== 1) { fail(card, "Drop one file at a time in this field."); return; }
       var section = target || card.querySelector('[data-transcript]:not(.hidden)');
       if (!srt) { fail(card, "This field accepts .srt subtitles."); return; }
       if (!section) { fail(card, "Open a video version before adding its SRT subtitles."); return; }
@@ -535,16 +591,14 @@
       root.dispatchEvent(new CustomEvent("jrc-video:srt", {detail: {target: section, file: file}}));
       return;
     }
-    if (srt) { fail(card, "Drop subtitles into the SRT field."); return; }
-    if (card.classList.contains("hidden")) {
-      root.dispatchEvent(new CustomEvent("jrc-video:show", {detail: {key: card.dataset.videoChannel}}));
-    }
-    startNew(card, file);
+    if (files.some(file => /\.srt$/i.test(file.name))) { fail(card, "Drop subtitles into the SRT field."); return; }
+    if (card.dataset.canUpload !== "1") { fail(card, "Video upload is unavailable for this format."); return; }
+    root.jrcQueueUploads(files, {channel: card.dataset.uploadKey || card.dataset.videoChannel});
   }
 
   window.jrcMedia.bindDrop(root, dropVideo, {
     frames: root.querySelectorAll("[data-video-frame]"),
-    enabled: function () { return !preparing && !active && !root.hasAttribute("data-adding-items"); },
+    enabled: () => !root.closest("[inert]"),
     directTarget: function (event, files) {
       if (event.target.ownerDocument !== document || !files.some(file => /\.srt$/i.test(file.name))) return null;
       // The popover covers the SRT section, but it is still a drop target at these coordinates.
@@ -570,8 +624,13 @@
     var resumeId = resumeTarget; resumeTarget = null;
     input.value = "";
     if (!file) return;
-    if (root.hasAttribute("data-adding-items")) return;
-    if (resumeId) resumeExisting(card, resumeId, file); else startNew(card, file);
+    if (resumeId) {
+      if (!root.jrcHasQueuedUploads?.()) resumeExisting(card, resumeId, file);
+    } else if (active || preparing || root.jrcHasQueuedUploads?.()) {
+      root.jrcQueueUploads([file], {channel: card.dataset.uploadKey || card.dataset.videoChannel});
+    } else {
+      startNew(card, file);
+    }
   });
 
   // video-tab.js asks for a fresh feed after marking a final version.
@@ -580,7 +639,9 @@
   // P2-B08: the detail switches tabs without a page load. Leaving the Video tab stops this panel's
   // polling; a running upload is only left after the person confirms (it can be continued later).
   var guard = async function () {
-    return !active || await window.jrcUI.confirm("A video is uploading. Leave this tab and stop the upload? You can continue it later.");
+    return root.jrcHasQueuedUploads?.() || !root.jrcVideoBusy() ||
+      await window.jrcUI.confirm("A video is uploading. Leave this tab and stop the upload? You can continue it later.",
+        {confirmLabel: "Continue"});
   };
   if (window.jrcAutosave) window.jrcAutosave.guards.add(guard);
   document.addEventListener("jrc:panel-unload", function stop(event) {
