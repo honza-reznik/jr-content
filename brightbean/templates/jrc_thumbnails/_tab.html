@@ -5,7 +5,7 @@
         {% if can_upload %}
         <form method="post" action="{{ upload_url }}" enctype="multipart/form-data" data-thumbnail-add-form class="jrc-media-strip-actions">
             {% csrf_token %}<input type="hidden" name="tab" value="thumbnails">
-            <button type="button" data-thumbnail-add class="jrc-media-primary">+ Add</button>
+            <button type="button" data-thumbnail-add class="jrc-media-primary">Upload version</button>
             <input type="file" name="image" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple data-thumbnail-add-input hidden{% if upload_error %} aria-invalid="true"{% endif %}>
             <p role="status" aria-live="polite" data-thumbnail-add-status>{{ upload_error }}</p>
         </form>
@@ -31,13 +31,7 @@
                             <button type="button" data-thumbnail-preview data-src="{{ item.preview_url }}"{% if version.small_image %} data-fallback="{{ item.url }}"{% endif %} data-alt="Thumbnail for {{ selected.output_title }}, version {{ version.number }}">Preview</button>
                             {% if item.download_url %}<a href="{{ item.download_url }}" data-thumbnail-download>Download</a>{% endif %}
                             {% if can_upload and not forloop.first %}<form method="post" action="{{ item.latest_url }}">{% csrf_token %}<button type="submit">Make latest</button></form>{% endif %}
-                            {% if can_upload and targets %}
-                            <form method="post" action="{{ item.copy_url }}" class="jrc-media-copy">
-                                {% csrf_token %}
-                                <label>Format <select name="target" required>{% for target in targets %}<option value="{{ target.pk }}">{{ target.output_title }}</option>{% endfor %}</select></label>
-                                <button type="submit">Add to other format</button>
-                            </form>
-                            {% endif %}
+                            {% if can_upload and targets %}<button type="button" data-thumbnail-copy-open="{{ item.copy_url }}">Add to other format</button>{% endif %}
                             {% if can_trash %}<form method="post" action="{{ item.trash_url }}" data-thumbnail-trash>{% csrf_token %}<button type="submit">Move to Trash</button></form>{% endif %}
                         </div></details>
                     </li>
@@ -53,6 +47,13 @@
             </div>
             {% endwith %}
         </div>
+        {% if can_upload and targets %}<dialog class="jrc-media-dialog" data-thumbnail-copy-dialog aria-labelledby="thumbnail-copy-title">
+            <form method="post" data-thumbnail-copy-form>
+                {% csrf_token %}<h2 id="thumbnail-copy-title">Add to other format</h2>
+                <label>Format<select name="target" required>{% for target in targets %}<option value="{{ target.pk }}">{{ target.output_title }}</option>{% endfor %}</select></label>
+                <div><button type="button" data-thumbnail-copy-cancel>Cancel</button><button type="submit">Add to other format</button></div>
+            </form>
+        </dialog>{% endif %}
         <dialog class="jrc-media-dialog thumbnail-lightbox" data-thumbnail-lightbox aria-label="Thumbnail preview">
             <form method="dialog"><button class="jrc-media-button" autofocus>Close</button></form>
             <p role="status" data-thumbnail-preview-status></p>

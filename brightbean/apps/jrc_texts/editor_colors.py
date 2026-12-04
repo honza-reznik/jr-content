@@ -1,6 +1,8 @@
 """Text colors used by the script and concept editor."""
 
 TEXT_COLORS = (
+    "#000000",
+    "#ffffff",
     "#b91c1c",
     "#c2410c",
     "#a16207",

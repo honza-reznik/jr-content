@@ -14,7 +14,7 @@ from apps.workspaces.models import Workspace
 
 pytestmark = pytest.mark.django_db
 
-PALETTE = ["#112233", "#223344", "#334455", "#445566", "#556677", "#667788", "#778899"]
+PALETTE = ["#112233", "#223344", "#334455", "#445566", "#556677", "#667788", "#778899", "#8899aa", "#99aabb"]
 
 
 @pytest.fixture
@@ -39,13 +39,13 @@ def member(workspace, role, name):
 def test_first_free_slot_then_oldest_is_replaced_and_others_keep_position(client, user, post):
     client.force_login(user)
     assert client.get(url(post)).json()["custom_colors"] == []
-    for color in PALETTE[:6]:
+    for color in PALETTE[:8]:
         response = add(client, post, color)
         assert response.status_code == 200
-    assert response.json()["custom_colors"] == PALETTE[:6]
-    assert add(client, post, PALETTE[6]).json()["custom_colors"] == [PALETTE[6], *PALETTE[1:6]]
-    assert add(client, post, "#AABBCC").json()["custom_colors"] == [PALETTE[6], "#aabbcc", *PALETTE[2:6]]
-    assert client.get(url(post)).json()["custom_colors"] == [PALETTE[6], "#aabbcc", *PALETTE[2:6]]
+    assert response.json()["custom_colors"] == PALETTE[:8]
+    assert add(client, post, PALETTE[8]).json()["custom_colors"] == [PALETTE[8], *PALETTE[1:8]]
+    assert add(client, post, "#AABBCC").json()["custom_colors"] == [PALETTE[8], "#aabbcc", *PALETTE[2:8]]
+    assert client.get(url(post)).json()["custom_colors"] == [PALETTE[8], "#aabbcc", *PALETTE[2:8]]
     assert WorkspaceTextColors.objects.filter(workspace=post.workspace).count() == 1
 
 
@@ -122,6 +122,22 @@ def test_slots_are_removed_with_the_workspace(user, post):
     services.add_workspace_text_color(post.workspace_id, "#123456")
     post.workspace.delete()
     assert not WorkspaceTextColors.objects.exists()
+
+
+def test_editor_palettes_show_black_and_white_and_a_crossed_no_highlight_swatch():
+    from pathlib import Path
+
+    app = Path(__file__).resolve().parents[1]
+    template = (app.parents[1] / "templates/jrc_texts/script.html").read_text()
+    css = (app / "static/jrc_texts/script.css").read_text()
+    extensions = (app / "editor/extensions.mjs").read_text()
+    server_colors = (app / "editor_colors.py").read_text()
+    assert "'#000000'" in extensions and "'#ffffff'" in extensions
+    assert '"#000000"' in server_colors and '"#ffffff"' in server_colors
+    assert 'data-color-kind="text" data-color="">None' not in template
+    assert 'data-color-kind="highlight" data-color="" aria-label="No highlight"' in template
+    assert ".script-swatch-none::before" in css
+    assert "script-palette > button:first-child" not in css
 
 
 def _doc(color):

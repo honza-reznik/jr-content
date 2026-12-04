@@ -30,7 +30,13 @@
       close.addEventListener('click', () => dismiss(element));
       element.append(close);
     }
-    if (!error) notices.set(element, setTimeout(() => dismiss(element), 60000));
+    const content = element.querySelector('.jrc-toast-content');
+    const actions = element.querySelector('.jrc-toast-actions');
+    const messageLength = content?.textContent.trim().length || element.textContent.trim().length;
+    const hasLinks = !!content?.querySelector('a');
+    const nonUndoAction = [...(actions?.children || [])].some(action => action.textContent.trim() !== 'Undo');
+    const shortSuccess = tone === 'success' && messageLength <= 80 && !hasLinks && !nonUndoAction;
+    notices.set(element, setTimeout(() => dismiss(element), shortSuccess ? 15000 : 60000));
   }
   const messages = new WeakMap();
   function message(element, text, tone = 'info') {

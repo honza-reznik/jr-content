@@ -106,16 +106,18 @@ def test_server_and_script_undo_share_one_outline_icon():
     assert "↶" not in js and "M9 14 4 9" not in js
 
 
-def test_undo_wraps_below_the_text_only_when_the_text_column_gets_too_narrow():
-    """Static half of AK2; the measured layout (390 px, short and long text) is in the block record."""
+def test_undo_sits_after_text_and_notice_lifetimes_match_their_content():
+    """Undo follows its message; short successes clear sooner than errors or detailed notices."""
     import re
     from pathlib import Path
 
     css = (Path(__file__).resolve().parents[1] / "static/jrc_ui/ui.css").read_text()
     assert re.search(r"\.jrc-toast \{[^}]*display: flex; flex-wrap: wrap;", css)
-    assert re.search(r"\.jrc-toast-content \{[^}]*flex: 1 1 10rem;", css)
-    assert re.search(r"\.jrc-toast-actions \{[^}]*margin-inline-start: auto;", css)
-    assert "flex-basis: 100%" not in css
+    assert re.search(r"\.jrc-toast-content \{[^}]*flex: 0 1 auto;", css)
+    assert re.search(r"\.jrc-toast-actions \{[^}]*margin-inline-start: 0;", css)
+    js = (Path(__file__).resolve().parents[1] / "static/jrc_ui/ui.js").read_text()
+    assert "shortSuccess ? 15000 : 60000" in js
+    assert "messageLength <= 80" in js and "!hasLinks && !nonUndoAction" in js
 
 
 def test_undo_icon_takes_the_colour_of_the_notice_variant():
