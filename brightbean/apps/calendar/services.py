@@ -230,8 +230,8 @@ def _is_protected(pp):
     return pp is not None and pp.status in PlatformPost.PROTECTED_STATUSES
 
 
-def _lock_channel(queue):
-    """Serialize slot writes for a channel within the current transaction.
+def _lock_channel(*queues):
+    """Serialize slot writes for the queues' channels within the current transaction.
 
     Occupancy is computed from ``PlatformPost`` rows (the publisher's truth),
     which a per-queue ``select_for_update`` on QueueEntry rows does not cover —
@@ -241,7 +241,12 @@ def _lock_channel(queue):
     """
     from apps.social_accounts.models import SocialAccount
 
-    list(SocialAccount.objects.select_for_update().filter(id=queue.social_account_id))
+    list(
+        SocialAccount.objects.filter(pk__in={queue.social_account_id for queue in queues})
+        .order_by("pk")
+        .select_for_update()
+        .values_list("pk", flat=True)
+    )
 
 
 def _entries_for(queue, post, output):

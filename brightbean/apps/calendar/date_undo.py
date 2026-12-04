@@ -25,37 +25,30 @@ def _datetime(value):
 
 def date_snapshot(outputs):
     """Snapshot the selected outputs' dates and queue entries."""
-    if all(manual_publication(output) for output in outputs):
-        return {
-            "publications": {
-                str(output.pk): [
-                    output.jrc_publication.pk,
-                    _stamp(output.jrc_publication.published_at),
-                    _stamp(output.published_at),
-                    _stamp(output.updated_at),
-                ]
-                for output in outputs
-            },
-        }
-
-    return {
-        "outputs": {
-            str(output.pk): [
+    state = {"publications": {}, "outputs": {}, "queue": {}}
+    for output in outputs:
+        key = str(output.pk)
+        if publication := manual_publication(output):
+            state["publications"][key] = [
+                publication.pk,
+                _stamp(publication.published_at),
+                _stamp(output.published_at),
+                _stamp(output.updated_at),
+            ]
+        else:
+            state["outputs"][key] = [
                 _stamp(output.scheduled_at),
                 _stamp(output.proposed_publish_at),
                 output.status,
                 _stamp(output.updated_at),
+                output.retry_count,
+                _stamp(output.next_retry_at),
             ]
-            for output in PlatformPost.objects.filter(pk__in=[item.pk for item in outputs])
-        },
-        "queue": {
-            str(output.pk): {
+            state["queue"][key] = {
                 str(pk): _stamp(assigned)
                 for pk, assigned in queue_entries_of(output).values_list("pk", "assigned_slot_datetime")
             }
-            for output in outputs
-        },
-    }
+    return state
 
 
 def restore_dates(workspace, user, outputs, token):
@@ -68,30 +61,30 @@ def restore_dates(workspace, user, outputs, token):
         raise ValidationError("The calendar changed since this move. Refresh it and check the publication dates.")
 
     before, after = undo["before"], undo["after"]
-    if "publications" in before:
-        for output in outputs:
-            pk = str(output.pk)
-            _, recorded_at, published_at, _ = before["publications"][pk]
-            if before["publications"][pk][1:3] != after["publications"][pk][1:3]:
-                save_publication_date(output, _datetime(published_at), recorded_at=_datetime(recorded_at))
-        return
-
     now = timezone.now()
-    for output in outputs:
-        previous = before["outputs"][str(output.pk)][0]
-        if previous and _datetime(previous) <= now:
-            raise ValidationError("The previous publication time has passed. Choose a future time in the calendar.")
-
-    for pk, dates in before["outputs"].items():
-        if dates[:2] != after["outputs"][pk][:2]:
-            PlatformPost.all_objects.filter(pk=pk).update(
-                scheduled_at=_datetime(dates[0]), proposed_publish_at=_datetime(dates[1]), updated_at=now
-            )
-    for post in {output.post_id: output.post for output in outputs}.values():
-        sync_post_scheduled_at(post)
+    changed_plans = {}
     for output in outputs:
         pk = str(output.pk)
+        if pk in before["publications"]:
+            _, recorded_at, published_at, _ = before["publications"][pk]
+            save_publication_date(output, _datetime(published_at), recorded_at=_datetime(recorded_at))
+            continue
+        scheduled, proposed, status, _, retry_count, next_retry_at = before["outputs"][pk]
+        previous = _datetime(scheduled)
+        if previous and previous <= now and status == PlatformPost.Status.SCHEDULED and not output.is_manual_output:
+            raise ValidationError("The previous publication time has passed. Choose a future time in the calendar.")
+        PlatformPost.objects.filter(pk=pk).update(
+            scheduled_at=previous,
+            proposed_publish_at=_datetime(proposed),
+            retry_count=retry_count,
+            next_retry_at=_datetime(next_retry_at),
+            updated_at=now,
+        )
+        if scheduled != after["outputs"][pk][0]:
+            changed_plans[output.post_id] = output.post
         entries = queue_entries_of(output)
         for entry, assigned in before["queue"][pk].items():
             if assigned != after["queue"][pk].get(entry):
                 entries.filter(pk=entry).update(assigned_slot_datetime=_datetime(assigned))
+    for post in changed_plans.values():
+        sync_post_scheduled_at(post)

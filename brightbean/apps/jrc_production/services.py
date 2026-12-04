@@ -721,6 +721,23 @@ def move_refusal(post, membership, stage):
     return _move_refusal(_MoveFacts(post, membership), stage)
 
 
+def script_drop_refusal(post, membership):
+    """A board drop may take editable, planned content straight back to Script."""
+    facts = _MoveFacts(post, membership)
+    dated = any(copy.publication_timing.at for copy in facts.children)
+    if (
+        (dated or "scheduled" in facts.statuses)
+        and facts.can_edit
+        and facts.may_move
+        and not facts.planned_locked
+        and facts.statuses <= {"draft", *_BACK_TO_EDITING}
+    ):
+        if dated and not can_change_dates(membership, post, output=True):
+            return "You do not have permission to clear these outputs' publication dates."
+        return ""
+    return _move_refusal(facts, PipelineStage.SCRIPT)
+
+
 def move_alternative(post, membership, target):
     """Offer the next relevant stage, if the same move rules allow it now."""
     facts = _MoveFacts(post, membership)
@@ -1062,7 +1079,7 @@ def resubmit_output(post, platform_post_id, user, *, expected_status):
 
 
 @transaction.atomic
-def move_content(post, stage, user, *, expected_stage, scheduled_at=None, comment=""):
+def move_content(post, stage, user, *, expected_stage, scheduled_at=None, comment="", script_drop=False):
     """Serialize changes, authorize the actor and delegate editorial decisions to Brightbean."""
     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
     require_created(post)
@@ -1078,15 +1095,31 @@ def move_content(post, stage, user, *, expected_stage, scheduled_at=None, commen
         raise ValidationError("Choose a valid stage.")
     if not children and stage not in ProductionStage.values:
         raise ValidationError("Add a channel before moving content to Review or later stages.")
-    refusal = move_refusal(post, membership, stage)
+    refusal = (
+        script_drop_refusal(post, membership)
+        if stage == PipelineStage.SCRIPT and script_drop
+        else move_refusal(post, membership, stage)
+    )
     if refusal:
         raise PermissionDenied(refusal)
     if stage in ProductionStage.values:
         for child in children:
-            if child.status != "draft":
+            clear_plan = stage == PipelineStage.SCRIPT and script_drop and child.publication_timing.at
+            if child.status != "draft" or clear_plan:
                 from apps.composer.services import transition_platform_post
 
-                transition_platform_post(child, "draft")
+                if clear_plan:
+                    child.proposed_publish_at = None
+                if child.status != "draft":
+                    transition_platform_post(child, "draft")
+                elif clear_plan:
+                    from apps.calendar.services import queue_entries_of
+
+                    queue_entries_of(child).delete()
+                    child.scheduled_at = None
+                    child.save(update_fields=["scheduled_at", "proposed_publish_at", "updated_at"])
+        if stage == PipelineStage.SCRIPT and script_drop:
+            sync_post_scheduled_at(post)
         production, _ = PostProduction.objects.get_or_create(post=post)
         production.stage = stage
         production.stage_changed_at = timezone.now()
@@ -1213,15 +1246,8 @@ def mark_published_manually(post, platform_post_id, user, *, post_url=""):
         )
     except (PlatformPost.DoesNotExist, ValueError, TypeError):
         raise ValidationError("Choose a channel of this content.") from None
-    reason = publication_blocker(child, membership)
-    if reason:
-        raise ValidationError(f"This channel cannot be marked as published yet. {reason}")
-    if not (child.platform_specific_caption or child.post.caption or "").strip():
-        raise ValidationError("Add a caption before marking this content as published.")
-    from apps.jrc_video.carousel import items, ready
-
-    if any(not ready(item) for item in items(child)):
-        raise ValidationError("Mark a converted video as final before publishing this channel.")
+    if reason := manual_publication_refusal(child, membership):
+        raise ValidationError(reason)
     post_url = (post_url or "").strip()
     if post_url:
         parsed = urlsplit(post_url)
@@ -1233,9 +1259,6 @@ def mark_published_manually(post, platform_post_id, user, *, post_url=""):
             or parsed.password
         ):
             raise ValidationError("The post link must be a valid HTTPS address.")
-    if hasattr(child, "jrc_publication"):
-        raise ValidationError("This channel is already marked as published.")
-
     previous = pipeline_stage(post)
     publication = ManualPublication.objects.create(
         platform_post=child, published_by=user, published_at=timezone.now(), post_url=post_url
@@ -1254,6 +1277,20 @@ def mark_published_manually(post, platform_post_id, user, *, post_url=""):
             post=post, from_stage=previous, to_stage=current, user=user, **note_audience(post.workspace, user)
         )
     return publication
+
+
+def manual_publication_refusal(child, membership):
+    from apps.jrc_video.carousel import items, ready
+
+    if reason := publication_blocker(child, membership):
+        return f"This channel cannot be marked as published yet. {reason}"
+    if not (child.platform_specific_caption or child.post.caption or "").strip():
+        return "Add a caption before marking this content as published."
+    if any(not ready(item) for item in items(child)):
+        return "Mark a converted video as final before publishing this channel."
+    if hasattr(child, "jrc_publication"):
+        return "This channel is already marked as published."
+    return ""
 
 
 def may_edit_shared_proposal(post, membership):

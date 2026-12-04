@@ -23,13 +23,14 @@
     }
     const done = rows.filter(row => row.ok);
     if (!done.length) return;
-    const moved = done.filter(row => row.undo);
+    const moved = done.filter(row => row.undo || row.drop_undo);
     ui.toast({
       title: summary || (done.length === 1 ? done[0].message : `${plural(done.length, 'item')} changed`),
       body: done.length === 1 ? done[0].title : done.map(row => `${row.title}: ${row.message}`).join('\n'),
       tone: done.every(row => row.changed === false) ? 'info' : 'success',
       actions: moved.length ? [{ label: 'Undo', async run() {
-        const back = await send(moved.map(row => ({ id: row.id, title: row.title, token: row.undo })), 'undo_move');
+        const action = moved[0].drop_undo ? 'undo_drop' : 'undo_move';
+        const back = await send(moved.map(row => ({ id: row.id, title: row.title, token: row.undo || row.drop_undo })), action);
         if (!back) throw new Error('Wait for the current action to finish and try again.');
         if (back.some(row => row.ok)) reloadWith(back); else report(back);
       } }] : [],
@@ -165,8 +166,10 @@
 
   // ---- Actions ----
   async function act(items, action, fields = {}) {
-    const rows = await mover.withAlternatives(items, action, fields);
-    if (!rows) return;
+    finish(await mover.withAlternatives(items, action, fields));
+  }
+  function finish(rows) {
+    if (!rows?.length) return;
     // Nothing changed: explain where the board is; otherwise reload it and show the results there.
     if (rows.some(row => row.ok && row.changed !== false)) reloadWith(rows); else report(rows);
   }
@@ -211,6 +214,61 @@
   bar?.querySelector('[data-bulk-trash]')?.addEventListener('click', () => trash(selected()));
   // Approved needs the comment field, Ready the date; a move nobody may make is sent so the server says why.
   const moveTo = (chosen, target) => mover.move(chosen.map(describe), target);
+
+  const canDropHere = (card, target) => card.dataset.stage !== target
+    || target === 'script' && card.dataset.dropScript === '1';
+
+  function offersDrop(card, target) {
+    if (target === 'published') return card.dataset.dropPublished === '1';
+    if (target === 'ready' && card.dataset.waitingForApproval === '1') return card.dataset.dropReady === '1';
+    return target === 'script' && card.dataset.dropScript === '1' || movesOf(card).includes(target);
+  }
+
+  async function dropOnStage(chosen, stage) {
+    const items = chosen.filter(card => canDropHere(card, stage)).map(describe);
+    if (stage === 'ready') {
+      const needsApproval = ({ card }) => card.dataset.waitingForApproval === '1';
+      const waiting = items.filter(needsApproval);
+      if (!waiting.length) return mover.move(items, stage);
+      const scheduling = items.filter(entry => !needsApproval(entry));
+      const rows = await confirmDrop(waiting, stage);
+      if (scheduling.length) {
+        const fields = scheduling.some(entry => entry.moves.includes(stage))
+          ? await new Promise(resolve => mover.openAction(scheduling, stage, 'move', resolve))
+          : { stage };
+        if (fields) rows.push(...(await mover.withAlternatives(scheduling, 'move', fields) || []));
+      }
+      finish(rows);
+    } else if (['script', 'published'].includes(stage)) {
+      finish(await confirmDrop(items, stage));
+    } else {
+      mover.move(items, stage);
+    }
+  }
+
+  async function confirmDrop(items, stage) {
+    const preview = await send(items, 'preview_drop', { stage });
+    if (!preview) return [];
+    const eligible = preview.filter(row => row.ok);
+    const refused = preview.filter(row => !row.ok);
+    if (!eligible.length) return refused;
+    const count = eligible.length;
+    const outputs = eligible.reduce((total, row) => total + row.count, 0);
+    const changed = plural(outputs, 'output');
+    if (stage === 'published') {
+      if (!await ui.confirm(`Mark ${count} ${count === 1 ? 'content' : 'contents'} (${changed}) as published?`,
+        { title: 'Mark as published', confirmLabel: 'Mark as published', danger: false })) return refused;
+    } else if (stage === 'ready') {
+      if (!await ui.confirm(`Approve ${changed} waiting for review?`,
+        { title: 'Approve outputs', confirmLabel: 'Approve', danger: false })) return refused;
+    } else if (outputs) {
+      if (!await ui.confirm(`This clears the publication plan of ${changed}.`,
+        { title: 'Move to Script', confirmLabel: 'Move to Script', danger: false })) return refused;
+    }
+
+    const confirmed = eligible.map(row => ({ ...items.find(item => item.id === row.id), token: row.drop_token }));
+    return refused.concat(await send(confirmed, 'drop', { stage }) || []);
+  }
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !event.defaultPrevented && menu.hidden && !dialogOpen() && selected().length) {
       clearSelection();
@@ -290,11 +348,11 @@
   function highlight(column) {
     if (drag.column === column) return;
     drag.column?.classList.remove('is-drop-target', 'is-drop-refused');
-    drag.column = column && drag.cards.some(card => card.dataset.stage !== column.dataset.stage) ? column : null;
+    drag.column = column && drag.cards.some(card => canDropHere(card, column.dataset.stage)) ? column : null;
     if (!drag.column) return;
     drag.column.classList.add('is-drop-target');
     // Allowed for none of the dragged cards: still droppable, the server then says why.
-    drag.column.classList.toggle('is-drop-refused', !drag.cards.some(card => movesOf(card).includes(drag.column.dataset.stage)));
+    drag.column.classList.toggle('is-drop-refused', !drag.cards.some(card => offersDrop(card, drag.column.dataset.stage)));
   }
   function startDrag() {
     const card = press.card;
@@ -351,7 +409,7 @@
     group.forEach(other => other.classList.remove('is-dragging'));
     document.body.classList.remove('board-is-dragging');
     drag = null;
-    if (dropped && column) moveTo(group, column.dataset.stage);
+    if (dropped && column) dropOnStage(group, column.dataset.stage);
   }
   function endPress() { if (press) clearTimeout(press.timer); press = null; }
   grid.addEventListener('dragstart', event => event.preventDefault());

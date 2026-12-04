@@ -18,6 +18,7 @@ from apps.jrc_ui.undo import read_undo_token, undo_token
 from apps.members.permissions import can_decide_at_step
 
 from .approval import approves_on_behalf
+from .board_drop import DROP_STAGES, drop_content, prepare_undo_drop, undo_drop
 from .models import PipelineStage
 from .services import (
     available_moves,
@@ -154,7 +155,8 @@ def batch(request):
         action = data["action"]
         items = data["items"]
         if (
-            action not in {"move", "approve", "trash", "restore", "purge", "undo_move"}
+            action
+            not in {"move", "approve", "trash", "restore", "purge", "undo_move", "preview_drop", "drop", "undo_drop"}
             or not isinstance(items, list)
             or not 1 <= len(items) <= 100
         ):
@@ -164,6 +166,8 @@ def batch(request):
             raise ValueError
         stage = data.get("stage", "")
         if action == "move" and stage not in PipelineStage.values:
+            raise ValueError
+        if action in {"preview_drop", "drop"} and stage not in DROP_STAGES:
             raise ValueError
         comment = data.get("comment", "")
         if not isinstance(comment, str) or len(comment) > 5000 or not isinstance(data.get("scheduled_at", ""), str):
@@ -186,6 +190,8 @@ def batch(request):
                     manage_trash(post_id, request.user, permanently=action == "purge")
                     message = "Permanently deleted." if action == "purge" else "Content restored from Trash."
                 else:
+                    if action == "undo_drop":
+                        change, queues = prepare_undo_drop(post_id, request.user, item.get("token"))
                     post = (
                         Post.objects.exclude(pending_content())
                         .select_for_update(of=("self",))
@@ -196,8 +202,22 @@ def batch(request):
                     previous = pipeline_stage(post)
                     if action == "undo_move":
                         message = undo_stage(post, request.user, item.get("token"))
+                    elif action == "undo_drop":
+                        message = undo_drop(post, lock_copies([post.pk]), membership, request.user, change, queues)
                     elif previous != item.get("expected_stage"):
                         raise ValidationError("This content changed. Refresh the board and try again.")
+                    elif action in {"preview_drop", "drop"}:
+                        drop = drop_content(
+                            post,
+                            lock_copies([post.pk]),
+                            membership,
+                            request.user,
+                            stage,
+                            preview=action == "preview_drop",
+                            token=item.get("token"),
+                        )
+                        message = drop.pop("message", "")
+                        result.update(drop, changed=action == "drop")
                     elif action == "trash":
                         trashed, clears_date = trash_content(post, request.user)
                         if ticket := trash_ticket("content", trashed, trashed, membership, clears_date=clears_date):
