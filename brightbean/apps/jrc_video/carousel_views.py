@@ -35,6 +35,21 @@ def detail(request, post, *, output_id=None, item_id=None, version_id=None):
     )
 
 
+def action_result(request, post, *, output_id, item_id=None, version_id=None, message="", notice="", undo=None):
+    address = detail(request, post, output_id=output_id, item_id=item_id, version_id=version_id)
+    if request.headers.get("Accept") == "application/json":
+        return JsonResponse({"url": address, "message": message, "notice": notice, "undo": undo})
+    if message:
+        if undo:
+            from apps.jrc_production.trash_views import trash_message
+
+            message = trash_message(message, undo)
+        messages.success(request, message)
+    if notice:
+        messages.warning(request, notice)
+    return redirect(address)
+
+
 @_secure
 @require_POST
 def action(request, workspace_id, post_id, platform_post_id):
@@ -44,9 +59,10 @@ def action(request, workspace_id, post_id, platform_post_id):
     item_id = request.POST.get("item") or None
     version_id = request.POST.get("version") or None
     operation = request.POST.get("action")
-    async_reorder = operation == "reorder" and request.headers.get("Accept") == "application/json"
-    async_trash = operation == "trash" and request.headers.get("Accept") == "application/json"
     async_edit = request.headers.get("Accept") == "application/json"
+    output_id = output.pk
+    title = ""
+    ticket = None
     try:
         if operation == "rename_item":
             carousel.rename_item(post, output, request.user, item_id, request.POST.get("name"))
@@ -54,8 +70,8 @@ def action(request, workspace_id, post_id, platform_post_id):
                 return HttpResponse(status=204)
         elif operation == "copy_image":
             version = carousel.copy_image(post, output, request.user, version_id, request.POST.get("target"))
-            messages.success(request, "Image added to the selected format.")
-            return redirect(detail(request, post, output_id=version.item.platform_post_id, item_id=version.item_id))
+            output_id, item_id, version_id = version.item.platform_post_id, version.item_id, version.pk
+            title = "Image added to the selected format."
         elif operation == "image":
             version = carousel.upload_image(post, output, request.user, request.FILES.get("image"), item_id=item_id)
             item_id = version.item_id
@@ -64,8 +80,9 @@ def action(request, workspace_id, post_id, platform_post_id):
         elif operation == "reorder":
             returned = carousel.change_items(post, output, request.user, order=request.POST.getlist("order"))
             notice = review_return_notice(returned, "carousel order")
+            title = "Carousel order saved."
         elif operation == "trash":
-            from apps.jrc_production.trash_views import trash_message, trash_ticket
+            from apps.jrc_production.trash_views import trash_ticket
 
             if not item_id:
                 raise ValidationError("Choose an item to move to Trash.")
@@ -73,14 +90,13 @@ def action(request, workspace_id, post_id, platform_post_id):
                 carousel.change_items(post, output, request.user, trash_id=item_id)
                 item = ContentItem.objects.get(pk=item_id, platform_post=output, trashed_at__isnull=False)
                 ticket = trash_ticket("item", post, item, membership)
-            if async_trash:
-                return JsonResponse({"message": "Item moved to Trash.", "undo": ticket})
-            messages.success(request, trash_message("Item moved to Trash.", ticket))
-            return redirect(detail(request, post, output_id=output.pk, item_id=item_id))
+            item_id, version_id = None, None
+            title = "Item moved to Trash."
         elif operation == "final":
-            carousel.change_items(post, output, request.user, final_image_id=version_id)
+            returned = carousel.change_items(post, output, request.user, final_image_id=version_id)
+            notice = review_return_notice(returned, "final image")
         elif operation in {"latest", "trash_version", "rename_version"}:
-            from apps.jrc_production.trash_views import trash_message, trash_ticket
+            from apps.jrc_production.trash_views import trash_ticket
 
             from .version_actions import change_version
 
@@ -96,17 +112,14 @@ def action(request, workspace_id, post_id, platform_post_id):
             if operation == "rename_version":
                 if async_edit:
                     return HttpResponse(status=204)
-                messages.success(request, "Image version renamed.")
-                return redirect(
-                    detail(request, post, output_id=output.pk, item_id=version.item_id, version_id=version.pk)
-                )
-            text = (
-                trash_message("Image version moved to Trash.", trash_ticket("image_version", post, version, membership))
-                if operation == "trash_version"
-                else "Image version made latest."
-            )
-            messages.success(request, text)
-            return redirect(detail(request, post, output_id=output.pk, item_id=version.item_id))
+                title = "Image version renamed."
+            elif operation == "trash_version":
+                ticket = trash_ticket("image_version", post, version, membership)
+                title = "Image version moved to Trash."
+                version_id = None
+            else:
+                title = "Image version made latest."
+            item_id = version.item_id
         else:
             raise ValidationError("Choose an item action.")
     except PermissionDenied as exc:
@@ -122,19 +135,16 @@ def action(request, workspace_id, post_id, platform_post_id):
             return JsonResponse({"error": media_error(error)}, status=400)
         messages.error(request, media_error(error))
         return redirect(detail(request, post, output_id=output.pk, item_id=item_id, version_id=version_id))
-    else:
-        messages.success(
-            request,
-            "Carousel order saved."
-            if operation == "reorder"
-            else "Content items updated. Changed content returns to review where approval is required.",
-        )
-        if notice:
-            messages.warning(request, notice)
-        if async_reorder:
-            # The reload displays these messages. Following a redirect in fetch would consume them.
-            return HttpResponse(status=204)
-    return redirect(detail(request, post, output_id=output.pk, item_id=item_id))
+    return action_result(
+        request,
+        post,
+        output_id=output_id,
+        item_id=item_id,
+        version_id=version_id,
+        message=title or "Content items updated.",
+        notice=notice,
+        undo=ticket,
+    )
 
 
 @_secure
@@ -166,9 +176,15 @@ def image_comment(request, workspace_id, post_id, version_id):
                 image_version_id=version.pk,
             )
     except PermissionError as exc:
+        if request.headers.get("Accept") == "application/json":
+            return JsonResponse({"error": media_error(str(exc))}, status=403)
         raise PermissionDenied(str(exc)) from exc
     except (ValueError, ValidationError) as exc:
+        if request.headers.get("Accept") == "application/json":
+            return JsonResponse({"error": media_error(str(exc))}, status=400)
         messages.error(request, media_error(str(exc)))
+    if request.headers.get("Accept") == "application/json":
+        return HttpResponse(status=204)
     return redirect(
         detail(request, post, output_id=version.item.platform_post_id, item_id=version.item_id, version_id=version.pk)
         + f"#image-{version.pk}"
@@ -199,10 +215,15 @@ def image_file(request, workspace_id, post_id, version_id):
         item__trashed_at__isnull=True,
         item__platform_post__trashed_at__isnull=True,
     )
-    if request.GET.get("preview") == "1":
+    if request.GET.get("preview") in {"1", "small"}:
         from apps.jrc_storage.views import stored_file
 
-        return stored_file(request, version.small_image.name, workspace=post.workspace)
+        file = version.preview_image if request.GET["preview"] == "1" and version.preview_image else version.small_image
+        response = stored_file(request, file.name, workspace=post.workspace)
+        if request.GET["preview"] == "1" and not version.preview_image:
+            # A legacy image serves its old preview while the worker prepares the larger one.
+            response["Cache-Control"] = "private, no-store"
+        return response
     if not can_download_image(membership, version):
         raise PermissionDenied("You cannot download this image version.")
     # The original has a separate route; knowing its storage key never grants access.

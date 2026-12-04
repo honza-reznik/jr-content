@@ -8,12 +8,13 @@
      data-selected-output="{{ media_group.output.pk }}" data-add-video="{{ video_add.key|default:'' }}"
      data-player-ready="{{ video_player_ready|yesno:'1,0' }}" data-carousel data-action="{{ media_action }}">
     {% include "jrc_video/_carousel.html" %}
+    {% if not media_strip %}<ol class="jrc-media-items" data-upload-list aria-label="Uploads"></ol>{% endif %}
     <p data-carousel-error role="alert" class="jrc-media-error" hidden></p>
     {% if media_group.can_edit %}
     <div class="jrc-media-overlay" popover="manual" data-media-overlay aria-hidden="true">
         <div class="jrc-media-drop-fields">
             {% if media_group.allows_images and video_add %}<div class="jrc-media-drop-field jrc-media-drop-wide" data-media-drop="new"><strong>New item</strong><span>Drop videos or images</span></div>{% endif %}
-            <div class="jrc-media-drop-field" data-media-drop="video"><strong data-video-drop-label></strong><span>Drop one video file</span></div>
+            <div class="jrc-media-drop-field" data-media-drop="video"><strong data-video-drop-label></strong><span>Drop videos</span></div>
             <div class="jrc-media-drop-field" data-media-drop="srt"><strong data-srt-drop-label></strong><span>Drop one .srt file</span></div>
         </div>
     </div>
@@ -48,7 +49,7 @@
             <div class="jrc-video-transcripts" data-video-transcripts></div>
             <div data-video-progress class="mt-4 hidden">
                 <div class="flex items-center justify-between gap-3 text-sm text-stone-700"><span data-video-progress-label class="min-w-0 break-words"></span><button type="button" data-video-discard class="hidden rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50">Discard</button></div>
-                <div class="mt-2 h-2 overflow-hidden rounded-full bg-stone-100" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Upload progress"><div data-video-bar class="h-2 rounded-full bg-accent-500" style="width:0%"></div></div>
+                <progress data-video-bar class="jrc-upload-progress mt-2" max="100" value="0" aria-label="Upload progress"></progress>
             </div>
             <p data-video-error role="alert" class="mt-3 hidden rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800"></p>
           </div>

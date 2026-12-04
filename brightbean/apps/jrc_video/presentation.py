@@ -87,7 +87,8 @@ def content_outputs(post, user, membership, *, outputs=None, for_content=False):
                     row["versions"].append(
                         {
                             "version": version,
-                            "preview_url": address + "?preview=1",
+                            "preview_url": address + ("?preview=1" if for_content else "?preview=small"),
+                            "small_preview_url": address + "?preview=small",
                             "download_url": address
                             if image_download
                             and (not is_client(membership) or (download and item.final_image_id == version.pk))
@@ -109,7 +110,7 @@ def content_outputs(post, user, membership, *, outputs=None, for_content=False):
                         },
                     )
                     row.update(
-                        preview_url=address + "?preview=1",
+                        preview_url=address + "?preview=small",
                         number=item.final_image.number,
                         download_url=address if download else "",
                         filename=item.final_image.original_name,
@@ -120,6 +121,7 @@ def content_outputs(post, user, membership, *, outputs=None, for_content=False):
                         row["preview_url"] = latest["preview_url"]
                     if for_content:
                         row["number"] = latest["version"].number
+                        row["small_preview_url"] = latest["small_preview_url"]
                     if item.final_image_id != latest["version"].pk:
                         row.update(latest_number=latest["version"].number, latest_preview_url=latest["preview_url"])
             else:
@@ -235,7 +237,7 @@ def content_panel(post, user, membership, output, query, return_to):
             "jrc_video:items_action",
             kwargs={"workspace_id": post.workspace_id, "post_id": post.pk, "platform_post_id": output.pk},
         ),
-        "media_strip": group["allows_images"] or len(content) > 1 or image is not None,
+        "media_strip": group["allows_images"] or len(content) > 1 or (current and current["item"].kind == "image"),
         "video_cards": cards,
         "video_panels": [card for card in output_cards if card is active_card or card is add_card],
         "video_add": add_card if add_card and add_card["can_upload"] else None,

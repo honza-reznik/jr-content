@@ -16,19 +16,18 @@
     {% endif %}
     <ol class="jrc-media-items" aria-label="Content items">
         {% for row in media_group.items %}
-        <li class="jrc-media-item" data-item="{{ row.item.pk }}">
+        <li class="jrc-media-item" data-item="{{ row.item.pk }}"{% if media_group.can_edit and media_group.items|length > 1 %} data-item-sortable{% endif %}>
             <a href="{{ row.url }}" draggable="false" data-content-item-link{% if media_item.item.pk == row.item.pk %} aria-current="page"{% endif %}>
                 <span class="jrc-media-thumb"{% if row.item.kind == 'video' %} data-video-poster{% endif %}>
                     {% if row.item.kind == 'video' %}
                     <img draggable="false"{% if row.preview_url %} src="{{ row.preview_url }}"{% else %} hidden{% endif %} alt="" loading="lazy">
                     <span data-video-play-icon aria-hidden="true"{% if not row.preview_url %} hidden{% endif %}>▶</span>
                     <span data-video-poster-label{% if row.preview_url %} hidden{% endif %}>Video</span>
-                    {% elif row.preview_url %}<img draggable="false" src="{{ row.preview_url }}" alt="" loading="lazy">{% else %}{{ row.item.get_kind_display }}{% endif %}
+                    {% elif row.preview_url %}<img draggable="false" src="{{ row.small_preview_url }}" srcset="{{ row.small_preview_url }} 1x, {{ row.preview_url }} 2x" alt="" loading="lazy">{% else %}{{ row.item.get_kind_display }}{% endif %}
                 </span>
                 <strong class="jrc-media-item-name" data-item-name>{% if row.item.name %}{{ row.item.name }}{% else %}Item {{ row.position }}{% endif %}</strong>
                 <span>{{ row.item.get_kind_display }}<span data-item-version>{% if row.number %} · v{{ row.number }}{% endif %}</span></span>
             </a>
-            {% if media_group.can_edit and media_group.items|length > 1 %}<button type="button" class="jrc-media-grip" data-item-grip aria-label="Drag to change the order of item {{ row.position }}" title="Drag to reorder" tabindex="-1">⠿</button>{% endif %}
             {% if media_group.can_edit or media_group.can_trash %}
             <details class="jrc-media-menu">
                 <summary aria-label="Actions for {{ row.item.get_kind_display }} {{ row.position }}">⋯</summary>

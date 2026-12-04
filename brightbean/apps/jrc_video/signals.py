@@ -31,13 +31,24 @@ def create_content_item(sender, instance, created, using, raw=False, **kwargs):
         )
 
 
-@receiver(post_delete, sender="jrc_video.ImageVersion")
+@receiver(pre_delete, sender="jrc_video.ImageVersion")
 def image_deleted(sender, instance, using, **kwargs):
     from .transcripts import delete_file
 
-    for field in (instance.image, instance.small_image):
+    # A cascade may have collected this instance before the preview worker finished.
+    version = (
+        sender.all_objects.using(using)
+        .select_for_update()
+        .only("image", "small_image", "preview_image")
+        .filter(pk=instance.pk)
+        .first()
+    )
+    if version is None:
+        return
+    for field in (version.image, version.small_image, version.preview_image):
         if field:
-            transaction.on_commit(lambda field=field: delete_file(field.storage, field.name), using=using)
+            storage, name = field.storage, field.name
+            transaction.on_commit(lambda storage=storage, name=name: delete_file(storage, name), using=using)
 
 
 @receiver(post_delete, sender=VideoVersion)

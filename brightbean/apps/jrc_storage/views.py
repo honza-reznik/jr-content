@@ -83,7 +83,7 @@ def _authorized(user, key, workspace=None, *, allow_thumbnail_original=False):
 
         if ImageVersion.objects.filter(
             visible_content(user, prefix="item__platform_post__post__"),
-            small_image=key,
+            Q(small_image=key) | Q(preview_image=key),
             item__platform_post__post__workspace_id__in=workspace_ids,
             item__trashed_at__isnull=True,
             item__platform_post__trashed_at__isnull=True,

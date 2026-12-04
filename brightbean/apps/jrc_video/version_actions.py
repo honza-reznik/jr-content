@@ -5,7 +5,7 @@ from django.db import transaction
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
-from apps.approvals.edits import return_edited_to_review, reviewed_content
+from apps.approvals.edits import return_edited_to_review, review_return_notice, reviewed_content
 from apps.composer.models import Post
 from apps.jrc_production.services import content_membership
 from apps.members.permissions import can_manage_trash, can_move_to_trash
@@ -93,13 +93,8 @@ def change_version(post, user, kind, version_id, action, *, output_id=None, name
             version.save(update_fields=["made_latest_at"])
         return version
 
-    siblings = versions.exclude(pk=version.pk)
-    if isinstance(version, VideoVersion):
-        if version.status == VideoVersion.Status.UPLOADING:
-            raise ValidationError("Discard the unfinished upload from its version tile.")
-        siblings = siblings.exclude(status=VideoVersion.Status.UPLOADING)
-    if not siblings.exists():
-        raise ValidationError("This is the only version of the item. Move the whole item to Trash instead.")
+    if isinstance(version, VideoVersion) and version.status == VideoVersion.Status.UPLOADING:
+        raise ValidationError("Discard the unfinished upload from its version tile.")
     before = reviewed_content(post)
     version.trashed_at = timezone.now()
     version.trashed_by = user
@@ -153,8 +148,13 @@ def manage_media_version(kind, version_id, user, *, permanently=False):
                 ff_version_id=remote_id, defaults={"ff_asset_id": version.video.ff_asset_id}
             )
             transaction.on_commit(lambda: delete_remote_version(remote_id))
+            if not version.video.keep_when_empty:
+                version.video.keep_when_empty = True
+                version.video.save(update_fields=["keep_when_empty"])
         version.delete()
         return ""
+    restores_final_image = isinstance(version, ImageVersion) and not version.item.final_image_id
+    before = reviewed_content(post) if restores_final_image else None
     version.trashed_at = version.trashed_by = None
     fields = ["trashed_at", "trashed_by"]
     choose_final = False
@@ -163,6 +163,10 @@ def manage_media_version(kind, version_id, user, *, permanently=False):
         version.trashed_as_final = False
         fields.append("trashed_as_final")
     version.save(update_fields=fields)
+    if restores_final_image:
+        version.item.final_image = version
+        version.item.save(update_fields=["final_image"])
+        return review_return_notice(return_edited_to_review(post, before), "image")
     return "Choose the final version again." if choose_final else ""
 
 

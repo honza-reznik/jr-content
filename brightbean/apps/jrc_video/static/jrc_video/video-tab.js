@@ -220,7 +220,7 @@
     panel.querySelector("[data-video-no-upload]").hidden = !!c.versions.length || c.can_upload;
     var upload = panel.querySelector("[data-video-upload]");
     if (upload) {
-      upload.hidden = !c.versions.length && !!root.querySelector("[data-item-add]");
+      upload.hidden = !c.versions.length && !c.key.startsWith("item:") && !!root.querySelector("[data-item-add]");
       upload.textContent = c.versions.length ? "Upload version" : "Upload video";
     }
     panel.dataset.selectedVersion = version ? version.id : "";
@@ -327,6 +327,7 @@
   root.addEventListener("click", async function (event) {
     var button = event.target.closest("[data-video-read], [data-video-latest], [data-video-trash], [data-video-rename], [data-video-back]");
     if (!button) return;
+    if (root.jrcHasQueuedUploads?.()) return;
     if (button.hasAttribute("data-video-back")) {
       if (!window.jrcAutosave || await window.jrcAutosave.canLeave()) showChannel(root.dataset.openOutput || null);
       return;
@@ -367,17 +368,12 @@
         window.jrcUI.toast({title: data.message, tone: "success"});
         return;
       }
-      if (trash) {
-        window.jrcUI.flash({title: data.message, tone: "success", trashUndo: data.undo});
-      } else {
-        window.jrcUI.toast({title: data.message, tone: "success"});
+      var url = window.jrcMedia.contentURL(root, {item: key.slice(5), version: null});
+      try {
+        await window.jrcMedia.refreshContent(root, url, {beforeSwap: () => !root.jrcHasQueuedUploads?.()});
+      } finally {
+        window.jrcMedia.actionNotice(data, trash);
       }
-      var url = new URL(location.href);
-      url.searchParams.delete("version");
-      if (!trash && window.jrcTabs) {
-        history.replaceState(history.state, "", url);
-        await window.jrcTabs.reload();
-      } else location.replace(url);
     } catch (error) { finalError(panel, error.message); }
     finally { button.disabled = false; }
   });
