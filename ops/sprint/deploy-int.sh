@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # deploy-int.sh <blok> <obrazy…>: záloha (ověřená) → merge blok/<blok> do main → přestavba jen uvedených obrazů (hlídač stahování)
-# → up bez sestavení → restart služeb s připojeným kódem → celá sada (make test) → push jen při zelené. Spouští jen PM.
+# → up bez sestavení → restart služeb s připojeným kódem → celá sada (make test). Push PM zvlášť (git -C …) jen při zelené. Spouští jen PM.
 set -u; cd /home/honza/jr-content; export JRC_PROJECT=jrc
 br=$1; shift
 [ -z "$(git status --porcelain)" ] || { echo "MAIN NENÍ ČISTÝ"; exit 1; }
@@ -23,4 +23,4 @@ done; sleep 20
 for u in /jrc/accounts/login/ /jrc/video/login; do echo "$u $(curl -s -o /dev/null -w '%{http_code}' -H 'X-Forwarded-Proto: https' http://127.0.0.1:13000$u)"; done
 echo "$(date +%H:%M) make test"; L=ops/logs/deploy-$br-test.log; make test > $L 2>&1; t=$?
 grep -E "^VÝSLEDEK|[0-9]+ (passed|failed)" $L | cut -c1-120; echo "make test kód $t"
-[ $t = 0 ] && git push -q origin main && echo "$(date +%H:%M) PUSH OK" || echo "PUSH NEPROVEDEN"
+[ $t = 0 ] && echo "$(date +%H:%M) TESTY OK – push dělá PM: git -C /home/honza/jr-content push origin main" || echo "TESTY NEPROŠLY – push neprovádět"
