@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Hlídač tempa 5h okna Codexu (kolo 5, pravidlo Honzy 6. 12.).
+"""Hlídač tempa 5h okna Codexu (kolo 5, pravidla Honzy 6. 12.).
 
-Cíl: okno vyčerpat nejdřív 55 min před obnovou (později smí). Vždy běží jen jeden agent – hlídač ho jen zpomaluje.
-Každou minutu zjistí stav a počítá „běhové minuty“ (Codex běží a není zmrazený). Každých 30 min (první rozhodnutí
-po 10 běhových minutách) spočítá tempo = přírůstek % / běhové minuty za poslední úsek a střídu f = dovolené běhové
-minuty do cíle / zbývající minuty do cíle. Při f < 1 střídá v 10min cyklech běh (10·f min) a pauzu (10·(1−f) min):
-zmrazí proces Codexu (SIGSTOP), pak ho rozmrazí (SIGCONT). Pauza je vždy kratší než 55 min. Po cílovém čase nebrzdí.
-Log: ops/logs/codex-hlidac.log. Spouští jen PM.
+Cíl: okno vyčerpat nejdřív 55 min před obnovou (později smí), pauza nikdy přes 55 min, vždy jen jeden agent.
+Verze 2 (6. 12. 22:40): místo odhadu tempa á 30 min (reagoval pozdě – těžký blok B58 čerpal 2,2 %/min a okno
+došlo v 22:32) jede podle plánové čáry. Každou minutu: plán(t) = lineárně 0 % (začátek okna) → 100 % (obnova − 55 min).
+Je-li spotřeba nad plánem + 2 %, Codex zmrazí (SIGSTOP); jakmile plán dožene spotřebu, rozmrazí (SIGCONT).
+Pauza trvá nejvýš 50 min, pak Codex aspoň 1 min běží (cache). Po cílovém čase nebrzdí. Každých 30 min zapíše
+výkon (tempo % za minutu běhu). Při ukončení Codex vždy rozmrazí. Log: ops/logs/codex-hlidac.log. Spouští jen PM.
 """
 import glob, json, os, signal, subprocess, sys, time
 
 LOG = "/home/honza/jr-content/ops/logs/codex-hlidac.log"
-CYCLE = 10 * 60
-RECALC = 30 * 60
+MARGIN = 2.0
+MAX_PAUSE = 50 * 60
 TEST = "--test" in sys.argv  # jednorázový test: zmrazit 90 s a rozmrazit
 
 
@@ -66,6 +66,12 @@ def sig(ps, s):
             pass
 
 
+def _konec(*_):  # při ukončení hlídače nikdy nenechat Codex zmrazený
+    sig(pids(), signal.SIGCONT)
+    log("hlídač ukončen, Codex rozmrazen")
+    sys.exit(0)
+
+
 if TEST:
     ps = pids()
     log(f"TEST zmrazení {ps} na 90 s")
@@ -75,57 +81,42 @@ if TEST:
     log("TEST rozmrazeno")
     sys.exit(0)
 
-def _konec(*_):  # při ukončení hlídače nikdy nenechat Codex zmrazený
-    sig(pids(), signal.SIGCONT)
-    log("hlídač ukončen, Codex rozmrazen")
-    sys.exit(0)
-
-
 signal.signal(signal.SIGTERM, _konec)
 signal.signal(signal.SIGINT, _konec)
-run_min = 0.0            # běhové minuty od posledního přepočtu
-mark_used, mark_t = None, time.time()
-duty = 1.0
-cycle_start = time.time()
-frozen = False
-first_done = False
-log("start hlídače")
+frozen, pause_since, force_run_until = False, None, 0
+rep_t, rep_used, rep_run = time.time(), None, 0
+log("start hlídače v2 (plánová čára)")
 while True:
     now = time.time()
     used, reset = limits()
     ps = pids()
-    if used is None or reset is None:
+    if used is None:
         time.sleep(60)
         continue
-    if now > reset:  # okno se obnovilo, data ještě stará
-        duty, mark_used, run_min, first_done = 1.0, None, 0.0, False
-    target = reset - 55 * 60
-    if mark_used is None or used < mark_used:
-        mark_used, mark_t, run_min = used, now, 0.0
-    # přepočet střídy: po 10 běhových minutách v prvním úseku, jinak každých 30 min
-    if (not first_done and run_min >= 10) or now - mark_t >= RECALC:
-        first_done = True
-        if run_min > 0 and used > mark_used:
-            rate = (used - mark_used) / run_min          # % za běhovou minutu
-            left_min = max(0.0, (target - now) / 60)
-            allowed_run = (100 - used) / rate            # běhových minut do vyčerpání
-            duty = 1.0 if left_min <= 0 else max(0.1, min(1.0, allowed_run / left_min))
-            log(f"přepočet: použito {used}% tempo {rate:.2f}%/běh.min, do cíle {left_min:.0f} min, střída {duty:.2f}")
-        mark_used, mark_t, run_min = used, now, 0.0
-    if now >= target:
-        duty = 1.0
-    # fáze cyklu
-    pos = (now - cycle_start) % CYCLE
-    should_run = pos < CYCLE * duty
+    start, target = reset - 300 * 60, reset - 55 * 60
+    stale = now > reset  # okno se obnovilo, data čekají na první událost Codexu
+    plan = 100.0 if (stale or now >= target) else max(0.0, min(100.0, 100 * (now - start) / (target - start)))
+    should_run = stale or now >= target or used <= plan + MARGIN or now < force_run_until
+    if not should_run and pause_since and now - pause_since >= MAX_PAUSE:
+        force_run_until = now + 60
+        should_run = True
+        log(f"pauza dosáhla 50 min – 1 min běh kvůli cache (použito {used}%, plán {plan:.0f}%)")
     if ps and not should_run:
         sig(ps, signal.SIGSTOP)  # i nově spuštěný běh během pauzy
         if not frozen:
-            log(f"pauza (zmrazeno {ps}), použito {used}%")
+            pause_since = now
+            log(f"pauza: použito {used}% > plán {plan:.0f}% (zmrazeno {ps})")
         frozen = True
     elif frozen:
         sig(ps, signal.SIGCONT)
-        frozen = False
-        log(f"pokračuje (rozmrazeno {ps}), použito {used}%")
+        log(f"pokračuje: použito {used}%, plán {plan:.0f}%, pauza {(now - (pause_since or now)) / 60:.0f} min")
+        frozen, pause_since = False, None
     if ps and not frozen:
-        run_min += 1
+        rep_run += 1
+    if rep_used is None or used < rep_used:
+        rep_t, rep_used, rep_run = now, used, 0
+    elif now - rep_t >= 30 * 60:
+        rate = (used - rep_used) / rep_run if rep_run else 0.0
+        log(f"výkon za 30 min: +{used - rep_used:.0f}% za {rep_run} min běhu = {rate:.2f}%/min; použito {used}%, plán {plan:.0f}%")
+        rep_t, rep_used, rep_run = now, used, 0
     time.sleep(60)
