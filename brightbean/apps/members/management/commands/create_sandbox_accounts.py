@@ -7,7 +7,11 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.text import slugify
 
+from apps.client_portal.models import MagicLinkToken
+from apps.intelligence.models import PendingActivation
+from apps.jrc_production.models import BoardPreset, BoardPropertyPreference
 from apps.members.models import OrgMembership, Sandbox, WorkspaceMembership
+from apps.onboarding.models import OnboardingChecklist
 from apps.organizations.models import Organization
 
 WORKSPACE_NAME = "Sandbox"
@@ -90,6 +94,8 @@ class Command(BaseCommand):
         if sandbox.workspace and sandbox.workspace.organization_id != organization.pk:
             raise CommandError("The provisioned Sandbox belongs to a different organization.")
         users = sandbox.users.all()
+        # Lock the accounts before checking for records that would be deleted with them.
+        list(users.select_for_update().order_by("pk").values_list("pk", flat=True))
         if (
             users.filter(is_staff=True).exists()
             or users.filter(is_superuser=True).exists()
@@ -99,6 +105,16 @@ class Command(BaseCommand):
             or WorkspaceMembership.objects.filter(user__in=users).exclude(workspace_id=sandbox.workspace_id).exists()
         ):
             raise CommandError("A Sandbox account has access beyond the sandbox. Revoke that access first.")
+        if (
+            BoardPreset.objects.filter(owner__in=users).exclude(workspace_id=sandbox.workspace_id).exists()
+            or BoardPropertyPreference.objects.filter(owner__in=users)
+            .exclude(workspace_id=sandbox.workspace_id)
+            .exists()
+            or MagicLinkToken.objects.filter(user__in=users).exclude(workspace_id=sandbox.workspace_id).exists()
+            or OnboardingChecklist.objects.filter(user__in=users).exclude(workspace_id=sandbox.workspace_id).exists()
+            or PendingActivation.objects.filter(user__in=users, resolved_organization__isnull=False).exists()
+        ):
+            raise CommandError("A Sandbox account has data outside the sandbox. Resolve that data before removal.")
         if sandbox.workspace:
             sandbox.workspace.delete()
         users.delete()

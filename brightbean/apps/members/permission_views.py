@@ -4,7 +4,6 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Q
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -236,12 +235,7 @@ def render_users(request, *, workspace=None, manager=None, error=""):
             )
         )
     if org_manager:
-        users_with_workspaces = WorkspaceMembership.objects.filter(workspace__organization=organization).values(
-            "user_id"
-        )
         additional = org_members.exclude(user_id__in=members.values("user_id"))
-        if workspace:
-            additional = additional.filter(Q(user_id__in=admins) | ~Q(user_id__in=users_with_workspaces))
         for member in additional.order_by("user__name", "user__email"):
             row = _user_row(member, member, org_manager, protected=member.user_id == request.user.pk, org_only=True)
             if workspace and not row["org_access"]:

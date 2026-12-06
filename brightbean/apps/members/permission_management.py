@@ -276,11 +276,6 @@ def change_workspace_member(workspace, actor, membership_id, *, remove=False, ne
         org_target = get_object_or_404(org_members, pk=membership_id)
         if WorkspaceMembership.objects.filter(workspace=workspace, user=org_target.user).exists():
             raise ValidationError("This user already has a role in this workspace.")
-        if (
-            org_target.org_role == OrgMembership.OrgRole.MEMBER
-            and org_target.user.workspace_memberships.filter(workspace__organization=organization).exists()
-        ):
-            raise PermissionDenied
         target = WorkspaceMembership(workspace=workspace, user=org_target.user)
     else:
         target = get_object_or_404(
@@ -301,8 +296,7 @@ def change_workspace_member(workspace, actor, membership_id, *, remove=False, ne
             require_admin_grant(org_admin(actor, organization.pk))
             if org_target is None:
                 org_target = OrgMembership.objects.create(organization=organization, user=target.user)
-            if org_target.org_role != OrgMembership.OrgRole.OWNER:
-                update_member_org_role(organization, org_target, new_role, caller=actor)
+            update_member_org_role(organization, org_target, new_role, caller=actor)
             return
         base, custom = assignable_role(manager, new_role)
         if has_org_access:

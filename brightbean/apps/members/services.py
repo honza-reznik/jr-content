@@ -437,8 +437,8 @@ def accept_invitation(invitation, user, *, require_email_match=True):
             owns, which often differs from the invited address).
 
     Raises:
-        ValueError: If the invitation is expired, already accepted, or the
-            user's email does not match (when require_email_match is True).
+        ValueError: If the invitation is no longer available, the user's
+            email does not match, or an Admin invitee is already a member.
     """
     from django.http import Http404
 
@@ -462,21 +462,14 @@ def accept_invitation(invitation, user, *, require_email_match=True):
         raise ValueError("This invitation is no longer available.")
     assignments = _validated_invitation_assignments(invitation)
 
-    # Create org membership (skip if exists, e.g. user was already added)
+    # A regular workspace invitation can add an assignment to an existing member.
     org_membership, created = OrgMembership.objects.get_or_create(
         user=user,
         organization=invitation.organization,
         defaults={"org_role": invitation.org_role},
     )
-    if (
-        not created
-        and invitation.org_role == OrgMembership.OrgRole.ADMIN
-        and any(a[3] for a in assignments)
-        and org_membership.org_role == OrgMembership.OrgRole.MEMBER
-    ):
-        org_membership = update_member_org_role(
-            invitation.organization, org_membership, invitation.org_role, caller=invitation.invited_by
-        )
+    if not created and invitation.org_role == OrgMembership.OrgRole.ADMIN:
+        raise ValueError("This person already belongs to this organization. Change their role in Users.")
 
     if created or not any(a[3] for a in assignments):
         audit(

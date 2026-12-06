@@ -9,7 +9,11 @@ from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 from django.utils import timezone
 
+from apps.client_portal.models import MagicLinkToken
+from apps.intelligence.models import PendingActivation
+from apps.jrc_production.models import BoardPreset, BoardPropertyPreference
 from apps.members.models import Sandbox
+from apps.onboarding.models import OnboardingChecklist
 from apps.organizations.models import Organization
 from apps.workspaces.models import Workspace
 
@@ -51,6 +55,7 @@ def test_create_and_remove_only_the_tracked_sandbox():
         "viewer",
     }
     assert not sandbox.workspace.social_accounts.exists()
+    BoardPreset.objects.create(workspace=sandbox.workspace, owner=sandbox.users.first(), name="Test view")
 
     assert run_command().startswith("Sandbox accounts already exist.")
     assert Sandbox.objects.get(organization=organization).workspace_id == sandbox.workspace_id
@@ -62,6 +67,53 @@ def test_create_and_remove_only_the_tracked_sandbox():
     assert not users.filter(email__in=credentials).exists()
     assert users.filter(pk=unrelated.pk).exists()
     assert set(Workspace.objects.values_list("pk", flat=True)) == {regular_workspace.pk, other_workspace.pk}
+
+
+@pytest.mark.parametrize(
+    "model, user_field, fields",
+    [
+        (BoardPreset, "owner", {"name": "Personal view"}),
+        (BoardPropertyPreference, "owner", {"properties": ["status"]}),
+        (MagicLinkToken, "user", {}),
+        (OnboardingChecklist, "user", {}),
+    ],
+)
+def test_remove_preserves_data_outside_sandbox_after_membership_is_revoked(model, user_field, fields):
+    organization = Organization.objects.create(name="Demo Studio")
+    live = organization.workspaces.create(name="Live")
+    run_command()
+    sandbox = Sandbox.objects.get(organization=organization)
+    user = sandbox.users.get(
+        workspace_memberships__workspace=sandbox.workspace, workspace_memberships__workspace_role="viewer"
+    )
+    membership = live.memberships.create(user=user, workspace_role="viewer")
+    record = model.objects.create(workspace=live, **{user_field: user}, **fields)
+    membership.delete()
+
+    with pytest.raises(CommandError, match="data outside the sandbox"):
+        run_command(remove=True)
+    assert model.objects.filter(pk=record.pk).exists()
+    assert sandbox.users.filter(pk=user.pk).exists()
+    assert Workspace.objects.filter(pk=sandbox.workspace_id).exists()
+
+    record.delete()
+    assert run_command(remove=True) == "Sandbox removed.\n"
+
+
+def test_remove_preserves_org_activation_after_membership_is_revoked():
+    organization = Organization.objects.create(name="Demo Studio")
+    run_command()
+    sandbox = Sandbox.objects.get(organization=organization)
+    user = sandbox.users.first()
+    activation = PendingActivation.objects.create(
+        user=user, session_id="test-activation", resolved_organization=organization
+    )
+    user.org_memberships.all().delete()
+
+    with pytest.raises(CommandError, match="data outside the sandbox"):
+        run_command(remove=True)
+    assert PendingActivation.objects.filter(pk=activation.pk).exists()
+    assert sandbox.users.filter(pk=user.pk).exists()
 
 
 def test_preexisting_sandbox_workspace_and_email_are_not_adopted():

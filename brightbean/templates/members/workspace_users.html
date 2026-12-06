@@ -46,10 +46,10 @@
   {% endif %}
   {% include "members/partials/users_table.html" %}
   {% if unassigned %}
-    <section>
-      <h2>Users without a workspace</h2>
+    <details class="permission-card">
+      <summary>{% if permissions.change_workspace_roles %}Add existing users{% else %}Other organization users{% endif %}</summary>
       {% include "members/partials/users_table.html" with rows=unassigned %}
-    </section>
+    </details>
   {% endif %}
   {% if pending %}
     <section class="permission-card">
