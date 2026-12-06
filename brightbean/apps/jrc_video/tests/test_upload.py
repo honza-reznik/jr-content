@@ -7,6 +7,7 @@ for whom and what it refuses before asking. The live check with a real video is
 
 import json
 import uuid
+from datetime import timedelta
 
 import pytest
 from django.test import override_settings
@@ -910,3 +911,17 @@ def test_background_upload_rechecks_foreign_workspace_permission_and_session(cli
     assert background_video(client, outsider, setup, job, "prepare", request).status_code == 404
     assert background_video(client, outsider, setup, job, "cancel").status_code == 404
     assert not ff.calls
+
+
+def test_background_upload_worker_prunes_only_expired_receipts(settings, user, setup):
+    from apps.jrc_video.models import ContentUpload
+    from apps.jrc_video.tasks import refresh_video_statuses
+
+    settings.JRC_FF_SYNC_ENABLED = False
+    expired = ContentUpload.objects.create(job_id=uuid.uuid4(), user=user, post=setup, video={"state": "resumable"})
+    recent = ContentUpload.objects.create(job_id=uuid.uuid4(), user=user, post=setup, cancelled=True)
+    ContentUpload.objects.filter(pk=expired.pk).update(updated_at=timezone.now() - timedelta(days=8))
+
+    refresh_video_statuses.now()
+
+    assert list(ContentUpload.objects.values_list("pk", flat=True)) == [recent.pk]

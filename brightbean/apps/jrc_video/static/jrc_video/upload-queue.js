@@ -68,9 +68,10 @@
   }
 
   const pending = job => !job.doneAt;
-  const visible = job => accessible.has(job.workspace) && Date.now() - job.created < maxAge;
+  const unexpired = job => Date.now() - job.created < maxAge;
+  const visible = job => accessible.has(job.workspace) && unexpired(job);
   const cancelable = job => pending(job) && !job.cancelRequested && !job.committing;
-  const ordered = values => [...values].sort((a, b) => a.created - b.created);
+  const ordered = values => [...values].sort((a, b) => a.created - b.created || (a.position ?? 0) - (b.position ?? 0));
   const matching = predicate => ordered(jobs.values()).filter(job => visible(job) && predicate(job));
 
   function change(job, id = job.id) {
@@ -114,9 +115,10 @@
       window.jrcUI.toast({title: "Background uploads are unavailable in this browser.", tone: "error"});
       return;
     }
-    const entries = Array.from(files, file => ({
+    const created = performance.timeOrigin + performance.now();
+    const entries = Array.from(files, (file, position) => ({
       ...target, ...fields(file), name: file.name, size: file.size, type: file.type,
-      id: crypto.randomUUID(), user, created: Date.now(), labelStatus: "Waiting", percent: 0,
+      id: crypto.randomUUID(), user, created, position, labelStatus: "Waiting", percent: 0,
     }));
     stagingCount += 1;
     staging = staging.then(async () => {
@@ -138,9 +140,12 @@
   }
 
   async function cancel(id) {
-    const next = await update(id, job => cancelable(job) ? {
-      ...job, cancelRequested: true, retryAt: 0, labelStatus: "Cancelling…",
-    } : null);
+    const next = await update(id, job => {
+      if (!cancelable(job)) return null;
+      const state = {cancelRequested: true, retryAt: 0, labelStatus: "Cancelling…"};
+      if (!job.started) Object.assign(state, {doneAt: Date.now(), labelStatus: "Cancelled"});
+      return {...job, ...state};
+    }, true);
     if (!next) return;
     if (active?.id === id) active.controller.abort();
     publish(next);
@@ -289,7 +294,9 @@
           publish(null, job.id);
         }
       }
-      const queue = all.filter(job => visible(job) && pending(job));
+      // The current organization's sidebar only controls display. The upload
+      // endpoint checks membership in the job's own workspace on every request.
+      const queue = all.filter(job => unexpired(job) && pending(job));
       // Keep versions in order for each format, while other formats may proceed during a retry.
       const blocked = new Set();
       const job = queue.find(entry => {
@@ -301,7 +308,7 @@
       if (!job) {
         const next = Math.min(...all.flatMap(entry => entry.doneAt
           ? [entry.doneAt + (entry.error ? 15000 : 5500)]
-          : visible(entry) && entry.retryAt ? [entry.retryAt] : []).filter(time => time > now));
+          : unexpired(entry) && entry.retryAt ? [entry.retryAt] : []).filter(time => time > now));
         if (Number.isFinite(next)) retryTimer = setTimeout(wake, next - now);
         return;
       }
@@ -436,7 +443,8 @@
     allowNavigationUntil = Date.now() + 1000;
   });
   window.addEventListener("beforeunload", event => {
-    if (!stagingCount && (Date.now() < allowNavigationUntil || !matching(pending).length)) return;
+    const hasUploads = [...jobs.values()].some(job => unexpired(job) && pending(job));
+    if (!stagingCount && (Date.now() < allowNavigationUntil || !hasUploads)) return;
     event.preventDefault();
     event.returnValue = "";
   });

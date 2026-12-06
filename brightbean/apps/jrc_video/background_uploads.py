@@ -106,7 +106,7 @@ def _finish_video(job):
         job,
         version.video.platform_post,
         version.original_filename,
-        item=version.video.content_item_id,
+        item=version.video.content_item.pk,
         version=version.pk,
     )
 
