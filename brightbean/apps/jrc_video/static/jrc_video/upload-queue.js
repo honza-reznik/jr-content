@@ -281,6 +281,8 @@
       }
       if (result?.url) {
         await settle(job, {labelStatus: "Success!", percent: 100, url: result.url, href: result.url});
+      } else if (result?.error) {
+        await settle(job, {labelStatus: result.error, error: true});
       } else if (job.cancelRequested && result?.discarded === true) {
         await settle(job, {
           labelStatus: job.cancelReason || "Cancelled", error: !!job.cancelReason,

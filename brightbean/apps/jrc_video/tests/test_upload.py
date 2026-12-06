@@ -74,11 +74,12 @@ class FakeFreeFrame:
         if path == "/upload/abort":
             version = payload["version_id"]
             asset = self.asset_of[version]
+            remote = next((item for item in self.versions[asset] if item["id"] == version), None)
             if self.abort_keeps_version:
                 for item in self.versions[asset]:
                     if item["id"] == version:
                         item["processing_status"] = "processing"
-            else:
+            elif remote is None or remote["processing_status"] not in ("processing", "ready", "failed"):
                 self.versions[asset] = [item for item in self.versions[asset] if item["id"] != version]
                 if self.abort_removes_empty_asset and not self.versions[asset]:
                     self.missing_assets.add(asset)
@@ -1018,6 +1019,29 @@ def test_background_cancel_resolves_a_failed_completion_request(client, ff, user
         assert response == {"discarded": True}
         assert not VideoVersion.objects.exists()
     assert background_video(client, user, setup, job, "cancel").json() == response
+
+
+def test_background_queue_releases_format_after_conversion_fails_with_lost_completion(client, ff, user, setup):
+    client.force_login(user)
+    job, waiting = uuid.uuid4(), uuid.uuid4()
+    payload = {"channel": channel_key(setup), "filename": "reel.mp4", "size": 25_000_000}
+    started = background_video(client, user, setup, job, "prepare", payload).json()
+    ff.lose_complete_response = True
+    assert background_video(client, user, setup, job, "complete").status_code == 503
+    next_payload = {"channel": channel_key(setup), "filename": "next.mp4", "size": 25_000_000}
+    blocked = background_video(client, user, setup, waiting, "prepare", next_payload)
+    assert (blocked.status_code, blocked.json()["code"]) == (409, "channel_busy")
+
+    ff.versions[str(VideoAsset.objects.get().ff_asset_id)][0]["processing_status"] = "failed"
+    result = {"error": "Conversion failed. Please upload the video again."}
+    assert background_video(client, user, setup, job, "cancel").json() == result
+    assert background_video(client, user, setup, job, "cancel").json() == result
+    failed = VideoVersion.objects.get(pk=started["version"])
+    assert failed.status == VideoVersion.Status.FAILED
+    resumed = background_video(client, user, setup, waiting, "prepare", next_payload)
+    assert resumed.status_code == 200
+    ff.lose_complete_response = False
+    assert background_video(client, user, setup, waiting, "complete").status_code == 200
 
 
 @pytest.mark.parametrize("location", ["post", "output", "item", "version"])

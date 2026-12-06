@@ -147,18 +147,24 @@ def _cancel_prepared_video(job):
         return None
     if outcome.get("status") in (VideoVersion.Status.PROCESSING, VideoVersion.Status.READY):
         return _completed_video(job, version)
+    if outcome.get("status") == VideoVersion.Status.FAILED:
+        return {"error": "Conversion failed. Please upload the video again."}
     raise UploadError("The upload could not be discarded. Try again.", 503)
 
 
 def _cancel(job, *, video_job):
     if job.result:
-        return job.result if "url" in job.result else {"discarded": True}
+        return job.result if "url" in job.result or "error" in job.result else {"discarded": True}
     if job.cancelled:
         return {"discarded": True}
     user, post = job.user, job.post
     if job.video:
         result = _cancel_prepared_video(job)
         if result is not None:
+            if "error" in result:
+                job.result = result
+                job.video = {}
+                job.save(update_fields=["result", "video", "updated_at"])
             return result
     elif video_job:
         # A timed-out prepare may have committed in FreeFrame without a local mirror.
