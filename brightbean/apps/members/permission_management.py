@@ -23,6 +23,7 @@ from .permission_policy import (
 )
 
 BUILTIN_ROLES = dict(WorkspaceMembership.WorkspaceRole.choices)
+ORGANIZATION_ADMIN_ROLE = OrgMembership.OrgRole.ADMIN
 # The agency calls the workspace manager "admin" (KB aplikace/architektura.md, section 7). Only
 # organization owners and admins hand out these roles or change people who have them (JRC-88).
 ADMIN_ROLES = frozenset({"owner", "manager"})
@@ -192,12 +193,20 @@ def assignable_role(manager, value):
     return base, custom
 
 
-def protected_target(membership, manager, admins):
-    """Organization roles are changed only on the existing organization members page.
+def user_role_choices(organization, manager, org_membership):
+    choices = role_choices(organization, manager)
+    if org_membership and org_membership.org_role == OrgMembership.OrgRole.OWNER:
+        choices.insert(0, (ORGANIZATION_ADMIN_ROLE, "Admin"))
+    return choices
 
-    Nobody changes their own membership here; below organization level nobody touches an
-    organization owner/admin or a person whose role they could not assign themselves.
-    """
+
+def require_admin_grant(org_membership):
+    if not org_membership or org_membership.org_role != OrgMembership.OrgRole.OWNER:
+        raise PermissionDenied("Only organization owners can assign the Admin role.")
+
+
+def protected_target(membership, manager, admins):
+    """Keep clients from changing privileged memberships and prevent self-edits."""
     return membership.user_id == manager.user_id or (
         not manager.is_org_access
         and (membership.user_id in admins or not may_assign(manager, membership.workspace_role, membership.custom_role))
@@ -254,32 +263,53 @@ def delete_user_account(user):
 
 
 @transaction.atomic
-def change_workspace_member(workspace, actor, membership_id, *, remove=False, new_role=""):
+def change_workspace_member(workspace, actor, membership_id, *, remove=False, new_role="", org_only=False):
+    from .services import update_member_org_role
+
     organization = lock_organization(workspace.organization_id)
     workspace = get_object_or_404(Workspace, pk=workspace.pk, organization=organization)
     manager = workspace_manager(actor, workspace, "remove_workspace_users" if remove else "change_workspace_roles")
-    target = get_object_or_404(
-        WorkspaceMembership.objects.select_related("user", "custom_role"), pk=membership_id, workspace=workspace
-    )
-    admins = set(
-        OrgMembership.objects.filter(
-            organization=organization, user_id=target.user_id, org_role__in=FULL_ACCESS_ORG_ROLES
-        ).values_list("user_id", flat=True)
-    )
+    org_members = OrgMembership.objects.filter(organization=organization).select_related("user")
+    if org_only:
+        if not manager.is_org_access or remove:
+            raise PermissionDenied
+        org_target = get_object_or_404(org_members, pk=membership_id)
+        if WorkspaceMembership.objects.filter(workspace=workspace, user=org_target.user).exists():
+            raise ValidationError("This user already has a role in this workspace.")
+        target = WorkspaceMembership(workspace=workspace, user=org_target.user)
+    else:
+        target = get_object_or_404(
+            WorkspaceMembership.objects.select_related("user", "custom_role"), pk=membership_id, workspace=workspace
+        )
+        org_target = org_members.filter(user_id=target.user_id).first()
+    has_org_access = org_target and org_target.org_role in FULL_ACCESS_ORG_ROLES
+    admins = {target.user_id} if has_org_access else set()
     if protected_target(target, manager, admins):
         raise PermissionDenied("You cannot change this user's workspace membership.")
-    before = role_id(target)
+    before = None if org_only else role_id(target)
     if remove:
         ensure_workspace_owner_remains(target)
         target.delete()
         action, after = "workspace_member_removed", None
     else:
+        if new_role == ORGANIZATION_ADMIN_ROLE:
+            require_admin_grant(org_admin(actor, organization.pk))
+            if org_target is None:
+                org_target = OrgMembership.objects.create(organization=organization, user=target.user)
+            update_member_org_role(organization, org_target, new_role, caller=actor)
+            return
         base, custom = assignable_role(manager, new_role)
+        if has_org_access:
+            update_member_org_role(organization, org_target, OrgMembership.OrgRole.MEMBER, caller=actor)
         if before == new_role:
             return
-        ensure_workspace_owner_remains(target, base)
+        if not org_only:
+            ensure_workspace_owner_remains(target, base)
         target.workspace_role, target.custom_role = base, custom
-        target.save(update_fields=["workspace_role", "custom_role"])
+        if org_only:
+            target.save(force_insert=True)
+        else:
+            target.save(update_fields=["workspace_role", "custom_role"])
         action, after = "workspace_role_changed", new_role
     audit(
         organization,
@@ -304,7 +334,9 @@ def _role_name(organization, name, *, exclude=None):
 def pending_role_invitations(organization, custom_id):
     return [
         invite
-        for invite in Invitation.objects.filter(organization=organization, accepted_at__isnull=True)
+        for invite in Invitation.objects.filter(
+            organization=organization, accepted_at__isnull=True, revoked_at__isnull=True
+        )
         if any(a.get("custom_role_id") == str(custom_id) for a in invite.workspace_assignments)
     ]
 

@@ -250,10 +250,8 @@ def test_members_page_does_not_list_the_access_as_a_membership(org, ella):
     admin = person(org, "admin")
     html = login(owner).get(reverse("members:list"), HTTP_X_JRC_ORGANIZATION_ID=str(org.pk)).content.decode()
     assert html.count('data-testid="member-org-access"') == 2
-    row = html.split(f'id="member-{OrgMembership.objects.get(user=admin).pk}"', 1)[1].split(
-        "<!-- Workspace Assignment", 1
-    )[0]
-    assert "Full access to every workspace of the organization (as admin)" in row
+    row = html.split(f'id="member-{OrgMembership.objects.get(user=admin).pk}"', 1)[1].split("</tr>", 1)[0]
+    assert "Full access to every workspace of the organization." in row
     assert "Ella" not in row  # no workspace badge: it is not a membership
     assert not WorkspaceMembership.objects.filter(user=admin).exists()
 

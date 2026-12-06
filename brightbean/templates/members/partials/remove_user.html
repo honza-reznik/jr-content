@@ -1,0 +1,14 @@
+<form method="post" action="{% if remove_org %}{% url 'members:remove' membership_id=row.org_member.pk %}{% else %}{{ users_url }}{% endif %}" x-data @submit.prevent="$refs.confirm.showModal()">
+  {% csrf_token %}
+  <input type="hidden" name="organization_id" value="{{ organization.pk }}">
+  <input type="hidden" name="action" value="remove">
+  <input type="hidden" name="member" value="{{ row.member.pk }}">
+  <button class="permission-button permission-button--danger">{% if remove_org %}Remove from organization{% else %}Remove{% endif %}</button>
+  <dialog x-ref="confirm" class="permission-card" aria-label="Confirm removal">
+    <p>Remove <strong>{{ row.member.user.display_name }}</strong> from {% if remove_org %}{{ organization.name }} and all its workspaces{% else %}{{ workspace.name }}{% endif %}?</p>
+    <div class="permission-toolbar">
+      <button class="permission-button" type="button" @click="$refs.confirm.close()">Cancel</button>
+      <button class="permission-button permission-button--danger" type="button" @click="$el.closest('form').submit()">Remove user</button>
+    </div>
+  </dialog>
+</form>

@@ -30,6 +30,7 @@ def test_invitation_email_and_anonymous_redirect_keep_prefix(prefix):
         token="test-token",
         organization=SimpleNamespace(name="Org"),
         invited_by=None,
+        origin_workspace=None,
         workspace_assignments=[],
         is_expired=False,
         is_accepted=False,
@@ -69,7 +70,9 @@ def test_accept_invite_form_and_error_keep_script_prefix(prefix, invalid):
         email="invite@example.invalid",
         token="test-token",
         organization=SimpleNamespace(name="Org"),
+        organization_id=1,
         invited_by=None,
+        origin_workspace=SimpleNamespace(name="Studio", organization_id=1),
         workspace_assignments=[],
         is_expired=False,
         is_accepted=False,
@@ -89,6 +92,7 @@ def test_accept_invite_form_and_error_keep_script_prefix(prefix, invalid):
 
     expected = prefix + "/members/invite/test-token/accept/"
     assert render.call_args.args[2]["accept_url"] == expected
+    assert render.call_args.args[2]["ws_display"] == [{"name": "Studio", "role": ""}]
 
 
 def test_dynamic_composer_and_delete_urls_use_named_routes(prefix):

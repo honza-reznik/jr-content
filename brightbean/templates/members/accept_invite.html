@@ -100,8 +100,10 @@
             <div class="info-label">Organization</div>
             <div class="info-value" style="margin-bottom: 12px;">{{ invitation.organization.name }}</div>
 
+            {% if invitation.org_role == "admin" or not ws_display %}
             <div class="info-label">Role</div>
-            <div class="info-value" style="margin-bottom: 12px; text-transform: capitalize;">{{ invitation.org_role }}</div>
+            <div class="info-value" style="margin-bottom: 12px;">{{ invitation.get_org_role_display }}</div>
+            {% endif %}
 
             {% if ws_display %}
             <div class="info-label">Workspaces</div>
@@ -109,7 +111,7 @@
                 {% for ws in ws_display %}
                 <li>
                     {{ ws.name }}
-                    <span class="role">{{ ws.role }}</span>
+                    {% if ws.role %}<span class="role">{{ ws.role }}</span>{% endif %}
                 </li>
                 {% endfor %}
             </ul>
