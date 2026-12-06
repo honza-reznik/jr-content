@@ -1,6 +1,7 @@
 """Retry durable synchronization markers in the existing Brightbean worker."""
 
 import logging
+from datetime import timedelta
 from io import BytesIO
 
 from background_task import background
@@ -9,11 +10,12 @@ from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import transaction
+from django.utils import timezone
 from PIL import Image
 
 from apps.jrc_thumbnails.services import MAX_BYTES, PREVIEW_IMAGE_MAX_SIDE, generate_small_image
 
-from .models import ImageVersion
+from .models import ContentUpload, ImageVersion
 from .transcripts import delete_file
 
 logger = logging.getLogger(__name__)
@@ -63,6 +65,7 @@ REFRESH_INTERVAL_SECONDS = 30
 @background(schedule=0)
 def refresh_video_statuses():
     """F5-B08: conversion states reach Brightbean without anybody keeping the Video tab open."""
+    ContentUpload.objects.filter(updated_at__lt=timezone.now() - timedelta(days=7)).delete()
     if not getattr(settings, "JRC_FF_SYNC_ENABLED", False):
         return
     from .services import release_draft_videos

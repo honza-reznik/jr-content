@@ -29,6 +29,7 @@ from ..schemas.upload import (
     ALLOWED_MIME_TYPES, mime_to_asset_type,
 )
 from ..services.storage import choose_part_size, upload_guard_error
+from ..services.background_uploads import lock_receipt, replay_start
 from ..services.versions import next_version_number
 from ..services.upload_limits import enforce_pending_upload_limits
 from ..middleware.rate_limit import user_rate_limit
@@ -505,6 +506,14 @@ def initiate_new_version(
         raise HTTPException(status_code=404, detail="Asset not found")
     require_project_role(db, asset.project_id, current_user, ProjectRole.editor)
 
+    receipt = None
+    if body.background_job_id is not None:
+        if body.project_id != asset.project_id:
+            raise HTTPException(status_code=404, detail="Asset not found")
+        receipt, created = lock_receipt(db, current_user, asset.project_id, body.background_job_id)
+        if not created:
+            return replay_start(db, receipt, body, asset.id)
+
     if body.mime_type not in ALLOWED_MIME_TYPES:
         raise HTTPException(status_code=400, detail="Unsupported file type")
     guard_error = upload_guard_error(db, body.file_size_bytes)
@@ -549,6 +558,8 @@ def initiate_new_version(
         s3_key_raw=s3_key,
     )
     db.add(media_file)
+    if receipt is not None:
+        receipt.version_id = version.id
     db.commit()
 
     return InitiateUploadResponse(
@@ -557,6 +568,7 @@ def initiate_new_version(
         asset_id=asset_id,
         version_id=version.id,
         chunk_size_bytes=part_size,
+        version_number=next_version,
     )
 
 

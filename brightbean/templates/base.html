@@ -11,6 +11,7 @@
     <link rel="icon" type="image/svg+xml" href="{% static 'img/jrc-logo.svg' %}">
     <link rel="stylesheet" href="{% static 'css/dist/styles.css' %}">
     <link rel="stylesheet" href="{% static 'jrc_ui/ui.css' %}">
+    {% if user.is_authenticated and jrc_app_name %}<link rel="stylesheet" href="{% static 'jrc_video/upload-queue.css' %}">{% endif %}
     <script src="{% static 'jrc_ui/ui.js' %}" nonce="{{ request.csp_nonce }}"></script>
     <link rel="stylesheet" href="{% static 'vendor/flatpickr/flatpickr.min.css' %}">
     {% if request.workspace %}<style nonce="{{ request.csp_nonce }}">
@@ -292,6 +293,17 @@
         });
     </script>
     {% if user.is_authenticated %}
+    {% if jrc_app_name %}
+    <details class="jrc-uploads" data-jrc-uploads data-user="{{ user.pk }}" data-workspace="{{ request.workspace.pk }}"
+             data-workspaces="{% for ws in sidebar_workspaces %}{{ ws.pk }} {% endfor %}"
+             data-csrf="{{ csrf_token }}" data-board-path="{% url 'jrc_production:board' %}"
+             open hidden>
+        <summary>Uploads<span data-upload-count></span></summary>
+        <ol aria-label="Uploads"></ol>
+    </details>
+    <script src="{% static 'jrc_video/upload-transfer.js' %}" nonce="{{ request.csp_nonce }}"></script>
+    <script src="{% static 'jrc_video/upload-queue.js' %}" nonce="{{ request.csp_nonce }}"></script>
+    {% endif %}
     {% new_content_options as new_ctx %}
     <div class="flex h-screen overflow-hidden"
          style="background: var(--surface-page);"

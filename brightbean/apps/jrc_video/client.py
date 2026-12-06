@@ -13,9 +13,10 @@ _TOKEN_LOCK = threading.RLock()
 
 
 class FreeFrameError(Exception):
-    def __init__(self, message, *, status_code=None):
+    def __init__(self, message, *, status_code=None, upload_conflict=None):
         super().__init__(message)
         self.status_code = status_code
+        self.upload_conflict = upload_conflict
 
 
 class FreeFrameClient:
@@ -106,10 +107,17 @@ class FreeFrameClient:
         except requests.RequestException:
             raise FreeFrameError("FreeFrame API is unavailable; run jrc_sync_freeframe to retry.") from None
         if not 200 <= response.status_code < 300:
-            # Do not expose response bodies, invite tokens, passwords or headers.
+            # Only pass on the recognized conflict code, never the response body.
             raise FreeFrameError(
                 f"FreeFrame API returned HTTP {response.status_code} for {method} {path}.",
                 status_code=response.status_code,
+                upload_conflict=(
+                    "parts_incomplete"
+                    if path == "/upload/complete"
+                    and response.status_code == 409
+                    and response.headers.get("X-JRC-Upload-Conflict") == "parts_incomplete"
+                    else None
+                ),
             )
         if response.status_code == 204:
             return None

@@ -327,14 +327,16 @@
   root.addEventListener("click", async function (event) {
     var button = event.target.closest("[data-video-read], [data-video-latest], [data-video-trash], [data-video-rename], [data-video-back]");
     if (!button) return;
-    if (root.jrcHasQueuedUploads?.()) return;
+    const row = button.closest("[data-version]");
+    const readingOwnUpload = button.hasAttribute("data-video-read") &&
+      row?.dataset.status === "uploading" && row.dataset.mine === "1";
+    if (root.jrcHasQueuedUploads?.() && !readingOwnUpload) return;
     if (button.hasAttribute("data-video-back")) {
       if (!window.jrcAutosave || await window.jrcAutosave.canLeave()) showChannel(root.dataset.openOutput || null);
       return;
     }
     var panel = button.closest("[data-video-channel]");
     var key = panel.dataset.videoChannel;
-    var row = button.closest("[data-version]");
     var id = row.dataset.version;
     if (button.hasAttribute("data-video-read")) {
       chosen[key] = id;

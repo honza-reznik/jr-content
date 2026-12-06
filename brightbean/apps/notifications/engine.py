@@ -144,6 +144,7 @@ DEFAULT_CHANNELS: dict[str, dict[str, bool]] = {
     EventType.CONTENT_CAPTION_VERSION: {Channel.IN_APP: True, Channel.EMAIL: False},
     EventType.CONTENT_CLIENT_COMMENT: {Channel.IN_APP: True, Channel.EMAIL: False},
     EventType.CONTENT_VIDEO_VERSION: {Channel.IN_APP: True, Channel.EMAIL: False},
+    EventType.CONTENT_UPLOAD_FINISHED: {Channel.IN_APP: True},
 }
 
 # Event types considered non-critical (suppressed during quiet hours).

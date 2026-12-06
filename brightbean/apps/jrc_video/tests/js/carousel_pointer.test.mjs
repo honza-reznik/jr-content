@@ -6,7 +6,6 @@ import { test } from "node:test";
 import vm from "node:vm";
 
 const SOURCE = readFileSync(new URL("../../static/jrc_video/carousel.js", import.meta.url), "utf8");
-const UPLOAD = readFileSync(new URL("../../static/jrc_video/upload.js", import.meta.url), "utf8");
 
 class El {
   constructor(tag, attrs = {}, className = "") {
@@ -84,14 +83,11 @@ class El {
   getBoundingClientRect() { return this.bounds || { left: 0, right: 1000, top: 0, bottom: 200 }; }
 }
 
-function strip(upload) {
+function strip() {
   const root = new El("section", { "data-carousel": "", "data-action": "/action/", "data-csrf": "t", "data-selected-output": "o" });
   const list = new El("ol", {}, "jrc-media-items");
   root.append(list);
-  if (upload) {
-    root.append(new El("input", {"data-item-files": ""}), new El("button", {"data-item-add": ""}));
-    root.jrcUploadQueuedVideo = upload;
-  }
+  root.append(new El("input", {"data-item-files": ""}), new El("button", {"data-item-add": ""}));
   const items = ["a", "b", "c"].map((id, index) => {
     const row = new El("li", { "data-item": id, "data-item-sortable": "" }, "jrc-media-item");
     const link = new El("a", { "data-content-item-link": "" });
@@ -108,11 +104,19 @@ function strip(upload) {
   const requests = [];
   const refreshes = [];
   const toasts = [];
-  const guards = new Set();
-  const confirms = [];
+  const jobs = [];
+  const subscribers = [];
+  const documentEvents = new Map();
+  const windowEvents = new Map();
+  const target = {post: "p", output: "o", tab: "content", href: "/content/?tab=content&output=o"};
+  function repaint() {
+    subscribers.forEach(({listener, signal}) => {
+      if (!signal.aborted) listener();
+    });
+  }
   const context = {
     console, URL, FormData, AbortController, CustomEvent, CSS: { escape: value => value },
-    location: { href: "http://jrc.test/content/" },
+    location: { href: "http://jrc.test/content/", origin: "http://jrc.test" },
     fetch: async (url, init) => {
       requests.push({ url, order: init.body.getAll("order"), action: init.body.get("action") });
       return { status: 204 };
@@ -120,11 +124,30 @@ function strip(upload) {
     document: {
       querySelector: selector => (selector === "[data-carousel]" ? root : null),
       createElement: tag => new El(tag),
-      addEventListener() {},
+      addEventListener(type, listener) { documentEvents.set(type, listener); },
     },
   };
   context.window = Object.assign(context, {
-    addEventListener() {},
+    addEventListener(type, listener) { windowEvents.set(type, listener); },
+    jrcUploads: {
+      target: () => target,
+      pending: job => !job.doneAt,
+      enqueue(files, link, fields) {
+        jobs.push(...files.map(file => ({...link, ...fields(file), name: file.name})));
+        repaint();
+      },
+      matching: predicate => jobs.filter(predicate),
+      watch(listener, signal) { subscribers.push({listener, signal}); listener(); },
+      paint(list, shown) {
+        for (const tile of list.querySelectorAll("[data-upload-item]")) tile.remove();
+        for (const job of shown) {
+          const tile = new El("li", {"data-upload-item": ""});
+          const cancel = new El("button");
+          cancel.addEventListener("click", () => { jobs.splice(jobs.indexOf(job), 1); repaint(); });
+          list.append(tile.append(cancel));
+        }
+      },
+    },
     jrcMedia: {
       bindMenus() {}, errorText: text => text, actionNotice() {},
       contentURL: (_root, selection) => selection,
@@ -132,9 +155,9 @@ function strip(upload) {
     },
     jrcUI: {
       message() {}, toast: message => toasts.push(message),
-      confirm: async message => { confirms.push(message); return true; },
+      confirm: async () => true,
     },
-    jrcAutosave: { guards, canLeave: async () => true },
+    jrcAutosave: { canLeave: async () => true },
   });
   vm.runInNewContext(SOURCE, context);
   const fire = (type, target, extra = {}) => {
@@ -145,7 +168,7 @@ function strip(upload) {
     for (const listener of list.listeners[type] || []) listener(event);
     return event;
   };
-  return { root, list, items, requests, refreshes, toasts, guards, confirms, fire, context };
+  return { root, list, items, requests, refreshes, toasts, fire, jobs, documentEvents, windowEvents };
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -192,122 +215,31 @@ test("a mouse drag can insert before a card; its click does not open the preview
   assert.deepEqual(requests.map(request => request.order), [["b", "a", "c"]]);
 });
 
-test("an interrupted video opens the persisted item and version", async () => {
-  const upload = async () => {
-    throw Object.assign(new Error("The connection was interrupted."), {
-      upload: {item: "unfinished", version: "v1"},
-    });
-  };
-  const {root, refreshes, toasts} = strip(upload);
-  root.jrcQueueUploads([{name: "clip.mp4", type: "video/mp4"}]);
+test("the carousel refreshes the last saved item when its upload queue drains", async () => {
+  const {root, jobs, refreshes, windowEvents} = strip();
+  root.jrcQueueUploads([{name: "first.mp4"}, {name: "last.mp4"}]);
+  const settleUpload = job => windowEvents.get("jrc:upload-settled")({detail: job});
+  Object.assign(jobs[0], {doneAt: 1, url: "/content/?item=first"});
+  settleUpload(jobs[0]);
+  assert.equal(refreshes.length, 0);
+  Object.assign(jobs[1], {doneAt: 2, url: "/content/?item=last"});
+  settleUpload(jobs[1]);
   await settle();
-  assert.deepEqual(refreshes[0], {item: "unfinished", version: "v1"});
-  assert.match(toasts[0].body, /connection was interrupted/);
+  assert.deepEqual(refreshes, ["/content/?item=last"]);
 });
 
-test("a file added during upload waits and can be cancelled independently", async () => {
-  const started = [];
-  let finish;
-  const {root, list, refreshes} = strip(job => {
-    started.push(job.file.name);
-    return new Promise(resolve => { finish = resolve; });
-  });
+test("adding another file during upload leaves the other entries independently cancellable", () => {
+  const {root, list, jobs} = strip();
   root.jrcQueueUploads([{name: "first.mp4"}]);
   root.jrcQueueUploads([{name: "cancel.mp4"}, {name: "last.mp4"}]);
-  assert.deepEqual(started, ["first.mp4"]);
   assert.equal(list.querySelectorAll("[data-upload-item]").length, 3);
   list.querySelectorAll("[data-upload-item]")[1].querySelector("button").listeners.click[0]();
-  finish({item: "first", version: "v1"});
-  await settle();
-  assert.deepEqual(started, ["first.mp4", "last.mp4"]);
-  assert.equal(refreshes.length, 0);
-  finish({item: "last", version: "v1"});
-  await settle();
-  assert.deepEqual(refreshes, [{item: "last", version: "v1"}]);
+  assert.deepEqual(jobs.map(job => job.name), ["first.mp4", "last.mp4"]);
 });
 
-test("confirming navigation cancels waiting files and waits for the active abort", async () => {
-  let release;
-  const {root, list, guards, confirms} = strip(job => new Promise(resolve => {
-    job.controller.signal.addEventListener("abort", () => { release = resolve; });
-  }));
+test("replacing the content panel leaves running and queued jobs in the shared queue", () => {
+  const {root, jobs, documentEvents} = strip();
   root.jrcQueueUploads([{name: "active.mp4"}, {name: "waiting.mp4"}]);
-  const leaving = [...guards][0]();
-  await settle();
-  assert.equal(list.querySelectorAll("[data-upload-item]").length, 1);
-  assert.equal(await Promise.race([leaving, Promise.resolve("pending")]), "pending");
-  assert.equal(confirms.length, 1);
-  release();
-  assert.equal(await leaving, true);
-  assert.equal(list.querySelectorAll("[data-upload-item]").length, 0);
-});
-
-test("a queued video starts only after the direct upload has been discarded", async () => {
-  const {root, context} = strip(() => {});
-  const card = new El("div", {"data-video-channel": "item:a"});
-  const controls = ["file", "progress", "progress-label", "bar", "discard", "error", "notice"]
-    .map(name => new El(name === "discard" ? "button" : "div", {["data-video-" + name]: ""}));
-  for (const control of controls) {
-    let hidden = false;
-    control.classList = {toggle: (_, hide) => { hidden = hide; }, contains: () => hidden};
-  }
-  const [fileInput, , , , discard, , notice] = controls;
-  const file = name => ({name, type: "video/mp4", size: 1, slice: () => null});
-  fileInput.accept = ".mp4";
-  fileInput.files = [file("first.mp4")];
-  card.append(...controls);
-  root.append(card);
-  root.setAttribute("data-status-url", "/video/status/");
-  root.setAttribute("data-start-url", "/video/start/");
-  const query = root.querySelector.bind(root);
-  root.querySelector = selector => selector === "[data-video-channel]:not(.hidden)" ? card : query(selector);
-  context.document.getElementById = id => id === "jrc-video" ? root : null;
-  context.document.removeEventListener = () => {};
-  context.window.removeEventListener = () => {};
-  context.jrcMedia.bindDrop = () => {};
-  context.setTimeout = () => {};
-  context.clearTimeout = () => {};
-  const response = (body, ok = true) => ({ok, status: ok ? 200 : 503, json: async () => body});
-  const startFiles = [];
-  let releaseAbort;
-  let partRequested = false;
-  let aborts = 0;
-  context.fetch = async (url, options) => {
-    if (url.endsWith("/status/")) return response({channels: []});
-    if (url.endsWith("/start/")) {
-      startFiles.push(JSON.parse(options.body).filename);
-      return response({item: "a", version: "v" + startFiles.length, chunk_size: 1, held_parts: startFiles.length === 1 ? [] : [1]});
-    }
-    if (url.endsWith("/part/")) {
-      partRequested = true;
-      return new Promise((_, reject) => {
-        options.signal.addEventListener("abort", () => reject(options.signal.reason), {once: true});
-      });
-    }
-    if (url.endsWith("/abort/")) {
-      aborts += 1;
-      if (aborts === 1) return new Promise(resolve => { releaseAbort = resolve; });
-      return response({discarded: true});
-    }
-    assert.match(url, /\/v2\/complete\/$/);
-    return response({});
-  };
-  vm.runInNewContext(UPLOAD, context);
-  root.dispatchEvent({type: "change", target: fileInput});
-  await settle();
-  assert.equal(partRequested, true);
-  root.jrcQueueUploads([file("next.mp4")], {channel: "item:a"});
-  root.dispatchEvent({type: "click", target: discard});
-  await settle();
-  assert.equal(aborts, 1);
-  assert.deepEqual(startFiles, ["first.mp4"]);
-  releaseAbort(response({error: "Try again."}, false));
-  await settle();
-  assert.deepEqual(startFiles, ["first.mp4"]);
-  root.dispatchEvent({type: "click", target: discard});
-  await settle();
-  assert.equal(aborts, 2);
-  assert.deepEqual(startFiles, ["first.mp4", "next.mp4"]);
-  assert.equal(root.jrcHasQueuedUploads(), false);
-  assert.equal(notice.classList.contains("hidden"), false);
+  documentEvents.get("jrc:panel-unload")({detail: {panel: root}});
+  assert.deepEqual(jobs.map(job => job.name), ["active.mp4", "waiting.mp4"]);
 });

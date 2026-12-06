@@ -5,7 +5,8 @@
      data-start-url="{% url 'jrc_video:upload_start' workspace_id=workspace.id post_id=post.id %}"
      data-csrf="{{ csrf_token }}" data-max-bytes="{{ video_max_bytes }}"
      data-sso-url="{% url 'video_sso' %}" data-open-output="{{ video_open }}" data-open-version="{{ video_version }}"
-     data-selected-output="{{ media_group.output.pk }}" data-add-video="{{ video_add.key|default:'' }}"
+     data-selected-output="{{ media_group.output.pk }}" data-output-title="{{ media_group.output.output_title }}"
+     data-add-video="{{ video_add.key|default:'' }}"
      data-player-ready="{{ video_player_ready|yesno:'1,0' }}" data-carousel data-action="{{ media_action }}">
     {% include "jrc_video/_carousel.html" %}
     {% if not media_strip %}<ol class="jrc-media-items" data-upload-list aria-label="Uploads"></ol>{% endif %}
