@@ -15,14 +15,14 @@
                 <div class="mt-2 border-l pl-3"><strong>{{ reply.author.display_name|default:'Former member' }} · {{ reply.version_label }}</strong><p>{{ reply.body }}</p></div>
                 {% endfor %}
                 {% if group.can_comment %}
-                <form method="post" action="{% url 'jrc_video:image_comment' workspace_id=workspace.pk post_id=post.pk version_id=entry.version.pk %}">
+                <form method="post" data-content-action action="{% url 'jrc_video:image_comment' workspace_id=workspace.pk post_id=post.pk version_id=entry.version.pk %}">
                     {% csrf_token %}<input type="hidden" name="parent" value="{{ comment.pk }}">
                     <label>Reply to Image V{{ entry.version.number }}<textarea name="body" required maxlength="10000" rows="2"></textarea></label>
                     <button class="jrc-media-button">Reply</button>
                 </form>
                 {% endif %}
                 {% if group.can_resolve %}
-                <form method="post" action="{% url 'jrc_video:image_comment' workspace_id=workspace.pk post_id=post.pk version_id=entry.version.pk %}">
+                <form method="post" data-content-action action="{% url 'jrc_video:image_comment' workspace_id=workspace.pk post_id=post.pk version_id=entry.version.pk %}">
                     {% csrf_token %}<input type="hidden" name="action" value="resolve">
                     <input type="hidden" name="comment" value="{{ comment.pk }}">
                     <input type="hidden" name="resolved" value="{% if comment.is_resolved %}false{% else %}true{% endif %}">
@@ -32,7 +32,7 @@
             </article>
             {% empty %}<p class="text-sm text-stone-500">No comments on this version.</p>{% endfor %}
             {% if group.can_comment %}
-            <form class="jrc-image-comment-form" method="post" action="{% url 'jrc_video:image_comment' workspace_id=workspace.pk post_id=post.pk version_id=entry.version.pk %}">
+            <form class="jrc-image-comment-form" method="post" data-content-action action="{% url 'jrc_video:image_comment' workspace_id=workspace.pk post_id=post.pk version_id=entry.version.pk %}">
                 {% csrf_token %}
                 <label>Comment on Image V{{ entry.version.number }}<textarea name="body" required maxlength="10000" rows="3"></textarea></label>
                 {% if not group.external_only %}
@@ -48,7 +48,7 @@
     <aside class="jrc-media-rail" aria-label="Image versions">
         {% if media_group.can_edit and media_group.allows_images %}
         <button type="button" class="jrc-media-primary" data-image-pick>Upload version</button>
-        <input type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" data-image-file hidden>
+        <input type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" data-image-file data-content-item="{{ media_item.item.pk }}" hidden>
         <noscript>
             <form method="post" enctype="multipart/form-data" action="{{ media_action }}">
                 {% csrf_token %}<input type="hidden" name="action" value="image"><input type="hidden" name="item" value="{{ media_item.item.pk }}">
@@ -71,10 +71,10 @@
                 <details class="jrc-media-menu">
                     <summary aria-label="Actions for image version {{ entry.version.number }}">⋯</summary>
                     <div>
-                        {% if media_group.can_edit %}<button type="button" data-image-rename data-version="{{ entry.version.pk }}" data-name="{{ entry.version.name }}">Rename</button>{% endif %}
+                        {% if media_group.can_edit %}<button type="button" data-image-rename data-content-item="{{ media_item.item.pk }}" data-version="{{ entry.version.pk }}" data-name="{{ entry.version.name }}">Rename</button>{% endif %}
                         {% if entry.download_url %}<a href="{{ entry.download_url }}">Download</a>{% endif %}
                         {% if image_targets %}
-                        <form method="post" action="{{ media_action }}" class="jrc-media-copy">
+                        <form method="post" data-content-action action="{{ media_action }}" class="jrc-media-copy">
                             {% csrf_token %}
                             <input type="hidden" name="item" value="{{ media_item.item.pk }}">
                             <input type="hidden" name="version" value="{{ entry.version.pk }}">
@@ -82,7 +82,7 @@
                             <button name="action" value="copy_image">Add to other format</button>
                         </form>
                         {% endif %}
-                        <form method="post" action="{{ media_action }}">
+                        <form method="post" data-content-action action="{{ media_action }}">
                             {% csrf_token %}
                             <input type="hidden" name="item" value="{{ media_item.item.pk }}">
                             <input type="hidden" name="version" value="{{ entry.version.pk }}">

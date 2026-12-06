@@ -185,7 +185,7 @@ def restore_trashed(user, token, *, expected=None):
     if kind == "content" and change.get("clears_date"):
         return "Content restored from Trash without a publication schedule."
     message = f"{label} restored from Trash."
-    return f"{message} {notice}" if kind == "video_version" and notice else message
+    return f"{message} {notice}" if kind in {"image_version", "video_version"} and notice else message
 
 
 @login_required
@@ -333,12 +333,12 @@ def action(request):
         if ctx["cards"] and not manageable:
             raise PermissionDenied("You cannot change these items in Trash.")
         failures = 0
-        final_notice = ""
+        notices = []
         for row in manageable:
             try:
                 notice = TRASH_TYPES[row["type"]][2](row["id"], request.user, permanently=permanently)
-                if row["type"] == "video_version" and notice:
-                    final_notice = notice
+                if row["type"] in {"image_version", "video_version"} and notice and notice not in notices:
+                    notices.append(notice)
             except (ObjectDoesNotExist, PermissionDenied, ValidationError):
                 failures += 1
         response = panel(
@@ -347,7 +347,7 @@ def action(request):
             message=(
                 "Items were permanently deleted."
                 if permanently
-                else f"Items restored without starting publication. {final_notice}".strip()
+                else " ".join(["Items restored without starting publication.", *notices])
             )
             if failures < len(manageable)
             else "",
@@ -370,7 +370,7 @@ def action(request):
     except ValidationError as exc:
         return panel(request, error=" ".join(exc.messages))
     restored = "Restored. Publication will not start automatically."
-    if kind == "video_version" and notice:
+    if kind in {"image_version", "video_version"} and notice:
         restored = f"{restored} {notice}"
     response = panel(
         request,

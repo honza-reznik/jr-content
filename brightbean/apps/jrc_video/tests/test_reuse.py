@@ -35,6 +35,7 @@ class FakeFreeFrame:
         self.calls = []
         self.fail = None
         self.numbers = {}
+        self.missing_assets = set()
 
     def __call__(self, user):
         fake = self
@@ -45,6 +46,8 @@ class FakeFreeFrame:
                 if fake.fail:
                     raise FreeFrameError("fail", status_code=fake.fail)
                 asset = payload.get("asset_id") or str(uuid.uuid4())
+                if asset in fake.missing_assets:
+                    raise FreeFrameError("Missing video", status_code=404)
                 fake.numbers[asset] = fake.numbers.get(asset, 0) + 1
                 return {
                     "asset_id": asset,
@@ -175,6 +178,22 @@ def test_output_with_video_gets_the_next_version_of_its_own_asset(client, ff, wo
     assert VideoAsset.objects.filter(platform_post=world["shorts"]).count() == 1
     assert second.json()["comments_copied"] == 4
     assert VideoVersion.objects.get(pk=second.json()["version"]).comments_copied == 4
+
+
+def test_copy_refills_preserved_empty_video_card_when_its_remote_asset_is_gone(client, ff, workspace, user, world):
+    client.force_login(user)
+    asset = VideoAsset.objects.create(platform_post=world["shorts"], ff_asset_id=uuid.uuid4(), keep_when_empty=True)
+    item = asset.content_item
+    asset_id = str(asset.ff_asset_id)
+    ff.missing_assets.add(asset_id)
+
+    response = use(client, workspace, world)
+
+    assert response.status_code == 200, response.content
+    copied = VideoVersion.objects.get(pk=response.json()["version"])
+    assert copied.video.content_item == item
+    assert copied.video_id == asset.pk
+    assert str(copied.video.ff_asset_id) != asset_id
 
 
 def test_branches_evolve_separately(client, ff, workspace, user, world):

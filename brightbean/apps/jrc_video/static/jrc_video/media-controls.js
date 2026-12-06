@@ -163,5 +163,39 @@
     });
   }
 
-  window.jrcMedia = {bindDrop, bindMenus, rename, errorText};
+  function contentURL(root, {item, version, output = root.dataset.selectedOutput} = {}) {
+    const url = new URL(location.href);
+    url.searchParams.set("tab", "content");
+    url.searchParams.set("output", output);
+    if (item) url.searchParams.set("item", item);
+    else if (item === null || output !== root.dataset.selectedOutput) url.searchParams.delete("item");
+    if (version) url.searchParams.set("version", version);
+    else if (version === null || item !== undefined || output !== root.dataset.selectedOutput) url.searchParams.delete("version");
+    url.hash = "";
+    return url;
+  }
+
+  function refreshContent(root, url = contentURL(root), {beforeSwap, ...options} = {}) {
+    if (!root.isConnected) return false;
+    return window.jrcTabs.refresh(url, {
+      ...options,
+      beforeSwap: () => root.isConnected && (!beforeSwap || beforeSwap()),
+    });
+  }
+
+  function actionNotice({message, notice, undo} = {}, trashed = false) {
+    const page = location.pathname;
+    const changedTrash = restored => document.body.dispatchEvent(new CustomEvent("jrc:trash-changed", {
+      bubbles: true, detail: {type: "media", restored},
+    }));
+    if (trashed) changedTrash();
+    const actions = undo ? [window.jrcUI.trashUndo(undo, title => {
+      window.jrcUI.toast({title, tone: "success"});
+      if (location.pathname === page) changedTrash(true);
+    })] : [];
+    if (message) window.jrcUI.toast({title: message, tone: "success", actions});
+    if (notice) window.jrcUI.toast({title: notice, tone: "info"});
+  }
+
+  window.jrcMedia = {bindDrop, bindMenus, rename, errorText, contentURL, refreshContent, actionNotice};
 })();

@@ -5,7 +5,7 @@ const { readFileSync } = require('node:fs');
 const assert = require('node:assert/strict');
 const source = readFileSync('/workspace/brightbean/apps/jrc_production/static/jrc_production/content-tabs.js', 'utf8');
 const base = 'http://jrc-proxy:8080/content/';
-const tabs = ['concept', 'script', 'shotlist', 'caption', 'video', 'approval', 'publish', 'history'];
+const tabs = ['concept', 'script', 'shotlist', 'caption', 'video', 'content', 'approval', 'publish', 'history'];
 (async () => {
     const browser = await chromium.launch({headless: true});
     const page = await browser.newPage();
@@ -26,8 +26,9 @@ const tabs = ['concept', 'script', 'shotlist', 'caption', 'video', 'approval', '
                 await new Promise(resolve => { release = resolve; });
             }
             const json = ['concept', 'script'].includes(tab) ? `<div id="script-panel" data-url="${base}${tab}/"></div>` : '';
+            const carousel = tab === 'content' ? '<div data-carousel></div>' : '';
             return route.fulfill({headers: {'X-JRC-Tab': tab}, contentType: 'text/html',
-                body: `<section data-tab="${tab}">${tab} revision ${current}${json}</section>`});
+                body: `<section data-tab="${tab}">${tab} revision ${current}${json}${carousel}</section>`});
         }
         if (url.pathname !== '/content/') {
             reads.push(url.pathname);
@@ -115,6 +116,31 @@ const tabs = ['concept', 'script', 'shotlist', 'caption', 'video', 'approval', '
         await page.evaluate(() => window.jrcTabs.preload());
         assert(reads.length > beforeHtmx);
         console.log('PASS: cancelled and in-flight HTMX writes preserve the idle window');
+
+        const undoMedia = () => page.evaluate(() => document.body.dispatchEvent(new CustomEvent('jrc:trash-changed', {
+            bubbles: true, detail: {type: 'media', restored: true},
+        })));
+        const waitRevision = (tab, version) => page.getByText(`${tab} revision ${version}`, {exact: true}).waitFor();
+        await page.locator('[data-tab-link=approval]').click();
+        await waitRevision('approval', 6);
+        revision = 7;
+        await undoMedia();
+        await waitRevision('approval', 7);
+        await page.locator('[data-tab-link=content]').click();
+        await waitRevision('content', 7);
+        await page.locator('[data-carousel]').evaluate(root => { root.jrcMediaBusy = () => true; });
+        const readsWhileBusy = reads.length;
+        revision = 8;
+        await undoMedia();
+        await page.clock.runFor(500);
+        assert.match(await text(), /content revision 7/);
+        assert.equal(reads.length, readsWhileBusy);
+        await page.locator('[data-carousel]').evaluate(root => {
+            root.jrcMediaBusy = () => false;
+            root.dispatchEvent(new CustomEvent('jrc:media-idle', {bubbles: true}));
+        });
+        await waitRevision('content', 8);
+        console.log('PASS: media Undo refreshes Approval and waits for active Content uploads');
         assert.deepEqual(errors, []);
     } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exit(1); });

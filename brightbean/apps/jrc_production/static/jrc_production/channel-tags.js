@@ -278,9 +278,8 @@
             document.dispatchEvent(new CustomEvent("jrc:target-date", { detail: result.target_date_html }));
             window.htmx?.process(box);
             updateTrashCount(result.trash_count);
-            // A text version changes the Trash count, but its editor already has the fresh
-            // snapshot. Reloading that panel here would race Undo and discard its new state.
-            if (event.detail?.type !== "version") window.jrcTabs?.reload();
+            // Version editors and Content refresh their own panel after a Trash action.
+            if (!["version", "media"].includes(event.detail?.type)) window.jrcTabs?.reload();
         } catch { say("Reload the detail to see the restored output.", true); }
     });
 })();

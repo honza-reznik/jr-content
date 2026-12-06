@@ -41,9 +41,9 @@ def output(setup):
     return output
 
 
-def image(name="photo.png", color="red"):
+def image(name="photo.png", color="red", size=(24, 18)):
     stream = io.BytesIO()
-    Image.new("RGB", (24, 18), color).save(stream, "PNG")
+    Image.new("RGB", size, color).save(stream, "PNG")
     return SimpleUploadedFile(name, stream.getvalue(), content_type="image/png")
 
 
@@ -203,10 +203,10 @@ def test_reorder_trash_restore_and_approval_return(client, output, setup, user):
     response = client.post(
         action_url(setup, output), {"action": "reorder", "order": order}, HTTP_ACCEPT="application/json"
     )
-    assert response.status_code == 204
+    assert response.status_code == 200
     detail = reverse("jrc_production:content_detail", args=[setup.workspace_id, setup.pk])
     notice = b"goes back to review for approval because the carousel order changed."
-    assert notice in client.get(detail + "?tab=content").content
+    assert notice.decode() in response.json()["notice"]
     assert list(carousel.items(output).values_list("pk", flat=True)) == [b.item_id, a.item_id]
     output.refresh_from_db()
     assert output.status == "pending_review"
@@ -482,6 +482,7 @@ def test_image_direct_download_idor_csrf_and_original_gateway(client, output, se
         _authorized(viewer, a.image.name)
     # A viewer may see the bounded preview, without receiving the original key's access.
     _authorized(viewer, a.small_image.name)
+    _authorized(viewer, a.preview_image.name)
     csrf = Client(enforce_csrf_checks=True)
     csrf.force_login(user)
     assert csrf.post(action_url(setup, output), {"action": "image", "image": image()}).status_code == 403
@@ -491,6 +492,8 @@ def test_image_direct_download_idor_csrf_and_original_gateway(client, output, se
     WorkspaceMembership.objects.filter(user=outsider).delete()
     client.force_login(outsider)
     assert client.get(address).status_code == 404
+    with pytest.raises(Http404):
+        _authorized(outsider, a.preview_image.name)
     assert client.post(action_url(setup, output), {"action": "trash", "item": a.item_id}).status_code == 404
 
 
@@ -625,7 +628,7 @@ def test_image_version_trash_hides_comments_and_restores_original_version(client
     assert first.item.final_image_id == third.pk
 
 
-def test_video_version_trash_obeys_roles_and_last_version_rule(client, output, setup, user):
+def test_video_version_trash_obeys_roles_and_preserves_empty_item(client, output, setup, user):
     from apps.jrc_video.presentation import content_outputs
 
     def content_item(membership=None):
@@ -663,18 +666,20 @@ def test_video_version_trash_obeys_roles_and_last_version_rule(client, output, s
     assert asset.final_version_id is None
     assert list(asset.versions.all()) == [first]
     only = post_json(client, endpoint(first.pk), {"action": "trash"})
-    assert only.status_code == 409
-    assert (
-        only.json()["error"]
-        == "Cannot be done: this is the only version of the item. Move the whole item to Trash instead."
-    )
+    assert only.status_code == 200
+    assert not asset.versions.exists()
+    assert ContentItem.objects.filter(pk=asset.content_item.pk, trashed_at__isnull=True).exists()
     assert client.get(url("transcript", setup.workspace, setup, ("version_id", second.pk))).status_code == 404
 
     client.force_login(user)
     detail = reverse("jrc_production:content_detail", args=[setup.workspace_id, setup.pk])
     assert b"Uploaded video v2" in client.get(detail, {"tab": "history"}).content
+    empty = client.get(detail, {"tab": "content", "output": output.pk, "item": asset.content_item.pk}).content
+    assert b"data-video-upload" in empty
 
     client.force_login(actor)
+    last_undo = only.json()["undo"]
+    assert post_json(client, last_undo["url"], {"token": last_undo["token"]}).status_code == 200
     undo = response.json()["undo"]
     restored = post_json(client, undo["url"], {"token": undo["token"]})
     assert restored.status_code == 200
@@ -706,7 +711,7 @@ def test_video_version_trash_obeys_roles_and_last_version_rule(client, output, s
     assert item["number"] == 1  # v1 made latest; v2 is the final
 
 
-def test_content_names_scope_and_image_version_guard(client, output, setup, user):
+def test_content_names_scope_and_last_image_trash_restore(client, output, setup, user):
     first = carousel.upload_image(setup, output, user, image())
     asset = VideoAsset.objects.create(platform_post=output, ff_asset_id=uuid.uuid4())
     video = VideoVersion.objects.create(video=asset, number=1, ff_version_id=uuid.uuid4(), status="ready")
@@ -733,15 +738,146 @@ def test_content_names_scope_and_image_version_guard(client, output, setup, user
         == 204
     )
     assert post_json(client, video_url, {"action": "rename", "name": "Cut"}).status_code == 200
-    rejected = client.post(item_url, {"action": "trash_version", "version": first.pk}, **headers)
-    assert rejected.status_code == 400
-    assert rejected.json()["error"].startswith("Cannot be done: this is the only version")
+    trashed = client.post(item_url, {"action": "trash_version", "version": first.pk}, **headers)
+    assert trashed.status_code == 200
+    assert not ImageVersion.objects.filter(pk=first.pk).exists()
+    first.item.refresh_from_db()
+    assert first.item.trashed_at is None and first.item.final_image_id is None
+    panel = client.get(trashed.json()["url"], HTTP_X_JRC_TAB="1")
+    assert b"data-image-pick" in panel.content and b'class="jrc-image-preview"' not in panel.content
+    undo = trashed.json()["undo"]
+    assert post_json(client, undo["url"], {"token": undo["token"]}).status_code == 200
+    first.item.refresh_from_db()
+    assert first.item.final_image_id == first.pk
     first.refresh_from_db()
     video.refresh_from_db()
     assert (first.item.name, first.name, video.name) == ("Cover", "Retouched", "Cut")
     assert post_json(client, video_url, {"action": "rename", "name": ""}).status_code == 200
     video.refresh_from_db()
     assert video.name == ""
+
+
+def test_undo_restoring_the_last_image_returns_approved_output_to_review(client, output, setup, user):
+    setup.workspace.approval_workflow_mode = "required_internal"
+    setup.workspace.save(update_fields=["approval_workflow_mode"])
+    version = carousel.upload_image(setup, output, user, image())
+    client.force_login(user)
+    response = client.post(
+        action_url(setup, output),
+        {"action": "trash_version", "version": version.pk},
+        HTTP_ACCEPT="application/json",
+    )
+    undo = response.json()["undo"]
+    PlatformPost.objects.filter(pk=output.pk).update(status="approved")
+
+    restored = post_json(client, undo["url"], {"token": undo["token"]})
+
+    assert restored.status_code == 200
+    assert "goes back to review for approval because the image changed." in restored.json()["message"]
+    output.refresh_from_db()
+    assert output.status == "pending_review"
+    version.item.refresh_from_db()
+    assert version.item.final_image_id == version.pk
+
+
+@pytest.mark.parametrize("purge_before_upload", [True, False])
+def test_discard_replacement_preserves_the_original_video_card(client, ff, output, setup, user, purge_before_upload):
+    from apps.jrc_video.version_actions import change_version, manage_media_version
+
+    client.force_login(user)
+    original = start(client, setup.workspace, setup).json()
+    version = VideoVersion.objects.get(pk=original["version"])
+    version.status = "ready"
+    version.save(update_fields=["status"])
+    asset = version.video
+    item = asset.content_item
+    item.name, item.position = "Garden", 3
+    item.save(update_fields=["name", "position"])
+    ff_asset = str(asset.ff_asset_id)
+    change_version(setup, user, "video_version", version.pk, "trash")
+
+    def purge():
+        manage_media_version("video_version", version.pk, user, permanently=True)
+        ff.versions[ff_asset] = [entry for entry in ff.versions[ff_asset] if entry["id"] != str(version.ff_version_id)]
+
+    channel = f"item:{item.pk}"
+    if purge_before_upload:
+        purge()
+    replacement = start(client, setup.workspace, setup, channel=channel).json()
+    if not purge_before_upload:
+        purge()
+    ff.abort_removes_empty_asset = True
+    response = post_json(
+        client,
+        url("upload_abort", setup.workspace, setup, ("version_id", replacement["version"])),
+        {"s3_key": replacement["s3_key"], "upload_id": replacement["upload_id"]},
+    )
+    assert response.status_code == 200 and response.json() == {"discarded": True}
+    item.refresh_from_db()
+    assert (item.name, item.position, item.video_id) == ("Garden", 3, asset.pk)
+    assert not VideoVersion.all_objects.filter(video=asset).exists()
+
+    retry = start(client, setup.workspace, setup, channel=channel)
+    assert retry.status_code == 200, retry.content
+    assert retry.json()["item"] == original["item"]
+    asset.refresh_from_db()
+    assert str(asset.ff_asset_id) != ff_asset
+
+
+def test_content_image_preview_sizes_and_background_backfill(client, output, setup, user, monkeypatch):
+    from apps.jrc_storage import views as storage
+    from apps.jrc_video.tasks import render_content_image_preview
+
+    version = carousel.upload_image(setup, output, user, image(size=(2100, 1050)))
+    small, large = version.small_image.name, version.preview_image.name
+    with version.small_image.open("rb") as file, Image.open(file) as preview:
+        assert preview.size == (480, 240)
+    with version.preview_image.open("rb") as file, Image.open(file) as preview:
+        assert preview.size == (1600, 800)
+    client.force_login(user)
+    detail = reverse("jrc_production:content_detail", args=[setup.workspace_id, setup.pk])
+    panel = client.get(detail, {"tab": "content", "output": output.pk}, HTTP_X_JRC_TAB="1")
+    assert b"?preview=small 1x, " in panel.content and b'?preview=1 2x"' in panel.content
+
+    from django.http import HttpResponse
+
+    monkeypatch.setattr(storage, "stored_file", lambda request, key, **kwargs: HttpResponse(key))
+    address = url("image_file", setup.workspace, setup, ("version_id", version.pk))
+    assert client.get(address, {"preview": "small"}).content.decode() == small
+    assert client.get(address, {"preview": "1"}).content.decode() == large
+    version.preview_image.delete()
+    legacy = client.get(address, {"preview": "1"})
+    assert legacy.content.decode() == small
+    assert "no-store" in legacy["Cache-Control"]
+    render_content_image_preview.now(str(version.pk))
+    version.refresh_from_db()
+    with version.preview_image.open("rb") as file, Image.open(file) as preview:
+        assert preview.size == (1600, 800)
+    render_content_image_preview.now(str(version.pk))
+    assert client.get(address, {"preview": "1"}).content.decode() == version.preview_image.name
+
+
+def test_permanent_image_delete_removes_a_preview_created_after_loading_the_row(
+    output,
+    setup,
+    user,
+    django_capture_on_commit_callbacks,
+):
+    from apps.jrc_video.tasks import render_content_image_preview
+
+    version = carousel.upload_image(setup, output, user, image())
+    version.preview_image.delete()
+    stale = ImageVersion.objects.get(pk=version.pk)
+    render_content_image_preview.now(str(version.pk))
+    version.refresh_from_db()
+    paths = [field.name for field in (version.image, version.small_image, version.preview_image)]
+    storage = version.image.storage
+    assert all(storage.exists(path) for path in paths)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        stale.delete()
+
+    assert not any(storage.exists(path) for path in paths)
 
 
 def test_refused_image_menu_action_keeps_version_and_shows_reason(client, output, setup, user):
