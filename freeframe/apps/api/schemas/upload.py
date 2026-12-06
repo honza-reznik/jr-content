@@ -141,6 +141,7 @@ class InitiateUploadRequest(BaseModel):
     asset_id: uuid.UUID | None = None
     folder_id: uuid.UUID | None = None
     jrc_pending_creation: bool = False
+    background_job_id: uuid.UUID | None = None
 
 class InitiateUploadResponse(BaseModel):
     upload_id: str
@@ -148,6 +149,7 @@ class InitiateUploadResponse(BaseModel):
     asset_id: uuid.UUID
     version_id: uuid.UUID
     chunk_size_bytes: int = CHUNK_SIZE_BYTES
+    version_number: int | None = None
 
 class PresignPartRequest(BaseModel):
     s3_key: str

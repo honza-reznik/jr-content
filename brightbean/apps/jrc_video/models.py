@@ -10,6 +10,23 @@ class VideoProject(models.Model):
     synced_at = models.DateTimeField()
 
 
+class ContentUpload(models.Model):
+    """Receipt shared by the pages that can take over one browser upload."""
+
+    job_id = models.UUIDField()
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    post = models.ForeignKey("composer.Post", on_delete=models.CASCADE)
+    video = models.JSONField(default=dict, blank=True)
+    result = models.JSONField(default=dict, blank=True)
+    cancelled = models.BooleanField(default=False)
+    updated_at = models.DateTimeField(auto_now=True, db_index=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["post", "user", "job_id"], name="jrc_content_upload_job"),
+        ]
+
+
 class VideoAccount(models.Model):
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, primary_key=True)
     ff_user_id = models.UUIDField(unique=True)

@@ -21,6 +21,7 @@ from fastapi import BackgroundTasks, HTTPException
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+import apps.api.routers.assets as assets_module
 import apps.api.routers.folders as folders_module
 import apps.api.routers.upload as upload_module
 import apps.api.tasks.cleanup_tasks as cleanup
@@ -29,7 +30,7 @@ from apps.api.models.asset import (
 )
 from apps.api.models.project import Project, ProjectMember, ProjectRole, ProjectType
 from apps.api.models.user import User
-from apps.api.schemas.upload import AbortUploadRequest
+from apps.api.schemas.upload import AbortUploadRequest, InitiateUploadRequest
 
 MB = 1024 * 1024
 
@@ -140,6 +141,67 @@ def test_a_discard_is_not_recorded_as_a_failure(db, storage):
     _abort(db, owner, version)
 
     assert _committed(db, AssetVersion, version.id).processing_status == ProcessingStatus.uploading
+
+
+@pytest.mark.parametrize("existing_asset", [False, True])
+def test_background_start_replays_the_same_committed_version(db, monkeypatch, existing_asset):
+    owner, project, asset, _ = _seed(db, statuses=(ProcessingStatus.ready,))
+    owner.jrc_managed = True
+    db.commit()
+    body = InitiateUploadRequest(
+        project_id=project.id, asset_name="Background upload", original_filename="clip.mp4",
+        mime_type="video/mp4", file_size_bytes=23 * MB, background_job_id=uuid.uuid4(),
+    )
+    started_keys = []
+
+    def create_part(key, _mime):
+        started_keys.append(key)
+        return "multipart"
+
+    if existing_asset:
+        monkeypatch.setattr(assets_module, "create_multipart_upload", create_part)
+
+        def start():
+            return assets_module.initiate_new_version(asset.id, body, db, owner)
+    else:
+        monkeypatch.setattr(upload_module, "create_multipart_upload", create_part)
+
+        def start():
+            return upload_module.initiate_upload(body, db, owner)
+
+    first = start()
+    db.rollback()
+    assert start() == first
+    assert started_keys == [first.s3_key]
+    assert first.version_number == (2 if existing_asset else 1)
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_background_cancel_fences_start_and_discards_only_its_own_upload(db, storage, monkeypatch, started):
+    owner, project, _, _ = _seed(db, statuses=(ProcessingStatus.ready,))
+    outsider = _user(db)
+    owner.jrc_managed = outsider.jrc_managed = True
+    db.commit()
+    body = InitiateUploadRequest(
+        project_id=project.id, asset_name="Background upload", original_filename="clip.mp4",
+        mime_type="video/mp4", file_size_bytes=23 * MB, background_job_id=uuid.uuid4(),
+    )
+    monkeypatch.setattr(upload_module, "create_multipart_upload", lambda *_: "multipart")
+    if started:
+        upload = upload_module.initiate_upload(body, db, owner)
+
+    with pytest.raises(HTTPException) as exc:
+        upload_module.cancel_background_start(project.id, body.background_job_id, BackgroundTasks(), db, outsider)
+    assert exc.value.status_code == 403
+    assert upload_module.cancel_background_start(
+        project.id, body.background_job_id, BackgroundTasks(), db, owner
+    ) == {"discarded": True}
+    if started:
+        assert _committed(db, AssetVersion, upload.version_id).deleted_at is not None
+        assert (upload.s3_key, upload.upload_id) in storage["aborted"]
+    with pytest.raises(HTTPException) as exc:
+        upload_module.initiate_upload(body, db, owner)
+    assert exc.value.status_code == 409
 
 
 def test_an_asset_with_another_live_version_stays(db, storage):

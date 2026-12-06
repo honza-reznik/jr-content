@@ -956,3 +956,27 @@ def test_content_item_shows_the_newest_finished_video_version_from_one_query(out
     assert video["number"] == 2
     version_reads = [q["sql"] for q in queries.captured_queries if 'FROM "jrc_video_videoversion"' in q["sql"]]
     assert len(version_reads) == 1
+
+
+@pytest.mark.parametrize("operation", ["image", "thumbnail"])
+def test_background_image_and_thumbnail_replay_returns_same_version(client, setup, output, user, operation):
+    from apps.jrc_thumbnails.models import ChannelThumbnail
+    from apps.jrc_video.tests.test_upload import background_url
+    from apps.notifications.models import EventType, Notification
+
+    client.force_login(user)
+    address = background_url(setup, uuid.uuid4(), operation)
+    headers = {"X-JRC-Upload-User": str(user.pk)}
+
+    def submit():
+        return client.post(address, {"image": image(), "output": str(output.pk)}, headers=headers)
+
+    response = submit()
+    assert response.status_code == 200, response.content
+    assert submit().json() == response.json()
+    model = ImageVersion if operation == "image" else ChannelThumbnail
+    assert model.objects.count() == 1
+    assert str(model.objects.get().pk) in response.json()["url"]
+    assert (
+        Notification.objects.get(event_type=EventType.CONTENT_UPLOAD_FINISHED).safe_action_url == response.json()["url"]
+    )

@@ -27,6 +27,7 @@ class EventType(models.TextChoices):
     CONTENT_CAPTION_VERSION = "content_caption_version", "New caption version"
     CONTENT_CLIENT_COMMENT = "content_client_comment", "New client comment"
     CONTENT_VIDEO_VERSION = "content_video_version", "New video version"
+    CONTENT_UPLOAD_FINISHED = "content_upload_finished", "Content upload finished"
 
 
 class Channel(models.TextChoices):
