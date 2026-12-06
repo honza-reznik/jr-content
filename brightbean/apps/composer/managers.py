@@ -50,7 +50,9 @@ def prefetch_labeled_outputs():
 
     return Prefetch(
         "platform_posts",
-        queryset=with_output_siblings(PlatformPost.objects.select_related("social_account__jrc_channel", "jrc_publication")),
+        queryset=with_output_siblings(
+            PlatformPost.objects.select_related("social_account__jrc_channel", "jrc_publication")
+        ),
     )
 
 

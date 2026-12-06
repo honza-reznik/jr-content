@@ -1538,7 +1538,7 @@ def save_post(request, workspace_id, post_id=None):
         propagate_qs = post.platform_posts.exclude(status__in=PlatformPost.PROTECTED_STATUSES)
         if target_only is not None:
             propagate_qs = propagate_qs.filter(id__in=target_only)
-        propagate_qs.update(scheduled_at=propagate_dt)
+        propagate_qs.exclude(scheduled_at=propagate_dt).update(scheduled_at=propagate_dt, manual_schedule_for=None)
         if returned:
             sync_post_scheduled_at(post)
     record_title_change(post, _orig_title, request.user)

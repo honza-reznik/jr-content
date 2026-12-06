@@ -326,7 +326,13 @@ def cross_workspace_calendar(request):
 
     base_pps = (
         PlatformPost.objects.filter(post__workspace__in=filtered_workspaces)
-        .select_related("post__workspace", "post__author", "social_account__jrc_channel", "jrc_publication")
+        .select_related(
+            "post__workspace",
+            "post__author",
+            "social_account__jrc_channel",
+            "jrc_publication",
+            "manual_schedule_recorded_by",
+        )
         .prefetch_related("post__media_attachments__media_asset")
         .annotate(effective_at=calendar_output_date_expression())
     )

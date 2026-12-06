@@ -566,3 +566,17 @@ def test_reuses_live_numbers_and_disambiguates_restored_reel(workspace, user):
     first.refresh_from_db()
     assert first.display_name == "Reel 1 (Restored)"
     assert replacement.display_name == "Reel 1"
+
+
+def test_restore_disambiguates_a_name_already_shared_by_other_formats(workspace, user):
+    account = create_manual_channel(workspace, "instagram", "Studio")
+    post = create_content(workspace, "Names", user)
+    removed, first, second = [add_content_channel(post, account.pk, user) for _ in range(3)]
+    for output in (removed, first, second):
+        rename_output(post, output.pk, user, "Teaser")
+    trash_output(removed, user)
+
+    manage_output_trash(removed.pk, user)
+
+    removed.refresh_from_db()
+    assert removed.display_name == "Teaser (Restored)"

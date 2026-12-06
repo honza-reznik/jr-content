@@ -129,8 +129,9 @@
 @media (max-width:639px) {
     .formats-table th, .formats-table td { padding:.375rem .125rem; }
     .channel-tag-name { column-gap:.2rem; padding-inline:.25rem; }
-    .format-icon-column { width:7.5%; }
-    .format-date-column { width:25%; }
+    .channel-tag-rename summary { min-width:22px; }
+    .format-icon-column { width:7%; }
+    .format-date-column { width:28%; }
     .format-date, .format-menu { font-size:.75rem; }
     .format-menu { position:fixed; inset:auto 1rem 1rem; width:auto; }
     .channel-tag-date form { inset:auto 1rem 1rem; width:auto; }

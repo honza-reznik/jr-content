@@ -71,7 +71,8 @@ def test_calendar_moves_only_the_chosen_editing_output(client, workspace, user, 
     sibling.refresh_from_db()
     post.refresh_from_db()
     assert reel.status == sibling.status == "draft"
-    assert sibling.scheduled_at is None and post.proposed_publish_at == source
+    assert sibling.scheduled_at is None and sibling.proposed_publish_at == source
+    assert post.proposed_publish_at is None
 
     page = client.get(calendar, {"mode": "calendar", "view": "day", "date": date(2035, 5, 10), "tz": tz.key})
     assert str(reel.pk) in page.content.decode()
@@ -337,7 +338,7 @@ def test_team_with_schedule_rights_can_schedule_output_with_fixed_proposal(
     )
     WorkspaceMembership.objects.create(workspace=workspace, user=actor, workspace_role="editor", custom_role=custom)
     reel.status = status
-    reel.proposed_publish_at = datetime(2035, 5, 8, 9, tzinfo=ZoneInfo(workspace.effective_timezone))
+    reel.proposed_publish_at = datetime(2035, 5, 8, 9, 0, 15, tzinfo=ZoneInfo(workspace.effective_timezone))
     reel.save(update_fields=["status", "proposed_publish_at"])
     client.force_login(actor)
 
@@ -346,7 +347,7 @@ def test_team_with_schedule_rights_can_schedule_output_with_fixed_proposal(
 
     assert page.status_code == 200
     channel = page.context["publish_channels"][0]
-    assert channel["date_action"] == "set_date"
+    assert not channel["date_action"] and channel["can_confirm_manual"]
     assert b'value="set_date"' in page.content
     assert b'value="change_proposed_output_date"' not in page.content
     original_date = reel.proposed_publish_at
@@ -393,6 +394,9 @@ def test_move_and_undo_a_committed_output_leave_the_siblings_own_date(
     new = datetime(2035, 5, 10, 9, tzinfo=ZoneInfo("UTC"))
     reel.scheduled_at = old
     reel.status = "scheduled"
+    reel.manual_schedule_for = old
+    reel.manual_schedule_recorded_at = timezone.now()
+    reel.manual_schedule_recorded_by = user
     reel.save()
     sibling.status = status
     if has_stale_proposal:
@@ -409,6 +413,7 @@ def test_move_and_undo_a_committed_output_leave_the_siblings_own_date(
     assert response.status_code == 200
     reel.refresh_from_db()
     assert reel.scheduled_at == new and reel.status == "scheduled"
+    assert not reel.manually_scheduled
     third = add_platform_post(post, create_manual_channel(workspace, "custom", "Third"))
     undone = client.post(url, {**fields, "action": "undo_date", "token": response.json()["undo"]})
     assert undone.status_code == 200
@@ -416,6 +421,7 @@ def test_move_and_undo_a_committed_output_leave_the_siblings_own_date(
     sibling.refresh_from_db()
     post.refresh_from_db()
     assert reel.scheduled_at == old and post.scheduled_at == old and post.proposed_publish_at == target
+    assert reel.manually_scheduled and reel.manual_schedule_recorded_by == user
     assert sibling.status == status and sibling.scheduled_at is None
     assert sibling.proposed_publish_at == (old + timedelta(days=1) if has_stale_proposal else None)
     assert third.publication_timing.at is None
@@ -517,7 +523,7 @@ def test_a_date_change_leaves_the_date_of_an_output_in_trash(client, workspace, 
     post.refresh_from_db()
     reel.refresh_from_db()
     if change == "header":
-        assert post.proposed_publish_at == new and reel.publication_timing.at is None
+        assert post.proposed_publish_at is None and reel.proposed_publish_at == new
     elif change == "scheduled_calendar":
         assert post.scheduled_at == new and post.proposed_publish_at is None and reel.scheduled_at == new
     else:

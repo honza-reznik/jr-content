@@ -107,8 +107,12 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                         <summary class="cursor-pointer text-sm text-accent-700 underline">{% if item.published %}Correct publication date{% else %}Publication date{% endif %}</summary>
                         <form method="post" action="{{ detail_tab_query }}" class="mt-3 max-w-sm space-y-3">
                             {% csrf_token %}<input type="hidden" name="platform_post" value="{{ item.variant.pk }}"><input type="hidden" name="date_revision" value="{{ item.date_revision }}">
+                            {% if item.date_action or not item.scheduled_at %}
                             <label for="{{ item.date_form.scheduled_at.id_for_label }}" class="block text-sm font-medium">Publication date and time ({{ workspace.effective_timezone }})</label>
                             {{ item.date_form.scheduled_at }}
+                            {% else %}
+                            <input type="hidden" name="scheduled_at" value="{{ item.scheduled_at.isoformat }}">
+                            {% endif %}
                             {% for error in item.date_form.scheduled_at.errors %}<p role="alert" class="text-sm text-red-700">{{ error }}</p>{% endfor %}
                             {% if item.can_confirm_manual %}<p class="text-xs text-stone-600">Schedule this format on the social platform first, then confirm the date and time here.</p>{% endif %}
                             {% if item.date_action %}<button name="action" value="{{ item.date_action }}" class="detail-button">{% if item.date_action == 'propose_output_date' or item.date.state == 'proposed' or item.date.state == 'scheduled_manually' %}Save proposal{% else %}Save date{% endif %}</button>{% endif %}
@@ -116,7 +120,7 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                         </form>
                     </details>
                     {% endif %}
-                    {% if item.schedule_blocker %}<p class="mt-2 text-sm text-stone-500" data-schedule-blocker>{{ item.schedule_blocker }}</p>{% endif %}
+                    {% if item.schedule_blocker %}<p class="mt-2 text-sm text-stone-500" data-schedule-blocker>To confirm manual scheduling: {{ item.schedule_blocker }}</p>{% endif %}
                     {% if item.posting_queues %}
                     <details class="mt-3">
                         <summary class="cursor-pointer text-sm text-accent-700 underline">Use a posting slot</summary>
@@ -165,6 +169,7 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                     </section>
                     {% channel_thumbnail item.variant "publish" item.label %}
                     {% if item.published %}
+                        {% if item.manual_publication %}<p class="mt-4 text-sm text-stone-600">Published manually by {{ item.manual_publication.published_by.display_name|default:'Former member' }}.</p>{% endif %}
                         {% if item.publication_url %}<a href="{{ item.publication_url }}" target="_blank" rel="noopener noreferrer" class="mt-4 inline-block break-all text-sm text-accent-700 underline">View published post</a>{% endif %}
                     {% elif item.can_mark %}
                     <form method="post" action="{% url 'jrc_production:mark_published' workspace_id=workspace.id post_id=post.id %}" class="mt-5 border-t border-stone-100 pt-4" data-confirm-publication="{{ item.label }}">

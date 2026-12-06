@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q, QuerySet
+from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q, QuerySet, Subquery
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
@@ -150,7 +150,7 @@ def _get_filtered_posts(workspace, request):
         .prefetch_related(
             Prefetch(
                 "platform_posts",
-                queryset=_enabled_platform_posts().select_related("social_account"),
+                queryset=_enabled_platform_posts(),
             ),
             "media_attachments__media_asset",
         )
@@ -207,19 +207,29 @@ def _get_filtered_posts(workspace, request):
     # Date range
     start_date = request.GET.get("start_date")
     end_date = request.GET.get("end_date")
-    if start_date:
-        qs = qs.filter(scheduled_at__date__gte=_parse_date(start_date))
-    if end_date:
-        qs = qs.filter(scheduled_at__date__lte=_parse_date(end_date))
+    if start_date or end_date:
+        outputs = _dated_outputs_of_post()
+        if start_date:
+            outputs = outputs.filter(effective_at__date__gte=_parse_date(start_date))
+        if end_date:
+            outputs = outputs.filter(effective_at__date__lte=_parse_date(end_date))
+        qs = qs.filter(Exists(outputs))
 
     return qs
+
+
+def _dated_outputs_of_post():
+    return (
+        PlatformPost.objects.filter(post_id=OuterRef("pk"), social_account__jrc_channel__is_enabled=True)
+        .annotate(effective_at=calendar_output_date_expression())
+        .filter(effective_at__isnull=False)
+    )
 
 
 def _get_filtered_platform_posts(workspace, request):
     """Return a PlatformPost queryset filtered by calendar query params.
 
-    A manually published row uses its actual date. Other rows use their
-    planning dates, including eligible inherited dates from the parent.
+    A published row uses its actual date. Other rows use their own planning dates.
     """
     qs = (
         _enabled_platform_posts()
@@ -1279,7 +1289,12 @@ def _list_view(request, workspace, target_date, context):
     """Render list/table view of posts."""
     from apps.jrc_production.output_dates import content_output_dates
 
-    posts = list(_get_filtered_posts(workspace, request).order_by("-scheduled_at", "-created_at")[:200])
+    first_date = _dated_outputs_of_post().order_by("effective_at").values("effective_at")[:1]
+    posts = list(
+        _get_filtered_posts(workspace, request)
+        .alias(first_output_date=Subquery(first_date))
+        .order_by(F("first_output_date").desc(nulls_last=True), "-created_at")[:200]
+    )
     for post in posts:
         post.pipeline_stage, post.pipeline_stage_label = _stage_for_calendar(post)
         post.output_dates = content_output_dates(post)

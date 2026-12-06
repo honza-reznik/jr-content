@@ -229,12 +229,15 @@ def change_output_dates_to(changes):
             save_publication_date(output, new_dt, recorded_at=new_dt)
             continue
         committed = output.scheduled_at is not None or output.status == PlatformPost.Status.SCHEDULED
+        fields = ["scheduled_at", "proposed_publish_at", "updated_at"]
         if committed:
+            if new_dt != output.scheduled_at:
+                output.manual_schedule_for = None
+                fields.append("manual_schedule_for")
             output.scheduled_at = new_dt
             queue_entries_of(output).update(assigned_slot_datetime=new_dt)
             changed_plans[output.post_id] = output.post
         output.proposed_publish_at = None if committed else new_dt
-        fields = ["scheduled_at", "proposed_publish_at", "updated_at"]
         if output.status == PlatformPost.Status.FAILED:
             output.next_retry_at = None
             output.retry_count = 0

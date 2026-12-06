@@ -367,6 +367,24 @@ def test_legacy_target_date_survives_without_becoming_a_format_date(client, work
 
 
 @pytest.mark.django_db
+def test_calendar_list_filters_by_individual_format_dates(client, workspace, user, four_outputs):
+    post, reel_1, reel_2, _, _ = four_outputs
+    old = _at(workspace, 2035, 5, 11, 9)
+    Post.objects.filter(pk=post.pk).update(proposed_publish_at=old, scheduled_at=old)
+    reel_1.refresh_from_db()
+    client.force_login(user)
+    url = reverse("calendar:calendar", args=[workspace.pk])
+    for day, included in [("2035-05-10", True), ("2035-05-11", False)]:
+        response = client.get(url, {"mode": "calendar", "view": "list", "start_date": day, "end_date": day})
+        assert response.status_code == 200
+        assert (post.title.encode() in response.content) == included
+        if included:
+            assert reel_1.base_display_name.encode() in response.content
+            assert reel_2.base_display_name.encode() in response.content
+            assert b"May 10, 18:00" in response.content
+
+
+@pytest.mark.django_db
 def test_target_date_survives_scheduling_unscheduling_and_publication(client, workspace, user):
     from apps.jrc_production.services import mark_published_manually, set_publication_date
 
@@ -627,6 +645,9 @@ def test_migration_gives_outputs_the_content_date_they_followed(workspace, user)
         assert rows[legacy_draft].proposed_publish_at == planned
         assert rows[owns_schedule].scheduled_at == planned
         assert rows[undated_sibling].publication_timing.at is None
+        assert rows[follows].format_number == 1 and rows[keeps_own].format_number == 2
+        assert rows[follows_schedule].manual_schedule_recorded_at is None
+        assert output_stage(rows[follows_schedule])[1] == "Proposed"
         assert Post.all_objects.get(pk=post.pk).proposed_publish_at == proposal  # kept as the Target date
         assert Post.all_objects.get(pk=idea.pk).proposed_publish_at == proposal
         # Reversal is lossless: the copies equal the content's date the old code fell back to.
@@ -664,21 +685,23 @@ def test_manually_scheduled_needs_confirmation_and_keeps_actor(client, workspace
     assert reel_1.manual_schedule_recorded_by == user
     assert reel_1.manual_schedule_recorded_at <= timezone.now()
     assert output_stage(reel_1) == ("ready", "Scheduled manually")
+    reel_2.refresh_from_db()
     assert output_stage(reel_2)[1] == "Proposed"
     for tab in ("content", "approval", "publish"):
         page = _detail(client, workspace, post, tab=tab, output=reel_1.pk)
         assert b"Scheduled manually" in page.content
     assert user.display_name in _tag(_detail(client, workspace, post).content.decode(), reel_1)
 
-    response = client.post(
-        detail + "?tab=publish",
-        {
-            "action": "change_output_date",
-            "platform_post": reel_1.pk,
-            "date_revision": date_revision(reel_1),
-            "scheduled_at": "2035-06-09T18:00",
-        },
-    )
-    assert response.status_code == 302
-    reel_1.refresh_from_db()
-    assert output_date(reel_1).label == "Proposed"
+    for day in (9, 8):
+        response = client.post(
+            detail + "?tab=publish",
+            {
+                "action": "change_output_date",
+                "platform_post": reel_1.pk,
+                "date_revision": date_revision(reel_1),
+                "scheduled_at": f"2035-06-{day:02d}T18:00",
+            },
+        )
+        assert response.status_code == 302
+        reel_1.refresh_from_db()
+        assert output_date(reel_1).label == "Proposed"

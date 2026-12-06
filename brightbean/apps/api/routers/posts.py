@@ -463,7 +463,9 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
             from django.utils import timezone as _tz
 
             scheduled_children = post.platform_posts.filter(status="scheduled")
-            scheduled_children.update(scheduled_at=payload.scheduled_at, updated_at=_tz.now())
+            scheduled_children.exclude(scheduled_at=payload.scheduled_at).update(
+                scheduled_at=payload.scheduled_at, manual_schedule_for=None, updated_at=_tz.now()
+            )
             post.scheduled_at = payload.scheduled_at
             update_fields.append("scheduled_at")
         if payload.media_asset_ids is not None:

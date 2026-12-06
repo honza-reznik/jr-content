@@ -196,8 +196,12 @@ def test_publish_tab_says_why_a_waiting_output_cannot_go_out(client, setup, mode
     client.force_login(owner)
     post, _variant = content("waiting", "pending_review", video=True)
     html = client.get(_detail(workspace, post), {"tab": "publish"}).content.decode()
-    assert ">Confirm scheduled manually<" not in html and "Mark as published" not in html and "Download final video" not in html
-    assert "No date can be set yet. It is waiting for a review decision." in html
+    assert (
+        ">Confirm scheduled manually<" not in html
+        and "Mark as published" not in html
+        and "Download final video" not in html
+    )
+    assert "To confirm manual scheduling: It is waiting for a review decision." in html
     assert "To mark this channel as published: It is waiting for a review decision." in html
 
 

@@ -89,7 +89,9 @@ def overview_board(request):
         .prefetch_related(
             Prefetch(
                 "platform_posts",
-                queryset=PlatformPost.objects.select_related("social_account__jrc_channel", "jrc_publication", "manual_schedule_recorded_by"),
+                queryset=PlatformPost.objects.select_related(
+                    "social_account__jrc_channel", "jrc_publication", "manual_schedule_recorded_by"
+                ),
             )
         )
         .order_by("-updated_at", "id")

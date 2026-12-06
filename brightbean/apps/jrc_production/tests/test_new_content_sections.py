@@ -291,7 +291,7 @@ def test_pending_approval_previews_output_without_workflow_actions(http, workspa
 
     assert http.post(action("finish", post), {"tab": "approval"}).status_code == 302
     response = http.get(detail(post, "?tab=approval"), HTTP_X_JRC_TAB="1")
-    assert response.context["approval_panel"]["can_resubmit"]
+    assert response.context["approval_panel"]["can_submit"]
 
 
 @pytest.mark.django_db(transaction=True)

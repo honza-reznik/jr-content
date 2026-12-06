@@ -97,7 +97,9 @@ def test_compact_card_shows_only_useful_details(http, workspace, organization, u
     # P2-B23 (JRC-75): the logo and the format tags; the channel name only in the tooltip and for screen readers.
     assert "Ella" not in re.sub(r"<[^>]+>", "", first) and "No channel" not in first
     assert 'aria-label="Ella: Reel"' in first and 'title="Ella · Reel"' in first
-    assert re.search(r'<span class="board-format" title="Reel · No date" style="background:[^"]+;color:[^"]+">Reel</span>', first)
+    assert re.search(
+        r'<span class="board-format" title="Reel · No date" style="background:[^"]+;color:[^"]+">Reel</span>', first
+    )
     assert 'class="board-channel-none"' in second and ">No channel</span>" in second
     assert '3<span class="board-sr"> comments</span>' in first
     assert "board-comments" not in second

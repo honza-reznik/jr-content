@@ -1222,9 +1222,11 @@ def set_publication_date(
     previous = pipeline_stage(post)
     if child.status != PlatformPost.Status.SCHEDULED:
         child.transition_to(PlatformPost.Status.SCHEDULED)
+    if child.scheduled_at != scheduled_at or queue is not None:
+        child.manual_schedule_for = None
     child.scheduled_at = scheduled_at
     fields = [*PlatformPost.TRANSITION_FIELDS, "scheduled_at", "updated_at"]
-    if confirm_manual:
+    if confirm_manual and not child.manually_scheduled:
         child.manual_schedule_for = scheduled_at
         child.manual_schedule_recorded_at = timezone.now()
         child.manual_schedule_recorded_by = user

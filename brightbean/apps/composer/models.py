@@ -750,16 +750,23 @@ class PlatformPost(models.Model):
     def format_number(self):
         return self.display_number if self.display_number is not None else self.output_number
 
+    def _format_display_name(self, output_format, number, custom_name):
+        if custom_name:
+            return custom_name
+        name = output_formats.channel_format_name(self.social_account, output_format)
+        return f"{name} {number}" if number else name
+
+    @property
+    def base_display_name(self):
+        return self._format_display_name(self.output_format, self.format_number, self.output_name)
+
     @property
     def display_name(self):
-        def base_name(output):
-            if output["name"]:
-                return output["name"]
-            name = output_formats.channel_format_name(self.social_account, output["format"])
-            return f"{name} {output['number']}" if output["number"] else name
-
         if self._state.adding or not self.post_id or not self.social_account_id:
             return self.output_name or self.format_name
+        label = self.base_display_name
+        if self.trashed_at:
+            return label
         siblings = getattr(self, "_output_siblings", None)
         if siblings is None:
             siblings = [
@@ -770,10 +777,12 @@ class PlatformPost(models.Model):
                 .exclude(pk=self.pk)
                 .values_list("pk", "output_name", "output_format", "display_number", "output_number")
             ]
-        current = {"name": self.output_name, "format": self.output_format, "number": self.format_number}
-        siblings = [sibling for sibling in siblings if sibling["id"] != str(self.pk)] + [current]
-        label = base_name(current)
-        if not self.trashed_at and sum(base_name(sibling).casefold() == label.casefold() for sibling in siblings) > 1:
+        if any(
+            self._format_display_name(sibling["format"], sibling["number"], sibling["name"]).casefold()
+            == label.casefold()
+            for sibling in siblings
+            if sibling["id"] != str(self.pk)
+        ):
             # The output's identity, not its account, distinguishes colliding names.
             return f"{label} · {str(self.pk)[:8]}"
         return label

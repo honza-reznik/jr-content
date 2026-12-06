@@ -29,7 +29,7 @@ Context: posts, workspace.
                 <td class="px-4 py-3 text-xs text-stone-500 tabular-nums whitespace-nowrap">
                     {% timezone workspace.effective_timezone %}
                     {% for date in post.output_dates %}
-                    <div class="mb-1"><span class="sr-only">{{ date.output.output_title }}</span>{% include "jrc_production/_output_date_text.html" %}</div>
+                    <div class="mb-1"><span class="font-medium text-stone-700">{{ date.output.display_name }}</span>{% include "jrc_production/_output_date_text.html" %}</div>
                     {% empty %}<span>No formats</span>{% endfor %}
                     {% endtimezone %}
                 </td>

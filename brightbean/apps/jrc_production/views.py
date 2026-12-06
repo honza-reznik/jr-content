@@ -359,6 +359,7 @@ def _board_context(request):
     start, end = filters["date_from"], filters["date_to"]
     if posts and (start or end):
         zone = ZoneInfo(membership.workspace.effective_timezone)
+
         def in_range(post):
             days = (timezone.localdate(row.at, zone) for row in content_output_dates(post) if row.at)
             return any((not start or start <= day) and (not end or day <= end) for day in days)
@@ -1044,9 +1045,15 @@ def content_detail(request, workspace_id, post_id):
 
         outputs = video_outputs(post)
     unavailable_output = None
-    if output_key and active_tab in {"content", "thumbnails", "publish"} and _UUID_RE.fullmatch(output_key):
-        if not any(str(item.pk) == output_key for item in outputs):
-            unavailable_output = post.platform_posts.filter(pk=output_key, social_account__workspace_id=workspace.pk).first()
+    if (
+        output_key
+        and active_tab in {"content", "thumbnails", "publish"}
+        and _UUID_RE.fullmatch(output_key)
+        and not any(str(item.pk) == output_key for item in outputs)
+    ):
+        unavailable_output = post.platform_posts.filter(
+            pk=output_key, social_account__workspace_id=workspace.pk
+        ).first()
     output = unavailable_output or selected_output(outputs, output_key)
     can_view_internal_notes = membership.workspace_role not in ("client", "viewer")
     visible_comments = comment_services.get_comments_for_post(post, request.user)
@@ -1284,7 +1291,8 @@ def content_detail(request, workspace_id, post_id):
             for item in VideoAsset.objects.filter(platform_post__post=post).select_related("final_version")
         }
         publications = {
-            item.platform_post_id: item for item in ManualPublication.objects.filter(platform_post__post=post)
+            item.platform_post_id: item
+            for item in ManualPublication.objects.filter(platform_post__post=post).select_related("published_by")
         }
         for variant in outputs:
             account = variant.social_account
@@ -1318,7 +1326,12 @@ def content_detail(request, workspace_id, post_id):
                     date_action = "change_proposed_output_date"
                 else:
                     date_action = "change_output_date"
-            can_confirm_manual = may_schedule and not schedule_blocker and not publication_date.published
+            can_confirm_manual = (
+                may_schedule
+                and not schedule_blocker
+                and not publication_date.published
+                and (bool(date_action) or not variant.manually_scheduled)
+            )
             missing = missing_for_publication(
                 variant, caption=caption, video=video, content=content, membership=membership
             )
@@ -1364,7 +1377,8 @@ def content_detail(request, workspace_id, post_id):
                     "video_final": video_final,
                     "video_number": video.final_version.number if video_final else None,
                     "has_video": bool(video),
-                    "published": publication is not None,
+                    "published": publication_date.published,
+                    "manual_publication": publication,
                     "publication_url": publication.post_url if publication else "",
                     "can_mark": can_publish and not schedule_blocker and not missing,
                     "can_publish": can_publish,
