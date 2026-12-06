@@ -169,7 +169,7 @@
   }
 
   async function discard(card, versionId) {
-    if (preparing || root.jrcHasQueuedUploads?.()) return;
+    if (preparing || queuedVersion(versionId)) return;
     preparing = true;
     clearError(card);
     try {
@@ -289,19 +289,25 @@
   // ----- events -----
 
   var resumeTarget = null;
+  function queuedVersion(versionId) {
+    return uploads.matching(job => job.post === uploadScope && uploads.pending(job) &&
+      (job.version === versionId || new URL(job.href, window.location.origin).searchParams.get("version") === versionId)
+    ).length > 0;
+  }
+
   root.addEventListener("click", function (event) {
     var target = event.target.closest("button");
     if (!target || !root.contains(target)) return;
     var card = cardOf(target);
-    if (root.jrcHasQueuedUploads?.() && !target.hasAttribute("data-video-upload") &&
-        !target.hasAttribute("data-video-discard")) return;
     if (target.hasAttribute("data-video-upload")) {
       resumeTarget = null; card.querySelector("[data-video-file]").click();
     } else if (target.hasAttribute("data-video-resume")) {
-      resumeTarget = target.closest("[data-version]").dataset.version;
+      const versionId = target.closest("[data-version]").dataset.version;
+      if (preparing || queuedVersion(versionId)) return;
+      resumeTarget = versionId;
       card.querySelector("[data-video-file]").click();
     } else if (target.hasAttribute("data-video-reuse")) {
-      openReuse(card, target.closest("[data-version]").dataset.version);
+      if (!root.jrcHasQueuedUploads?.()) openReuse(card, target.closest("[data-version]").dataset.version);
     } else if (target.hasAttribute("data-video-discard-row")) {
       discard(card, target.closest("[data-version]").dataset.version);
     } else if (target.hasAttribute("data-video-discard")) {
@@ -391,6 +397,7 @@
     input.value = "";
     if (!file || !validate(card, file)) return;
     if (resumeId) {
+      if (queuedVersion(resumeId)) return;
       var versionId = resumeId;
       var row = card.querySelector('[data-video-versions] > [data-version="' + CSS.escape(versionId) + '"]');
       if (row && (row.dataset.name !== file.name || row.dataset.size !== String(file.size))) {

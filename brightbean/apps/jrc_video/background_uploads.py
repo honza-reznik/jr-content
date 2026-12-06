@@ -120,6 +120,36 @@ def _completed_video(job, version):
     )
 
 
+def _cancel_prepared_video(job):
+    user, post = job.user, job.post
+    info = job.video
+    try:
+        version = uploads._own_version(user, post.workspace, post, info["version"], uploading=False, include_trash=True)
+    except UploadError as exc:
+        if exc.status != 404:
+            raise
+        # Another session may have discarded the version. The saved key still
+        # identifies the exact FreeFrame upload, including a resumed legacy upload.
+        uploads.confirm_discarded_upload(user, info["s3_key"])
+        return None
+    if version.status in (VideoVersion.Status.PROCESSING, VideoVersion.Status.READY):
+        return _completed_video(job, version)
+    outcome = uploads.abort_upload(
+        user,
+        post.workspace,
+        post,
+        version.pk,
+        s3_key=info["s3_key"],
+        upload_id=info["upload_id"],
+        include_trash=True,
+    )
+    if outcome["discarded"]:
+        return None
+    if outcome.get("status") in (VideoVersion.Status.PROCESSING, VideoVersion.Status.READY):
+        return _completed_video(job, version)
+    raise UploadError("The upload could not be discarded. Try again.", 503)
+
+
 def _cancel(job, *, video_job):
     if job.result:
         return job.result if "url" in job.result else {"discarded": True}
@@ -127,23 +157,9 @@ def _cancel(job, *, video_job):
         return {"discarded": True}
     user, post = job.user, job.post
     if job.video:
-        info = job.video
-        version = uploads._own_version(user, post.workspace, post, info["version"], uploading=False, include_trash=True)
-        if version.status in (VideoVersion.Status.PROCESSING, VideoVersion.Status.READY):
-            return _completed_video(job, version)
-        outcome = uploads.abort_upload(
-            user,
-            post.workspace,
-            post,
-            version.pk,
-            s3_key=info["s3_key"],
-            upload_id=info["upload_id"],
-            include_trash=True,
-        )
-        if not outcome["discarded"]:
-            if outcome.get("status") in (VideoVersion.Status.PROCESSING, VideoVersion.Status.READY):
-                return _completed_video(job, version)
-            raise UploadError("The upload could not be discarded. Try again.", 503)
+        result = _cancel_prepared_video(job)
+        if result is not None:
+            return result
     elif video_job:
         # A timed-out prepare may have committed in FreeFrame without a local mirror.
         project = VideoProject.objects.filter(workspace_id=post.workspace_id).first()

@@ -73,6 +73,19 @@
   const cancelable = job => pending(job) && !job.cancelRequested;
   const ordered = values => [...values].sort((a, b) => a.created - b.created || (a.position ?? 0) - (b.position ?? 0));
   const matching = predicate => ordered(jobs.values()).filter(job => visible(job) && predicate(job));
+  const formatKey = job => job.post + ":" + job.output;
+
+  function nextJob(queue, now) {
+    // Finish an explicitly resumed server version before starting new files for its format.
+    const resuming = new Set(queue.filter(job => job.version).map(formatKey));
+    const blocked = new Set();
+    return queue.find(job => {
+      const key = formatKey(job);
+      if (blocked.has(key) || (resuming.has(key) && !job.version)) return false;
+      if (job.retryAt > now) { blocked.add(key); return false; }
+      return true;
+    });
+  }
 
   function change(job, id = job.id) {
     const previous = jobs.get(id);
@@ -250,7 +263,8 @@
             location.searchParams.set("version", info.version);
             job.href = location.pathname + location.search;
             const updated = await update(job.id, current => ({...current, href: job.href}));
-            if (updated?.cancelRequested) return;
+            if (!updated || updated.cancelRequested) return;
+            publish({...updated, labelStatus: "Preparing…", percent: 0});
             if (info.state !== "assembled") {
               await window.jrcTransferVideo(file, info, transferSignal, report, request);
             }
@@ -314,14 +328,7 @@
       // The current organization's sidebar only controls display. The upload
       // endpoint checks membership in the job's own workspace on every request.
       const queue = all.filter(job => unexpired(job) && pending(job));
-      // Keep versions in order for each format, while other formats may proceed during a retry.
-      const blocked = new Set();
-      const job = queue.find(entry => {
-        const key = entry.post + ":" + entry.output;
-        if (blocked.has(key)) return false;
-        if (entry.retryAt > now) { blocked.add(key); return false; }
-        return true;
-      });
+      const job = nextJob(queue, now);
       if (!job) {
         const next = Math.min(...all.flatMap(entry => entry.doneAt
           ? [entry.doneAt + (entry.error ? 15000 : 5500)]

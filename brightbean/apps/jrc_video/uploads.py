@@ -563,11 +563,11 @@ def abort_upload(user, workspace, post, version_id, *, s3_key, upload_id, includ
     return _forget_if_removed(user, version)
 
 
-def _forget_if_removed(user, version):
-    """Drop the local mirror once FreeFrame's version list confirms the version is gone."""
+def _remote_version_entry(user, asset_id, version_id):
+    """Check FreeFrame's version list, including when discarding removed the entire asset."""
     remote_asset_missing = False
     try:
-        remote_versions = _call(user, "GET", f"/assets/{version.video.ff_asset_id}/versions")
+        remote_versions = _call(user, "GET", f"/assets/{asset_id}/versions")
     except UploadError as exc:
         if exc.status != 404:
             raise UploadError(
@@ -579,9 +579,25 @@ def _forget_if_removed(user, version):
     if not isinstance(remote_versions, list):
         raise UploadError("The video service returned an unexpected answer.", 502)
     remote = next(
-        (item for item in remote_versions if isinstance(item, dict) and item.get("id") == str(version.ff_version_id)),
+        (item for item in remote_versions if isinstance(item, dict) and item.get("id") == str(version_id)),
         None,
     )
+    return remote, remote_asset_missing
+
+
+def confirm_discarded_upload(user, s3_key):
+    """Confirm a previously prepared upload was removed even if its local mirror is gone."""
+    parts = s3_key.split("/")
+    if len(parts) != 5 or parts[0] != "raw":
+        raise UploadError("The video service returned an unexpected answer.", 502)
+    remote, _ = _remote_version_entry(user, _uuid(parts[2]), _uuid(parts[3]))
+    if remote is not None:
+        raise UploadError("The upload could not be discarded. Try again.", 503)
+
+
+def _forget_if_removed(user, version):
+    """Drop the local mirror once FreeFrame's version list confirms the version is gone."""
+    remote, remote_asset_missing = _remote_version_entry(user, version.video.ff_asset_id, version.ff_version_id)
     if remote is None:
         video = version.video
         version.delete()

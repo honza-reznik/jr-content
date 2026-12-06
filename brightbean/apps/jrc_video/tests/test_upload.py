@@ -10,7 +10,7 @@ import uuid
 from datetime import timedelta
 
 import pytest
-from django.test import override_settings
+from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -964,6 +964,39 @@ def test_background_completion_missing_parts_keeps_the_upload_and_holds_its_form
     ff.incomplete_parts = False
     assert background_video(client, user, setup, job, "complete").status_code == 200
     assert background_video(client, user, setup, waiting, "prepare", payload).status_code == 200
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_background_queue_advances_after_discard_in_another_browser(client, ff, user, setup, legacy):
+    client.force_login(user)
+    other_browser = Client()
+    other_browser.force_login(user)
+    ff.abort_removes_empty_asset = not legacy
+    first, waiting = uuid.uuid4(), uuid.uuid4()
+    payload = {"channel": channel_key(setup), "filename": "reel.mp4", "size": 25_000_000}
+    if legacy:
+        payload["version"] = start(other_browser, setup.workspace, setup).json()["version"]
+    started = background_video(client, user, setup, first, "prepare", payload).json()
+    second = {"channel": channel_key(setup), "filename": "next.mp4", "size": 25_000_000}
+    response = background_video(client, user, setup, waiting, "prepare", second)
+    assert (response.status_code, response.json()["code"]) == (409, "channel_busy")
+
+    version_id = started["version"]
+    abort_url = url("upload_abort", setup.workspace, setup, ("version_id", version_id))
+    data = {"s3_key": started["s3_key"], "upload_id": started["upload_id"]}
+    assert post_json(other_browser, abort_url, data).json() == {"discarded": True}
+    assert not VideoVersion.all_objects.filter(pk=version_id).exists()
+
+    remote_versions = f"/assets/{started['s3_key'].split('/')[2]}/versions"
+    ff.fail["GET", remote_versions] = 503
+    assert background_video(client, user, setup, first, "cancel", {"kind": "video"}).status_code == 503
+    ff.fail.clear()
+    assert background_video(client, user, setup, first, "cancel", {"kind": "video"}).json() == {"discarded": True}
+    assert ff.paths("GET").count(remote_versions) >= 3
+    assert ff.paths("POST").count("/upload/abort") == 1
+    assert background_video(client, user, setup, waiting, "prepare", second).status_code == 200
+    assert background_video(client, user, setup, waiting, "complete").status_code == 200
+    assert VideoVersion.objects.get().original_filename == "next.mp4"
 
 
 @pytest.mark.parametrize("completed_before_timeout", [False, True])
