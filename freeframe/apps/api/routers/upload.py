@@ -32,6 +32,7 @@ from ..schemas.upload import (
     ALLOWED_MIME_TYPES, CHUNK_SIZE_BYTES, _format_bytes, mime_to_asset_type,
 )
 from ..services.storage import choose_part_size, upload_guard_error
+from ..services.background_uploads import lock_receipt, receipt_file, replay_start
 from ..services.versions import next_version_number
 from ..services.upload_limits import enforce_pending_upload_limits
 from ..middleware.rate_limit import user_rate_limit
@@ -55,6 +56,13 @@ def initiate_upload(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    receipt = None
+    if body.background_job_id is not None:
+        require_project_role(db, body.project_id, current_user, ProjectRole.editor)
+        receipt, created = lock_receipt(db, current_user, body.project_id, body.background_job_id)
+        if not created:
+            return replay_start(db, receipt, body, body.asset_id)
+
     # Validate mime type
     if body.mime_type not in ALLOWED_MIME_TYPES:
         raise HTTPException(status_code=400, detail=f"Unsupported file type: {body.mime_type}")
@@ -145,6 +153,8 @@ def initiate_upload(
         s3_key_raw=s3_key,
     )
     db.add(media_file)
+    if receipt is not None:
+        receipt.version_id = version.id
     db.commit()
 
     return InitiateUploadResponse(
@@ -153,6 +163,7 @@ def initiate_upload(
         asset_id=asset.id,
         version_id=version.id,
         chunk_size_bytes=part_size,
+        version_number=next_version,
     )
 
 
@@ -775,7 +786,9 @@ def complete_upload(
                 version.id, current_user.id, s3_key, e, len(stored),
                 media_file.file_size_bytes,
             )
-            raise HTTPException(status_code=409, detail=str(e)) from e
+            raise HTTPException(
+                status_code=409, detail=str(e), headers={"X-JRC-Upload-Conflict": "parts_incomplete"},
+            ) from e
 
     listed = time.monotonic()
     try:
