@@ -2,50 +2,71 @@
 // Choosing an image uploads it right away (one tap on a phone); the server checks it again.
 "use strict";
 
-document.querySelectorAll("[data-thumbnail-form]").forEach((form) => {
-    const input = form.querySelector("[data-thumbnail-input]");
-    const submit = form.querySelector("[data-thumbnail-submit]");
-    const status = form.querySelector("[data-thumbnail-status]");
-    const maxBytes = Number(form.dataset.maxBytes || 0);
-    if (!input || !status) return;
-    if (submit) submit.hidden = true;
-    const reject = (message) => {
-        window.jrcUI.message(status, `${message} JPG, PNG or WebP, up to 20 MB.`, "error");
-        status.classList.add("text-red-700");
-        input.setAttribute("aria-invalid", "true");
-        input.value = "";
-    };
+(function () {
+function bindThumbnailUploads(form, input, status, tab) {
+    const uploads = window.jrcUploads;
+    const target = uploads.target(form, form.dataset.output, form.dataset.outputTitle, "thumbnails");
+    const lifetime = new AbortController();
+    const matches = job => job.kind === "thumbnail" && job.post === target.post && job.output === target.output;
+    const maxBytes = Number(form.dataset.maxBytes || 20 * 1024 * 1024);
+    let nextURL;
 
-    input.addEventListener("change", async () => {
-        const file = input.files && input.files[0];
-        if (!file) return;
-        // Uploading navigates back to this tab. Captions save automatically (P2-B08): let them reach
-        // the server first, and never discard one that could not be saved.
-        const unsaved = () => Array.from(document.querySelectorAll("[data-caption-counter]"))
-            .some((field) => field.value !== field.defaultValue);
-        if (unsaved() && window.jrcAutosave) {
-            status.textContent = "Saving the caption first…";
-            await window.jrcAutosave.flushAll();
+    function select(files) {
+        const accepted = [];
+        const errors = [];
+        for (const file of files) {
+            if (file.size > maxBytes) errors.push(file.name + " is larger than 20 MB.");
+            else if (!/\.(jpe?g|png|webp)$/i.test(file.name) ||
+                     (file.type && !["image/jpeg", "image/png", "image/webp"].includes(file.type))) {
+                errors.push(file.name + " is not a JPG, PNG or WebP image.");
+            } else accepted.push(file);
         }
-        if (unsaved()) {
-            reject("The caption changes are not saved yet. Wait until they are saved, then choose the image again.");
-            return;
+        if (errors.length) {
+            window.jrcUI.message(status, errors.join(" "), "error");
+            input.setAttribute("aria-invalid", "true");
+        } else input.removeAttribute("aria-invalid");
+        if (accepted.length) uploads.enqueue(accepted, target, () => ({kind: "thumbnail"}));
+    }
+
+    uploads.watch(() => {
+        const waiting = uploads.matching(job => matches(job) && uploads.pending(job));
+        if (waiting.length) status.textContent = waiting[0].labelStatus + " " + waiting[0].name;
+    }, lifetime.signal);
+    window.addEventListener("jrc:upload-settled", async ({detail: job}) => {
+        if (!matches(job)) return;
+        if (job.error) window.jrcUI.message(status, job.labelStatus, "error");
+        else if (job.url) {
+            nextURL = tab === "publish" ? location.href : job.url;
+            status.textContent = "Thumbnail uploaded.";
+        } else status.textContent = "Upload cancelled.";
+        const hasPending = () => uploads.matching(entry => matches(entry) && uploads.pending(entry)).length;
+        if (!nextURL || hasPending() || !form.isConnected) return;
+        if (window.jrcAutosave && !(await window.jrcAutosave.canLeave())) return;
+        const url = nextURL;
+        nextURL = null;
+        try {
+            await window.jrcTabs.refresh(url, {beforeSwap: () => form.isConnected && !hasPending()});
+        } catch (error) {
+            window.jrcUI.message(status, error.message, "error");
         }
-        if (maxBytes && file.size > maxBytes) {
-            reject("The file is larger than 20 MB.");
-            return;
-        }
-        if (!/\.(jpe?g|png|webp)$/i.test(file.name)
-            || (file.type && !["image/jpeg", "image/png", "image/webp"].includes(file.type))) {
-            reject("This file type is not supported.");
-            return;
-        }
-        status.classList.remove("text-red-700");
-        input.removeAttribute("aria-invalid");
-        status.textContent = "Uploading…";
-        form.classList.add("is-uploading");
-        form.submit();
+    }, {signal: lifetime.signal});
+    document.addEventListener("jrc:panel-unload", event => {
+        if (!event.detail?.panel || event.detail.panel.contains(form)) lifetime.abort();
+    }, {signal: lifetime.signal});
+    input.addEventListener("change", () => {
+        const files = [...input.files];
+        input.value = "";
+        select(files);
     });
+    return select;
+}
+
+document.querySelectorAll("[data-thumbnail-form]").forEach(form => {
+    const input = form.querySelector("[data-thumbnail-input]");
+    const status = form.querySelector("[data-thumbnail-status]");
+    if (!input || !status) return;
+    form.querySelector("[data-thumbnail-submit]").hidden = true;
+    bindThumbnailUploads(form, input, status, "publish");
 });
 
 document.querySelectorAll("[data-thumbnail-trash]").forEach((form) => {
@@ -145,67 +166,11 @@ document.querySelectorAll("[data-thumbnail-trash]").forEach((form) => {
     const picker = form.querySelector("[data-thumbnail-add-input]");
     const add = form.querySelector("[data-thumbnail-add]");
     const status = form.querySelector("[data-thumbnail-add-status]");
-    const lifetime = new AbortController();
-    let uploading = false;
-    const guard = () => !uploading;
-    window.jrcAutosave?.guards.add(guard);
-    window.addEventListener("beforeunload", event => {
-        if (!uploading) return;
-        event.preventDefault();
-        event.returnValue = "";
-    }, {signal: lifetime.signal});
-    document.addEventListener("jrc:panel-unload", event => {
-        if (event.detail?.panel && !event.detail.panel.contains(root)) return;
-        window.jrcAutosave?.guards.delete(guard);
-        lifetime.abort();
-    }, {signal: lifetime.signal});
-
-    async function upload(files) {
-        if (!files.length || uploading || (window.jrcAutosave && !(await window.jrcAutosave.canLeave()))) return;
-        if (uploading) return;
-        uploading = add.disabled = true;
-        const errors = [];
-        let count = 0;
-        try {
-            for (const [index, file] of files.entries()) {
-                status.textContent = `Uploading ${index + 1} of ${files.length} · ${file.name}`;
-                const body = new FormData(form);
-                body.set("image", file);
-                try {
-                    const response = await fetch(form.action, {
-                        method: "POST", body, credentials: "same-origin",
-                        headers: {Accept: "application/json"},
-                    });
-                    if (!response.ok || response.redirected) {
-                        const data = response.headers.get("Content-Type")?.includes("application/json") ? await response.json() : null;
-                        throw new Error(data?.error || "The thumbnail could not be uploaded.");
-                    }
-                    count += 1;
-                } catch (error) {
-                    errors.push("Cannot be done: " + file.name + " · " + error.message.replace(/^Cannot be done: /, ""));
-                }
-            }
-        } finally {
-            uploading = add.disabled = false;
-        }
-        if (count) {
-            if (errors.length) window.jrcUI.flash({title: errors.join("\n"), tone: "error"});
-            const url = new URL(location.href);
-            url.searchParams.delete("thumbnail_version");
-            location.replace(url);
-        } else if (errors.length) {
-            window.jrcUI.message(status, errors.join("\n"), "error");
-        }
-    }
-
+    const upload = bindThumbnailUploads(form, picker, status, "thumbnails");
     add.addEventListener("click", () => picker.click());
-    picker.addEventListener("change", () => {
-        const files = [...picker.files];
-        picker.value = "";
-        upload(files);
-    });
     window.jrcMedia.bindDrop(root, (kind, files) => {
         if (kind) upload(files);
         else window.jrcUI.message(status, window.jrcMedia.errorText("Drop the image into the Thumbnail field."), "error");
-    }, {enabled: () => !uploading});
+    });
+})();
 })();

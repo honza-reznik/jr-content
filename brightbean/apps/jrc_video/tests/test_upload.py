@@ -815,7 +815,7 @@ def test_progress_panel_state_is_set_in_one_place_and_hiding_clears_the_label():
         assert js.count(needle) == 1, needle
     assert "function hideProgress(card) { setProgress(card, null, 0, false); }" in js
     assert 'textContent = visible ? label : ""' in js
-    assert "if (mine === refreshSeq) render(data.channels);" in js
+    assert "if (mine === refreshSeq && !stopped) render(data.channels);" in js
 
 
 def test_continue_upload_compares_with_the_version_row_not_its_srt_section():
@@ -841,3 +841,72 @@ def test_continue_upload_compares_with_the_version_row_not_its_srt_section():
     # P2-B46 3rd review: a visible SRT section under the cursor wins over the overlay zone.
     assert "handleDrop(target ? target.dataset.mediaDrop : zone?.dataset.mediaDrop, files, target)" in controls
     assert '"Drop the file into the Video or SRT field."' in upload
+
+
+def background_url(post, job, operation):
+    return url("background_upload", post.workspace, post, ("job_id", job), ("operation", operation))
+
+
+def background_video(client, user, post, job, operation, data=None):
+    return client.post(
+        background_url(post, job, operation),
+        data or {},
+        content_type="application/json",
+        headers={"X-JRC-Upload-User": str(user.pk)},
+    )
+
+
+def test_background_upload_resumes_and_completes_once_after_lost_responses(client, ff, user, setup):
+    from apps.notifications.models import EventType, Notification
+
+    client.force_login(user)
+    job = uuid.uuid4()
+    data = {"channel": channel_key(setup), "filename": "reel.mp4", "size": 25_000_000, "type": "video/mp4"}
+    started = background_video(client, user, setup, job, "prepare", data).json()
+    recovered = background_video(client, user, setup, job, "prepare", data).json()
+    assert recovered["version"] == started["version"]
+    assert recovered["item"] == started["item"]
+    assert recovered["held_parts"] == [1]
+    assert ff.paths("POST").count("/upload/initiate") == 1
+
+    saved = background_video(client, user, setup, job, "complete").json()
+    assert background_video(client, user, setup, job, "complete").json() == saved
+    assert background_video(client, user, setup, job, "cancel").json() == saved
+    assert ff.paths("POST").count("/upload/complete") == 1
+    assert VideoVersion.objects.get().status == VideoVersion.Status.PROCESSING
+    notification = Notification.objects.get(event_type=EventType.CONTENT_UPLOAD_FINISHED)
+    assert notification.user == user
+    assert notification.safe_action_url == saved["url"]
+    assert f"item={started['item']}&version={started['version']}" in saved["url"]
+
+
+def test_background_cancellation_discards_and_fences_delayed_starts(client, ff, user, setup):
+    client.force_login(user)
+    ff.abort_removes_empty_asset = True
+    payload = {"channel": channel_key(setup), "filename": "reel.mp4", "size": 25_000_000, "type": "video/mp4"}
+    job = uuid.uuid4()
+    assert background_video(client, user, setup, job, "prepare", payload).status_code == 200
+    assert background_video(client, user, setup, job, "cancel").json() == {"discarded": True}
+    assert not VideoVersion.objects.exists()
+    assert background_video(client, user, setup, job, "prepare", payload).status_code == 409
+
+    never_started = uuid.uuid4()
+    assert background_video(client, user, setup, never_started, "cancel").json() == {"discarded": True}
+    assert background_video(client, user, setup, never_started, "prepare", payload).status_code == 409
+    assert ff.paths("POST").count("/upload/initiate") == 1
+
+
+def test_background_upload_rechecks_foreign_workspace_permission_and_session(client, ff, workspace, user, setup):
+    job = uuid.uuid4()
+    request = {"channel": channel_key(setup), "filename": "reel.mp4", "size": 25_000_000}
+    viewer = make_user(workspace, "viewer-upload@example.test", "viewer")
+    client.force_login(viewer)
+    assert background_video(client, viewer, setup, job, "prepare", request).status_code == 403
+    assert background_video(client, user, setup, job, "prepare", request).status_code == 404
+
+    foreign = Workspace.objects.create(organization=workspace.organization, name="Other client")
+    outsider = make_user(foreign, "foreign-upload@example.test", "editor")
+    client.force_login(outsider)
+    assert background_video(client, outsider, setup, job, "prepare", request).status_code == 404
+    assert background_video(client, outsider, setup, job, "cancel").status_code == 404
+    assert not ff.calls

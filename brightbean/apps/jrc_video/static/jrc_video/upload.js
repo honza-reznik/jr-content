@@ -6,34 +6,18 @@
   var root = document.getElementById("jrc-video");
   if (!root) return;
 
-  var PARALLEL = 3;
-  var ATTEMPTS = 5;
   var POLL_MS = 4000;
   var csrf = root.dataset.csrf;
   var maxBytes = Number(root.dataset.maxBytes) || 0;
   var notice = root.querySelector("[data-video-notice]");
-  var active = null; // upload in progress in this tab: { channel, version, aborted }
   var pollTimer = null;
   var stopped = false; // P2-B08: the panel was replaced by another tab
   var preparing = false;
-  var pendingDiscard = null;
+  var uploads = window.jrcUploads;
+  var uploadScope = root.closest("[data-content-uploads]").dataset.uploadPost;
+  var lifetime = new AbortController();
 
   function show(el, on) { el.classList.toggle("hidden", !on); }
-  function sleep(ms, signal) {
-    return new Promise(function (resolve, reject) {
-      signal?.throwIfAborted();
-      const timer = setTimeout(() => {
-        signal?.removeEventListener("abort", cancel);
-        resolve();
-      }, ms);
-      function cancel() {
-        clearTimeout(timer);
-        reject(signal.reason);
-      }
-      signal?.addEventListener("abort", cancel, {once: true});
-    });
-  }
-
   function setNotice(text) {
     window.jrcUI.message(notice, text, "success");
     notice.className = "mb-4 rounded-lg px-3 py-2 text-sm bg-emerald-50 text-emerald-800" + (text ? "" : " hidden");
@@ -100,7 +84,7 @@
     return lastChannels.some(function (c) {
       return c.output_key === root.dataset.selectedOutput && c.versions.some(function (v) { return v.status === "processing"; });
     }) || !!root.querySelector('[data-status="processing"], [data-status="uploading"]:not([data-mine="1"])') ||
-      !!active;
+      !!root.jrcHasQueuedUploads?.();
   }
 
   // P1-B31: only the newest request may draw the list. A slower, older answer (for example a poll
@@ -109,7 +93,7 @@
   function refresh() {
     var mine = ++refreshSeq;
     return api("GET", root.dataset.statusUrl).then(function (data) {
-      if (mine === refreshSeq) render(data.channels);
+      if (mine === refreshSeq && !stopped) render(data.channels);
       return data;
     }).catch(function () { /* keep the last known state */ });
   }
@@ -148,109 +132,6 @@
 
   function hideProgress(card) { setProgress(card, null, 0, false); }
 
-  function putPart(url, blob, onBytes, state) {
-    return new Promise(function (resolve, reject) {
-      var xhr = new XMLHttpRequest();
-      state.xhr.add(xhr);
-      xhr.open("PUT", url);
-      xhr.upload.onprogress = function (event) { onBytes(event.loaded); };
-      xhr.onload = function () {
-        state.xhr.delete(xhr);
-        if (xhr.status >= 200 && xhr.status < 300) return resolve();
-        var error = new Error("Storage answered " + xhr.status); error.storage = true; reject(error);
-      };
-      xhr.onerror = function () { state.xhr.delete(xhr); var e = new Error("Connection problem."); e.storage = true; reject(e); };
-      xhr.onabort = function () { state.xhr.delete(xhr); reject(new Error("aborted")); };
-      xhr.send(blob);
-    });
-  }
-
-  async function sendPart(file, info, number, state, onBytes) {
-    var start = (number - 1) * info.chunk_size;
-    var blob = file.slice(start, Math.min(start + info.chunk_size, file.size));
-    var lastError;
-    for (var attempt = 0; attempt < ATTEMPTS; attempt++) {
-      if (state.aborted || state.halted) throw new DOMException("Upload stopped", "AbortError");
-      try {
-        // A fresh signed address for every attempt: they are short-lived.
-        var signed = await api("POST", versionUrl(info.version, "part"),
-          { part: number, s3_key: info.s3_key, upload_id: info.upload_id }, state.signal);
-        if (state.aborted || state.halted) throw new DOMException("Upload stopped", "AbortError");
-        await putPart(signed.url, blob, onBytes, state);
-        return;
-      } catch (error) {
-        lastError = error;
-        onBytes(0);
-        // Storage trouble (including an expired address) is retried with a new address; a refusal
-        // from the application (permission, wrong upload) will not heal by retrying.
-        if (!error.storage && error.status && error.status !== 502 && error.status !== 503) throw error;
-        if (state.aborted || state.halted || error.name === "AbortError" || error.message === "aborted") throw error;
-        await sleep(Math.min(8000, 800 * Math.pow(2, attempt)), state.signal);
-      }
-    }
-    throw lastError;
-  }
-
-  async function transfer(file, info, state, report) {
-    var total = Math.ceil(file.size / info.chunk_size);
-    var held = new Set(info.held_parts);
-    var pending = [];
-    for (var n = 1; n <= total; n++) if (!held.has(n)) pending.push(n);
-    var inFlight = {};
-    var done = 0;
-    function sizeOf(number) {
-      return Math.min(info.chunk_size, file.size - (number - 1) * info.chunk_size);
-    }
-    var heldBytes = 0;
-    held.forEach(function (number) { if (number >= 1 && number <= total) heldBytes += sizeOf(number); });
-    function update() {
-      var sent = heldBytes + done;
-      Object.keys(inFlight).forEach(function (k) { sent += inFlight[k]; });
-      var fraction = file.size ? sent / file.size : 1;
-      if (!state.aborted && !state.halted) {
-        report((held.size ? "Continuing " : "Uploading ") + file.name + " · " + Math.round(fraction * 100) + "%", fraction);
-      }
-    }
-    update();
-    var cursor = 0;
-    async function worker() {
-      while (cursor < pending.length) {
-        var number = pending[cursor++];
-        await sendPart(file, info, number, state, function (loaded) { inFlight[number] = loaded; update(); });
-        delete inFlight[number];
-        done += sizeOf(number);
-        update();
-      }
-    }
-    var workers = [];
-    var failure;
-    for (var i = 0; i < Math.min(PARALLEL, pending.length); i++) {
-      workers.push(worker().catch(error => {
-        if (failure) return;
-        failure = error;
-        state.halted = true;
-        state.xhr.forEach(xhr => xhr.abort());
-      }));
-    }
-    await Promise.all(workers);
-    if (failure) throw failure;
-  }
-
-  async function finish(info) {
-    var lastError;
-    for (var attempt = 0; attempt < 4; attempt++) {
-      try {
-        await api("POST", versionUrl(info.version, "complete"), { s3_key: info.s3_key, upload_id: info.upload_id });
-        return;
-      } catch (error) {
-        lastError = error;
-        if (error.status && error.status !== 503) throw error;
-        await sleep(2000 * (attempt + 1));
-      }
-    }
-    throw lastError;
-  }
-
   function openVersion(version) {
     var channel = lastChannels.find(function (entry) {
       return entry.versions.some(function (row) { return row.id === version; });
@@ -260,62 +141,6 @@
     return window.jrcMedia.refreshContent(root, url, {push: true, beforeSwap: () => !root.jrcHasQueuedUploads?.()});
   }
 
-  async function run(card, file, info) {
-    if (active) { fail(card, "Another upload is running in this tab."); return; }
-    var controller = new AbortController();
-    var state = active = {
-      channel: card.dataset.videoChannel, version: info.version, aborted: false, xhr: new Set(),
-      controller, signal: controller.signal,
-    };
-    window.addEventListener("beforeunload", warnLeave);
-    try {
-      await refresh(); // shows the new version; its own row has no buttons while this tab uploads it
-      await transfer(file, info, state, (label, fraction) => setProgress(card, label, fraction, true));
-      if (state.aborted) return;
-      setProgress(card, "Checking the video…", 1, false);
-      await finish(info);
-      hideProgress(card);
-      setNotice("Upload finished. The video is being converted.");
-      if (!root.jrcHasQueuedUploads?.() && !(card.dataset.uploadKey || "").startsWith("item:")) {
-        window.removeEventListener("beforeunload", warnLeave);
-        await refresh();
-        await openVersion(info.version);
-      }
-      return {item: info.item, version: info.version};
-    } catch (error) {
-      if (state.aborted) {
-        if (!state.discard) hideProgress(card);
-      }
-      else if (error.status === 422) {
-        // The content was checked after the upload and refused; nothing to continue (P1-B26).
-        hideProgress(card);
-        fail(card, error.message);
-      } else {
-        hideProgress(card);
-        var message = (error.status ? error.message : "The connection was interrupted.") +
-          " Your progress is saved: choose “Continue upload” to send only what is missing.";
-        fail(card, message);
-      }
-    } finally {
-      if (state.discard) {
-        try {
-          await discardVersion(info);
-          hideProgress(card);
-        } catch (error) {
-          pendingDiscard = info;
-          fail(card, error.message);
-          setProgress(card, "Try discarding the upload again.", 0, true);
-        }
-      }
-      active = null;
-      window.removeEventListener("beforeunload", warnLeave);
-      await refresh();
-      schedulePoll();
-    }
-  }
-
-  function warnLeave(event) { event.preventDefault(); event.returnValue = ""; }
-
   function validate(card, file, reject = message => fail(card, message)) {
     var extension = (file.name.match(/\.[^.]+$/) || [""])[0].toLowerCase();
     var allowed = card.querySelector("[data-video-file]").accept.split(",");
@@ -323,69 +148,6 @@
     if (!file.size) { reject("The file is empty."); return false; }
     if (maxBytes && file.size > maxBytes) { reject("The file is larger than " + Math.floor(maxBytes / 1073741824) + " GB."); return false; }
     return true;
-  }
-
-  function startRequest(file, channel) {
-    return api("POST", root.dataset.startUrl, {channel, filename: file.name, size: file.size, type: file.type});
-  }
-
-  function readyForNextUpload() {
-    preparing = false;
-    root.dispatchEvent(new CustomEvent("jrc-video:idle"));
-  }
-
-  async function startNew(card, file) {
-    clearError(card); setNotice("");
-    if (active || preparing) { fail(card, "Another upload is running in this tab."); return; }
-    if (!validate(card, file)) return;
-    preparing = true;
-    try {
-      setProgress(card, "Preparing…", 0, false);
-      var info = await startRequest(file, card.dataset.uploadKey || card.dataset.videoChannel);
-      if (!stopped) return await run(card, file, info);
-    } catch (error) {
-      hideProgress(card);
-      await refresh();
-      fail(card, error.message);
-    } finally {
-      readyForNextUpload();
-    }
-  }
-
-  async function resumeExisting(card, versionId, file) {
-    if (preparing || active) return;
-    clearError(card); setNotice("");
-    var row = card.querySelector('[data-video-versions] > [data-version="' + CSS.escape(versionId) + '"]');
-    if (!validate(card, file)) return;
-    if (row && (row.dataset.name !== file.name || row.dataset.size !== String(file.size))) {
-      fail(card, "Choose the same file as before: " + row.dataset.name + ".");
-      return;
-    }
-    preparing = true;
-    try {
-      setProgress(card, "Checking what is already uploaded…", 0, false);
-      var info = await api("GET", versionUrl(versionId, "resume"));
-      if (stopped) return;
-      if (info.size !== file.size) { hideProgress(card); fail(card, "Choose the same file as before."); return; }
-      if (info.state === "assembled") {
-        active = { channel: card.dataset.videoChannel, version: info.version, aborted: false, xhr: new Set() };
-        try {
-          setProgress(card, "Checking the video…", 1, false);
-          await finish(info); hideProgress(card); setNotice("Upload finished. The video is being converted.");
-          if (!root.jrcHasQueuedUploads?.() && !(card.dataset.uploadKey || "").startsWith("item:")) {
-            await refresh();
-            await openVersion(info.version);
-          }
-        }
-        finally { active = null; await refresh(); schedulePoll(); }
-        return;
-      }
-      await run(card, file, info);
-    } catch (error) {
-      hideProgress(card); fail(card, error.message); await refresh();
-    } finally {
-      readyForNextUpload();
-    }
   }
 
   async function discardVersion(info) {
@@ -406,17 +168,13 @@
     return result;
   }
 
-  async function discard(card, versionId, retry) {
-    if (active || preparing) return;
+  async function discard(card, versionId) {
+    if (preparing || root.jrcHasQueuedUploads?.()) return;
     preparing = true;
     clearError(card);
     try {
-      var info = retry || await api("GET", versionUrl(versionId, "resume"));
+      var info = await api("GET", versionUrl(versionId, "resume"));
       var result = await discardVersion(info);
-      if (retry) {
-        pendingDiscard = null;
-        hideProgress(card);
-      }
       var data = await refresh();
       if (result.discarded && card.dataset.videoChannel.startsWith("item:") &&
           data && !data.channels.some(channel => channel.key === card.dataset.videoChannel) &&
@@ -431,7 +189,8 @@
       fail(card, error.message);
       await refresh();
     } finally {
-      readyForNextUpload();
+      preparing = false;
+      root.dispatchEvent(new CustomEvent("jrc-video:idle"));
     }
   }
 
@@ -539,23 +298,15 @@
     if (target.hasAttribute("data-video-upload")) {
       resumeTarget = null; card.querySelector("[data-video-file]").click();
     } else if (target.hasAttribute("data-video-resume")) {
-      if (pendingDiscard) return;
       resumeTarget = target.closest("[data-version]").dataset.version;
       card.querySelector("[data-video-file]").click();
     } else if (target.hasAttribute("data-video-reuse")) {
       openReuse(card, target.closest("[data-version]").dataset.version);
     } else if (target.hasAttribute("data-video-discard-row")) {
-      var versionId = target.closest("[data-version]").dataset.version;
-      discard(card, versionId, pendingDiscard?.version === versionId ? pendingDiscard : undefined);
-    } else if (target.hasAttribute("data-video-discard") && !target.classList.contains("hidden")) {
-      if (active?.controller) {
-        active.discard = active.aborted = true;
-        setProgress(card, "Cancelling…", 0, false);
-        active.controller.abort();
-        active.xhr.forEach(function (xhr) { xhr.abort(); });
-      } else if (pendingDiscard) {
-        discard(card, pendingDiscard.version, pendingDiscard);
-      }
+      discard(card, target.closest("[data-version]").dataset.version);
+    } else if (target.hasAttribute("data-video-discard")) {
+      const job = directUploads().find(entry => entry.channel === card.dataset.uploadKey);
+      if (job) uploads.cancel(job.id);
     }
   });
 
@@ -567,53 +318,20 @@
     return root.querySelector('[data-video-channel]:not(.hidden)') || newVideoCard();
   }
 
-  root.jrcVideoBusy = () => preparing || !!active;
-  root.jrcVideoCanDrain = () => pendingDiscard === null;
-  root.jrcUploadQueuedVideo = async function (job) {
-    var card = job.channel ? currentCard() : newVideoCard();
-    if (!card) throw new Error("Video upload is unavailable for this format.");
-    var {file, channel, controller} = job;
-    var signal = controller.signal;
-    var state = {aborted: false, xhr: new Set(), signal};
-    var info;
-    var cancel = () => {
-      state.aborted = true;
-      state.xhr.forEach(xhr => xhr.abort());
-    };
-    validate(card, file, message => { throw new Error(message); });
-    signal.addEventListener("abort", cancel, {once: true});
-    try {
-      signal.throwIfAborted();
-      job.report("Preparing…", 0);
-      info = await startRequest(file, channel || "append:" + root.dataset.selectedOutput);
-      signal.throwIfAborted();
-      await transfer(file, info, state, (label, fraction) => job.report(label, fraction * 100));
-      signal.throwIfAborted();
-      job.commit("Checking the video…");
-      await finish(info);
-      return {item: info.item, version: info.version};
-    } catch (error) {
-      if (!info || error.status === 422) throw error;
-      var selection = {item: info.item, version: info.version};
-      if (state.aborted) {
-        try {
-          var result = await api("POST", versionUrl(info.version, "abort"), {s3_key: info.s3_key, upload_id: info.upload_id});
-          if (result.discarded) return;
-          if (result.status !== "uploading") return {...selection, message: "The video upload already finished."};
-          throw new Error("The video is still waiting for upload.");
-        } catch (discardError) {
-          error = new Error("Could not discard the video upload. " + discardError.message);
-        }
-      } else {
-        error = new Error((error.status ? error.message : "The connection was interrupted.") +
-          " Your progress is saved: choose “Continue upload” to send only what is missing.");
-      }
-      error.upload = selection;
-      throw error;
-    } finally {
-      signal.removeEventListener("abort", cancel);
+  root.jrcVideoBusy = () => preparing;
+  function directUploads() {
+    return uploads.matching(job => job.post === uploadScope && job.output === root.dataset.selectedOutput &&
+      job.direct && uploads.pending(job));
+  }
+  uploads.watch(() => {
+    const jobs = directUploads();
+    for (const card of root.querySelectorAll("[data-video-channel]")) {
+      if (!card.dataset.canUpload || card.dataset.canUpload === "0") continue;
+      const job = jobs.find(entry => entry.channel === card.dataset.uploadKey);
+      if (job) setProgress(card, job.labelStatus, (job.percent || 0) / 100, uploads.cancelable(job));
+      else hideProgress(card);
     }
-  };
+  }, lifetime.signal);
 
   function dropVideo(kind, files, target) {
     if (!kind) {
@@ -641,7 +359,7 @@
     }
     if (files.some(file => /\.srt$/i.test(file.name))) { fail(card, "Drop subtitles into the SRT field."); return; }
     if (card.dataset.canUpload !== "1") { fail(card, "Video upload is unavailable for this format."); return; }
-    root.jrcQueueUploads(files, {channel: card.dataset.uploadKey || card.dataset.videoChannel});
+    root.jrcQueueUploads(files.filter(file => validate(card, file)), {channel: card.dataset.uploadKey || card.dataset.videoChannel});
   }
 
   window.jrcMedia.bindDrop(root, dropVideo, {
@@ -671,39 +389,27 @@
     var card = cardOf(input);
     var resumeId = resumeTarget; resumeTarget = null;
     input.value = "";
-    if (!file) return;
+    if (!file || !validate(card, file)) return;
     if (resumeId) {
-      if (!root.jrcHasQueuedUploads?.()) resumeExisting(card, resumeId, file);
-    } else if (active || preparing || pendingDiscard || root.jrcHasQueuedUploads?.()) {
-      root.jrcQueueUploads([file], {channel: card.dataset.uploadKey || card.dataset.videoChannel});
-    } else {
-      startNew(card, file);
+      var versionId = resumeId;
+      var row = card.querySelector('[data-video-versions] > [data-version="' + CSS.escape(versionId) + '"]');
+      if (row && (row.dataset.name !== file.name || row.dataset.size !== String(file.size))) {
+        fail(card, "Choose the same file as before: " + row.dataset.name + ".");
+        return;
+      }
     }
+    clearError(card);
+    root.jrcQueueUploads([file], {channel: card.dataset.uploadKey || card.dataset.videoChannel, version: resumeId, direct: true});
   });
 
-  // video-tab.js asks for a fresh feed after marking a final version.
+  // Polling belongs to the mounted panel. Transfers belong to the application queue.
   root.addEventListener("jrc-video:refresh", function () { refresh().then(schedulePoll); });
-
-  // P2-B08: the detail switches tabs without a page load. Leaving the Video tab stops this panel's
-  // polling; a running upload is only left after the person confirms (it can be continued later).
-  var guard = async function () {
-    return root.jrcHasQueuedUploads?.() || !root.jrcVideoBusy() ||
-      await window.jrcUI.confirm("A video is uploading. Leave this tab and stop the upload? You can continue it later.",
-        {confirmLabel: "Continue"});
-  };
-  if (window.jrcAutosave) window.jrcAutosave.guards.add(guard);
   document.addEventListener("jrc:panel-unload", function stop(event) {
-    if (event.detail && event.detail.panel && !event.detail.panel.contains(root)) return;
-    document.removeEventListener("jrc:panel-unload", stop);
+    if (event.detail?.panel && !event.detail.panel.contains(root)) return;
     stopped = true;
     clearTimeout(pollTimer);
-    if (active) {
-      active.aborted = true;
-      active.controller?.abort();
-      active.xhr.forEach(function (request) { request.abort(); });
-    }
-    if (window.jrcAutosave) window.jrcAutosave.guards.delete(guard);
-  });
+    lifetime.abort();
+  }, {signal: lifetime.signal});
   refresh().then(schedulePoll);
   schedulePoll();
 })();

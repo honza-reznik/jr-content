@@ -9,9 +9,9 @@
   const imageFile = root.querySelector("[data-image-file]");
   const box = root.querySelector("[data-carousel-error]");
   const lifetime = new AbortController();
-  const waiting = [];
-  let running = null;
-  let draining = false;
+  const uploads = window.jrcUploads;
+  const target = uploads.target(root, root.dataset.selectedOutput, root.dataset.outputTitle, "content");
+  const tiles = new Map();
   let selection;
   let busy = false;
   let pointer = null;
@@ -19,7 +19,9 @@
 
   window.jrcMedia.bindMenus(root);
   const showError = message => window.jrcUI.message(box, window.jrcMedia.errorText(message), "error");
-  const uploading = () => waiting.length > 0 || running !== null;
+  const matches = job => job.post === target.post && job.output === target.output && job.tab === "content";
+  const queued = () => uploads.matching(job => matches(job) && uploads.pending(job));
+  const uploading = () => !!queued().length;
   const locked = () => busy || uploading() || root.jrcVideoBusy?.();
 
   async function save(url, data) {
@@ -55,7 +57,7 @@
       return false;
     } finally {
       busy = false;
-      drain();
+      refreshUploads();
     }
   }
 
@@ -80,163 +82,54 @@
     }
   }
 
-  function uploadImage(job) {
-    return new Promise((resolve, reject) => {
-      const data = new FormData();
-      data.set("action", "image");
-      data.set("image", job.file);
-      if (job.item) data.set("item", job.item);
-      const xhr = new XMLHttpRequest();
-      const signal = job.controller.signal;
-      const cancel = () => xhr.abort();
-      xhr.open("POST", root.dataset.action);
-      xhr.setRequestHeader("X-CSRFToken", root.dataset.csrf);
-      xhr.setRequestHeader("Accept", "application/json");
-      xhr.responseType = "json";
-      xhr.upload.onprogress = event => job.report("Uploading image…", event.lengthComputable ? 100 * event.loaded / event.total : null);
-      xhr.upload.onload = () => job.commit("Saving image…");
-      xhr.onload = () => {
-        if (xhr.status === 201 && xhr.response?.item) {
-          window.jrcTabs.invalidate();
-          resolve(xhr.response);
-        } else {
-          reject(new Error(xhr.response?.error || "The image could not be uploaded."));
-        }
-      };
-      xhr.onerror = () => reject(new Error("The connection was interrupted."));
-      xhr.onabort = () => reject(signal.reason);
-      xhr.onloadend = () => signal.removeEventListener("abort", cancel);
-      signal.addEventListener("abort", cancel, {once: true});
-      job.report("Uploading image…", 0);
-      xhr.send(data);
+  function addItems(files, {channel, item, version, direct} = {}) {
+    if (!files.length || !root.isConnected) return;
+    const destination = item || (channel?.startsWith("item:") ? channel.slice(5) : null);
+    const link = destination ? uploads.target(root, target.output, target.label, target.tab, destination) : target;
+    uploads.enqueue(files, link, file => {
+      const image = !channel && (/\.(jpe?g|png|webp)$/i.test(file.name) || /^image\/\w+$/i.test(file.type));
+      return {kind: image ? "image" : "video", item, channel: channel || "append:" + target.output, version, direct};
     });
   }
 
-  function addItems(files, {channel, item} = {}) {
-    if (!files.length || !root.isConnected) return;
-    for (const file of files) {
-      const tile = document.createElement("li");
-      tile.className = "jrc-media-item jrc-media-pending";
-      tile.setAttribute("data-upload-item", "");
-      const name = document.createElement("strong");
-      name.textContent = file.name;
-      const status = document.createElement("span");
-      status.setAttribute("role", "status");
-      const progress = document.createElement("progress");
-      progress.className = "jrc-upload-progress";
-      progress.max = 100;
-      progress.setAttribute("aria-label", "Upload progress for " + file.name);
-      const cancel = document.createElement("button");
-      cancel.type = "button";
-      cancel.className = "jrc-media-button";
-      cancel.textContent = "Cancel";
-      cancel.setAttribute("aria-label", "Cancel upload of " + file.name);
-      const controller = new AbortController();
-      const job = {
-        file, channel, item, controller, tile,
-        report(label, percent) {
-          status.textContent = label;
-          if (percent == null) progress.removeAttribute("value");
-          else progress.value = percent;
-        },
-        commit(label) {
-          cancel.disabled = true;
-          job.committing = true;
-          job.report(label, 100);
-        }
-      };
-      cancel.addEventListener("click", () => {
-        if (job === running) {
-          cancel.disabled = true;
-          job.report("Cancelling…", null);
-          controller.abort();
-        } else {
-          waiting.splice(waiting.indexOf(job), 1);
-          tile.remove();
-          drain();
-        }
-      });
-      job.report("Waiting", 0);
-      tile.append(name, status, progress, cancel);
-      uploadList.append(tile);
-      waiting.push(job);
-    }
-    waiting[0]?.tile.scrollIntoView({block: "nearest", inline: "nearest"});
-    drain();
-  }
-
-  async function drain() {
-    if (draining || busy || root.jrcVideoBusy?.() || !root.isConnected || lifetime.signal.aborted) return;
-    if (waiting.length && root.jrcVideoCanDrain?.() === false) return;
-    draining = true;
-    try {
-      while (waiting.length && !lifetime.signal.aborted) {
-        const job = waiting.shift();
-        let settled;
-        job.finished = new Promise(resolve => { settled = resolve; });
-        running = job;
-        try {
-          const image = !job.channel && (/\.(jpe?g|png|webp)$/i.test(job.file.name) || /^image\/\w+$/i.test(job.file.type));
-          const saved = image ? await uploadImage(job) : await root.jrcUploadQueuedVideo(job);
-          if (saved) {
-            selection = saved;
-            if (root.isConnected) window.jrcUI.toast({
-              title: job.file.name,
-              body: saved.message || (image ? "Image uploaded." : "Upload finished. The video is being converted."),
-              tone: "success",
-            });
-          }
-        } catch (error) {
-          if (error.upload) selection = error.upload;
-          if (error.name !== "AbortError" && root.isConnected) {
-            window.jrcUI.toast({title: job.file.name, body: window.jrcMedia.errorText(error.message), tone: "error"});
-          }
-        } finally {
-          running = null;
-          job.tile.remove();
-          settled();
-        }
-      }
-      if (selection && root.isConnected && !lifetime.signal.aborted) {
-        const url = window.jrcMedia.contentURL(root, selection);
-        if (await window.jrcMedia.refreshContent(root, url, {beforeSwap: () => !uploading()})) selection = null;
-      }
-    } catch (error) {
-      showError(error.message);
+  let refreshing = false;
+  async function refreshUploads() {
+    if (busy || root.jrcVideoBusy?.() || uploading() || refreshing || !root.isConnected || lifetime.signal.aborted) return;
+    if (selection) {
+      const url = selection;
       selection = null;
-    } finally {
-      draining = false;
-      if (waiting.length) drain();
-      else if (root.isConnected && !lifetime.signal.aborted) {
-        root.dispatchEvent(new CustomEvent("jrc:media-idle", {bubbles: true}));
+      refreshing = true;
+      try {
+        await window.jrcMedia.refreshContent(root, url, {beforeSwap: () => !uploading() && !busy});
+      } catch (error) {
+        showError(error.message);
+      } finally {
+        refreshing = false;
       }
     }
+    if (!lifetime.signal.aborted) root.dispatchEvent(new CustomEvent("jrc:media-idle", {bubbles: true}));
   }
 
-  function cancelUploads() {
-    waiting.splice(0).forEach(job => job.tile.remove());
-    if (running && !running.committing) {
-      running.controller.abort();
-      return running.finished;
+  uploads.watch(() => {
+    uploads.paint(uploadList, queued().filter(job => !job.direct), tiles);
+  }, lifetime.signal);
+  window.addEventListener("jrc:upload-settled", ({detail: job}) => {
+    if (!matches(job)) return;
+    if (job.error) {
+      window.jrcUI.toast({title: job.name, body: window.jrcMedia.errorText(job.labelStatus), tone: "error"});
+      const href = new URL(job.href, location.origin);
+      selection = href.searchParams.has("version") ? href : window.jrcMedia.contentURL(root);
+    } else if (job.url) {
+      selection = job.url;
+      window.jrcUI.toast({
+        title: job.name,
+        body: job.kind === "image" ? "Image uploaded." : "Upload finished. The video is being converted.",
+        tone: "success",
+      });
     }
-  }
-
-  async function guard() {
-    if (!uploading()) return true;
-    if (!(await window.jrcUI.confirm("Uploads are in progress. Leave this tab and stop the uploads?", {
-      confirmLabel: "Continue",
-    }))) return false;
-    // Let the abort remove the server-side unfinished video before another tab can reopen this output.
-    await cancelUploads();
-    return true;
-  }
-  function warnLeave(event) {
-    if (!uploading()) return;
-    event.preventDefault();
-    event.returnValue = "";
-  }
-  window.jrcAutosave?.guards.add(guard);
-  window.addEventListener("beforeunload", warnLeave, {signal: lifetime.signal});
+    root.dispatchEvent(new CustomEvent("jrc-video:refresh"));
+    refreshUploads();
+  }, {signal: lifetime.signal});
 
   picker?.addEventListener("change", () => {
     const files = [...picker.files];
@@ -245,8 +138,8 @@
   });
   root.jrcQueueUploads = addItems;
   root.jrcHasQueuedUploads = uploading;
-  root.jrcMediaBusy = () => draining || locked();
-  root.addEventListener("jrc-video:idle", drain);
+  root.jrcMediaBusy = () => refreshing || locked();
+  root.addEventListener("jrc-video:idle", refreshUploads);
   imageFile?.addEventListener("change", () => {
     const file = imageFile.files[0];
     imageFile.value = "";
@@ -340,8 +233,6 @@
 
   document.addEventListener("jrc:panel-unload", event => {
     if (event.detail?.panel && !event.detail.panel.contains(root)) return;
-    cancelUploads();
-    window.jrcAutosave?.guards.delete(guard);
     lifetime.abort();
   }, {signal: lifetime.signal});
 })();

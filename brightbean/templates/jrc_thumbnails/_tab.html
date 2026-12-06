@@ -3,7 +3,8 @@
     {% if selected %}
     <div id="thumbnail-{{ selected.pk }}" data-channel-thumbnail>
         {% if can_upload %}
-        <form method="post" action="{{ upload_url }}" enctype="multipart/form-data" data-thumbnail-add-form class="jrc-media-strip-actions">
+        <form method="post" action="{{ upload_url }}" enctype="multipart/form-data" data-thumbnail-add-form
+              data-output="{{ selected.pk }}" data-output-title="{{ selected.output_title }}" class="jrc-media-strip-actions">
             {% csrf_token %}<input type="hidden" name="tab" value="thumbnails">
             <button type="button" data-thumbnail-add class="jrc-media-primary">Upload version</button>
             <input type="file" name="image" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple data-thumbnail-add-input hidden{% if upload_error %} aria-invalid="true"{% endif %}>
