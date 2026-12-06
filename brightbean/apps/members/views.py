@@ -2,6 +2,7 @@
 
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -58,30 +59,40 @@ def member_list(request):
 def invite_member(request):
     """Create and send a team member invitation."""
     org = request.org
-    email = request.POST.get("email", "").strip()
-    workspace_id = request.POST.get("workspace_id", "")
-    workspace = Workspace.objects.filter(organization=org, is_archived=False, pk=workspace_id).first()
-    if not workspace:
-        return HttpResponse("Choose an active workspace in this organization.", status=422)
-    role = request.POST.get("role", "")
+    data = request.POST
+    workspace_invite = data.get("action") == "invite" or "workspace_id" in data or "role" in data
+    is_htmx = request.headers.get("HX-Request")
 
     try:
+        if workspace_invite:
+            workspace = _invite_workspace(org, data.get("workspace_id"))
+            org_role = OrgMembership.OrgRole.MEMBER
+            assignments = [{"role": data.get("role", "")}]
+        else:
+            workspace = None
+            org_role = data.get("org_role", OrgMembership.OrgRole.MEMBER)
+            assignments = _legacy_invite_assignments(org, data)
         invitation = services.create_invitation(
             org=org,
-            email=email,
-            org_role=OrgMembership.OrgRole.MEMBER,
-            workspace_assignments=[{"role": role}],
+            email=data.get("email", "").strip(),
+            org_role=org_role,
+            workspace_assignments=assignments,
             invited_by=request.user,
             inviter=request.user,
             workspace=workspace,
         )
-    except ValueError as e:
+    except (ValidationError, ValueError) as exc:
+        error = " ".join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
+        if workspace_invite and not is_htmx:
+            from .permission_views import render_users
+
+            return render_users(request, error=error, invite_error=True)
         return HttpResponse(
-            format_html('<div class="text-red-600 text-sm p-3">{}</div>', e),
+            format_html('<div class="text-red-600 text-sm p-3">{}</div>', error),
             status=422,
         )
 
-    if request.headers.get("HX-Request"):
+    if is_htmx:
         return render(
             request,
             "members/partials/invitation_row.html",
@@ -93,6 +104,29 @@ def invite_member(request):
         )
     activate_organization(request, request.org)  # Non-htmx fallback after a successful change.
     return redirect("members:list")
+
+
+def _invite_workspace(organization, workspace_id):
+    workspaces = Workspace.objects.filter(organization=organization, is_archived=False)
+    try:
+        return workspaces.get(pk=workspace_id)
+    except (Workspace.DoesNotExist, ValidationError) as exc:
+        raise ValueError("Choose an active workspace in this organization.") from exc
+
+
+def _legacy_invite_assignments(organization, data):
+    workspace_ids = [str(pk) for pk in organization.workspaces.filter(is_archived=False).values_list("pk", flat=True)]
+    selected_ids = {key[3:] for key in data if key.startswith("ws_") and not key.startswith("ws_role_")}
+    if not selected_ids.issubset(workspace_ids):
+        raise ValueError("Workspace does not belong to this organization.")
+    return [
+        {
+            "workspace_id": workspace_id,
+            "role": data.get(f"ws_role_{workspace_id}", WorkspaceMembership.WorkspaceRole.VIEWER),
+        }
+        for workspace_id in workspace_ids
+        if data.get(f"ws_{workspace_id}")
+    ]
 
 
 # ---------------------------------------------------------------------------

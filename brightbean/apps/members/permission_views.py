@@ -210,7 +210,7 @@ def _invitation_has_no_live_workspace(invitation, organization):
     return not organization.workspaces.filter(pk__in=workspace_ids, is_archived=False).exists()
 
 
-def render_users(request, *, workspace=None, manager=None, error=""):
+def render_users(request, *, workspace=None, manager=None, error="", invite_error=False):
     organization = workspace.organization if workspace else request.org
     org_manager = request.org_membership if manager is None or manager.is_org_access else None
     is_owner = org_manager and org_manager.org_role == OrgMembership.OrgRole.OWNER
@@ -229,12 +229,11 @@ def render_users(request, *, workspace=None, manager=None, error=""):
     permissions = manager.effective_permissions if manager and not workspace.is_archived else {}
     if manager is None:
         permissions = {"invite_workspace_users": True, "change_workspace_roles": True}
-    if workspace:
-        choices = management.user_role_choices(organization, manager, org_manager)
-    else:
-        choices = [(value, label) for value, label in management.role_choices(organization) if value != "owner"]
-        if org_manager and org_manager.org_role == OrgMembership.OrgRole.OWNER:
-            choices.insert(0, (OrgMembership.OrgRole.ADMIN, "Admin"))
+    invite_workspaces = ()
+    if not workspace and org_manager:
+        invite_workspaces = organization.workspaces.filter(is_archived=False).order_by("name", "pk")
+    can_invite = permissions.get("invite_workspace_users") and bool(workspace or invite_workspaces)
+    choices = management.user_role_choices(organization, manager, org_manager)
     choice_labels = dict(choices)
     rows = []
     unassigned = []
@@ -284,7 +283,7 @@ def render_users(request, *, workspace=None, manager=None, error=""):
                     )
                     continue
             else:
-                entry = None
+                entry = next((a for a in invite.workspace_assignments if a.get("workspace_invite")), None)
             label = invite.get_org_role_display()
             if entry and invite.org_role != OrgMembership.OrgRole.ADMIN:
                 role = entry.get("role", WorkspaceMembership.WorkspaceRole.VIEWER)
@@ -297,15 +296,15 @@ def render_users(request, *, workspace=None, manager=None, error=""):
             "organization": organization,
             "workspace": workspace,
             "org_workspaces": organization.workspaces.order_by("is_archived", "name", "pk") if org_manager else (),
-            "invite_workspaces": organization.workspaces.filter(is_archived=False).order_by("name", "pk")
-            if not workspace and org_manager
-            else (),
+            "invite_workspaces": invite_workspaces,
+            "can_invite": can_invite,
             "rows": rows,
             "unassigned": unassigned,
             "role_choices": choices,
             "permissions": permissions,
             "pending": pending,
             "error": error,
+            "invite_error": error and (invite_error or request.POST.get("action") == "invite"),
             "is_org_manager": bool(org_manager),
             "is_owner": is_owner,
             "settings_active": "members",

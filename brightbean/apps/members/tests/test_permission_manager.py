@@ -936,7 +936,8 @@ def test_organization_users_invite_chooses_workspace_role(organization, workspac
     assert b'name="workspace_id"' in owner_page.content
     assert b'name="role"' in owner_page.content
     assert b"Other workspace" in owner_page.content
-    assert b">Admin</option>" in owner_page.content
+    expected_roles = [*WorkspaceMembership.WorkspaceRole.values, str(custom.pk)]
+    assert RoleSelects(owner_page).selects == [["admin", *expected_roles]]
 
     invite_data = {
         "action": "invite",
@@ -953,11 +954,28 @@ def test_organization_users_invite_chooses_workspace_role(organization, workspac
         {"workspace_id": str(other.pk), "role": "editor", "workspace_invite": True, "custom_role_id": str(custom.pk)}
     ]
 
+    with patch("apps.members.services._send_invite_email", return_value=True):
+        response = owner_client.post(
+            reverse("members:invite"), {**invite_data, "email": "new-admin@example.invalid", "role": "admin"}
+        )
+    assert response.status_code == 302
+    admin_invite = Invitation.objects.get(email="new-admin@example.invalid")
+    assert admin_invite.org_role == OrgMembership.OrgRole.ADMIN
+    assert admin_invite.origin_workspace == other
+    assert admin_invite.workspace_assignments == []
+
+    with patch("apps.members.middleware.default_workspace_membership", return_value=None):
+        response = owner_client.get(reverse("members:list"))
+    assert {item["invite"].email: item["role"] for item in response.context["pending"]} == {
+        invite_data["email"]: "Reviewer",
+        admin_invite.email: "Admin",
+    }
+
     admin_client = browser(admin)
     with patch("apps.members.middleware.default_workspace_membership", return_value=None):
         admin_page = admin_client.get(reverse("members:list"))
     assert admin_page.status_code == 200
-    assert b">Admin</option>" not in admin_page.content
+    assert RoleSelects(admin_page).selects == [expected_roles]
     assert (
         admin_client.post(
             reverse("members:invite"),
@@ -978,6 +996,42 @@ def test_organization_users_invite_chooses_workspace_role(organization, workspac
         ).status_code
         == 422
     )
+
+
+def test_organization_invite_keeps_dialog_open_with_validated_selection(organization, workspace, settings):
+    settings.SIGNUP_MODE = "closed"
+    owner = user("owner", organization, org_role="owner")
+    other = Workspace.objects.create(organization=organization, name="Other workspace")
+    archived = Workspace.objects.create(organization=organization, name="Archived", is_archived=True)
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(owner)
+    with patch("apps.members.middleware.default_workspace_membership", return_value=None):
+        page = client.get(reverse("members:list"))
+    assert list(page.context["invite_workspaces"]) == [workspace, other]
+    data = {
+        "action": "invite",
+        "organization_id": organization.pk,
+        "email": "stranger@example.invalid",
+        "workspace_id": other.pk,
+        "role": "editor",
+    }
+    url = reverse("members:invite")
+    assert client.post(url, data).status_code == 403
+
+    data["csrfmiddlewaretoken"] = page.cookies["csrftoken"].value
+    response = client.post(url, data)
+    assert response.status_code == 422
+    assert b"Sign-up is closed" in response.content
+    assert b'x-init="$el.showModal()"' in response.content
+    assert f'<option value="{other.pk}" selected>'.encode() in response.content
+    assert b'<option value="editor" selected>' in response.content
+    assert b'<option value="viewer" selected>' not in response.content
+
+    for workspace_id in (str(archived.pk), "invalid", ""):
+        response = client.post(url, {**data, "workspace_id": workspace_id})
+        assert response.status_code == 422
+        assert b"Choose an active workspace in this organization." in response.content
+    assert not Invitation.objects.exists()
 
 
 def test_add_existing_member_to_another_workspace(organization, workspace):
