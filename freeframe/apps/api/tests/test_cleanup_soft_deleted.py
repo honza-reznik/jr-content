@@ -420,6 +420,7 @@ def test_gc_covers_all_inbound_fks_to_purged_tables():
     import apps.api.models.user  # noqa: F401
     import apps.api.models.instance_settings  # noqa: F401
     import apps.api.models.pending_transcode  # noqa: F401
+    import apps.api.models.background_upload  # noqa: F401
     from apps.api.database import Base
 
     # Every table the GC cascade hard-deletes rows from (grep `cleanup_tasks.py` for
@@ -430,6 +431,7 @@ def test_gc_covers_all_inbound_fks_to_purged_tables():
         "collection_shares", "share_link_items", "share_link_activity", "watermark_settings",
         "project_members", "project_brandings", "activity_logs", "annotations", "comment_attachments",
         "comment_reactions", "mentions", "notifications",
+        "jrc_background_uploads",
     }
     # (referencing_table, referencing_column) confirmed handled by a _purge_* helper.
     KNOWN_HANDLED = {
@@ -438,6 +440,8 @@ def test_gc_covers_all_inbound_fks_to_purged_tables():
         ("project_brandings", "project_id"), ("watermark_settings", "project_id"),
         ("metadata_fields", "project_id"), ("collections", "project_id"),
         ("project_members", "project_id"), ("activity_logs", "project_id"),
+        # Explicitly removed before a project is hard-deleted.
+        ("jrc_background_uploads", "project_id"),
         # -> folders.id
         ("assets", "folder_id"), ("share_links", "folder_id"), ("share_link_items", "folder_id"),
         ("asset_shares", "folder_id"), ("folders", "parent_id"),

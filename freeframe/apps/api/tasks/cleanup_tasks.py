@@ -277,6 +277,7 @@ def _purge_project(db, project_id, counts: PurgeCounts) -> None:
     p = db.query(Project).filter(Project.id == project_id).first()
     if p is None:
         return
+    db.query(BackgroundUpload).filter(BackgroundUpload.project_id == project_id).delete(synchronize_session=False)
     # assets first (covers foldered + loose); folder loops below are then empty
     for a in db.query(Asset).filter(Asset.project_id == project_id).all():
         _purge_asset(db, a.id, counts)
