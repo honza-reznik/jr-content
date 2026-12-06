@@ -21,7 +21,7 @@ from typing import Any
 
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import models, transaction
 
 
 class ChannelRemovalError(ValidationError):
@@ -115,17 +115,6 @@ def sync_post_scheduled_at(post):
         post.save(update_fields=["scheduled_at", "updated_at"])
 
 
-def set_post_proposal(post, proposed_at):
-    """Set the content's Target date; returns whether it changed.
-
-    P2-B48 (JRC-91): the outputs keep their own dates (they no longer follow the content's date).
-    The caller persists the Post in the same transaction and locks it first if it already exists.
-    """
-    changed = post.proposed_publish_at != proposed_at
-    post.proposed_publish_at = proposed_at
-    return changed
-
-
 # ---------------------------------------------------------------------------
 # Phase 2 — Agent-API-facing post creation
 # ---------------------------------------------------------------------------
@@ -162,6 +151,7 @@ def create_post(
     internal_notes: str = "",
     scheduled_at: dt.datetime | None = None,
     proposed_publish_at: dt.datetime | None = None,
+    output_proposed_at: dt.datetime | None = None,
     author=None,
     status: str = "draft",
     platform_overrides: dict[Any, dict[str, str | None]] | None = None,
@@ -289,6 +279,7 @@ def create_post(
                 account,
                 status=status,
                 scheduled_at=scheduled_at if status == "scheduled" else None,
+                proposed_publish_at=output_proposed_at,
                 override=(platform_overrides or {}).get(account.id) or {},
             )
         for position, (_mid, u) in enumerate(resolved):
@@ -308,24 +299,40 @@ def create_post(
     return post
 
 
-def _next_output_number(post, account, output_format):
-    """Number an output while the caller holds the content lock, including outputs in Trash."""
-    from django.db.models import Max
-
+def output_siblings(post, account, output_format):
     from apps.composer.models import PlatformPost
 
-    siblings = PlatformPost.all_objects.filter(post=post, social_account=account, output_format=output_format)
-    latest_number = siblings.aggregate(latest=Max("output_number"))["latest"]
-    if latest_number is None:
+    return PlatformPost.all_objects.filter(post=post, social_account=account, output_format=output_format)
+
+
+def next_format_number(siblings):
+    """Allocate the first available display number while the caller holds the content lock."""
+    live = siblings.filter(trashed_at__isnull=True)
+    numbers = {output.format_number for output in live.only("display_number", "output_number")}
+    if not numbers and not siblings.exists():
         return 0
-    if latest_number == 0:
-        siblings.update(output_number=1)
-        return 2
-    return latest_number + 1
+    if 0 in numbers:
+        first = next(number for number in range(1, len(numbers) + 1) if number not in numbers)
+        live.filter(models.Q(display_number=0) | models.Q(display_number__isnull=True, output_number=0)).update(
+            display_number=first
+        )
+        numbers.add(first)
+    return next(number for number in range(1, len(numbers) + 2) if number not in numbers)
+
+
+def _new_output_numbers(post, account, output_format):
+    siblings = output_siblings(post, account, output_format)
+    latest = siblings.aggregate(latest=models.Max("output_number"))["latest"]
+    return {
+        "output_number": 0 if latest is None else latest + 1,
+        "display_number": next_format_number(siblings),
+    }
 
 
 @transaction.atomic
-def add_platform_post(post, account, *, status="draft", scheduled_at=None, override=None, output_format=""):
+def add_platform_post(
+    post, account, *, status="draft", scheduled_at=None, proposed_publish_at=None, override=None, output_format=""
+):
     """Create one explicitly selected copy. Empty format uses the channel's default."""
     from apps.composer.models import PlatformPost, Post
 
@@ -336,23 +343,16 @@ def add_platform_post(post, account, *, status="draft", scheduled_at=None, overr
     output_format = output_format or channel_default(account)
     if output_format not in channel_formats(account):
         raise ValueError("Choose a format this channel offers.")
-    parent = Post.all_objects.select_for_update().only("pk", "scheduled_at", "proposed_publish_at").get(pk=post.pk)
+    Post.all_objects.select_for_update().only("pk").get(pk=post.pk)
     override = override or {}
-    # P2-B48 (JRC-91): a new output starts at the content's Target date as its own proposed date
-    # (outputs do not inherit it), unless the output or the content is already planned.
-    proposal = (
-        parent.proposed_publish_at
-        if scheduled_at is None and status != PlatformPost.Status.SCHEDULED and parent.scheduled_at is None
-        else None
-    )
     return PlatformPost.objects.create(
         post=post,
         social_account=account,
         output_format=output_format,
-        output_number=_next_output_number(post, account, output_format),
+        **_new_output_numbers(post, account, output_format),
         status=status,
         scheduled_at=scheduled_at,
-        proposed_publish_at=proposal,
+        proposed_publish_at=proposed_publish_at if scheduled_at is None and status != "scheduled" else None,
         platform_specific_title=override.get("title"),
         platform_specific_caption=override.get("caption"),
         platform_specific_first_comment=override.get("first_comment"),
@@ -378,7 +378,7 @@ def account_copy(post, account, defaults=None):
         return existing[0], False
     fields = dict(defaults or {})
     output_format = fields.get("output_format") or channel_default(account)
-    fields.update(output_format=output_format, output_number=_next_output_number(post, account, output_format))
+    fields.update(output_format=output_format, **_new_output_numbers(post, account, output_format))
     return PlatformPost.objects.create(post=post, social_account=account, **fields), True
 
 

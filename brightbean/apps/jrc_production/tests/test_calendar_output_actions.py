@@ -6,6 +6,7 @@ import pytest
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.calendar.drag import date_revision
 from apps.calendar.models import QueueEntry
 from apps.calendar.services import create_default_queue_and_slots, repair_future_published_scheduled_at
 from apps.composer.models import PlatformPost, Post
@@ -209,10 +210,7 @@ def test_client_changes_existing_output_date_without_changing_workflow(
     # P2-B48 (AK1): the client changes the output's date from its tag in the header.
     tag_action = "change_output_date" if status == "scheduled" else "change_proposed_output_date"
     assert f'name="action" value="{tag_action}"' in response.content.decode()
-    # No Target date: the client can neither set nor see one on content with outputs.
-    assert not response.context["can_edit_proposal"] and b"data-target-date hidden" in response.content
-    header = reverse("jrc_production:proposed_date", args=[workspace.pk, post.pk])
-    assert client.post(header, {"proposed_publish_at": new.strftime("%Y-%m-%dT%H:%M")}).status_code == 403
+    assert b"data-target-date" not in response.content
     sibling = PlatformPost.objects.get(pk=sibling.pk)
     assert sibling.publication_timing.at is None
 
@@ -255,11 +253,6 @@ def test_detail_rejects_date_only_output_edits_without_planning_rights(
     assert b'value="change_output_date"' not in page.content
     assert b'value="change_proposed_output_date"' not in page.content
     assert b"data-output-date-form" not in page.content
-    if role == "viewer":
-        assert b"data-proposal-form" not in page.content
-        header = reverse("jrc_production:proposed_date", args=[workspace.pk, post.pk])
-        assert client.post(header, {"proposed_publish_at": "2035-05-10T11:00"}).status_code == 403
-
     for action in ("change_output_date", "change_proposed_output_date"):
         data = {"action": action, "platform_post": reel.pk, "scheduled_at": "2035-05-10T11:00"}
         assert client.post(publish, data).status_code == 403
@@ -302,17 +295,6 @@ def test_custom_client_dates_follow_its_grants(client, workspace, user, outputs,
     reel.refresh_from_db()
     assert reel.status == "draft" and reel.scheduled_at is None
 
-    header = reverse("jrc_production:proposed_date", args=[workspace.pk, post.pk])
-    assert client.post(header, {"proposed_publish_at": ""}).status_code == 403
-    custom.permissions["create_posts"] = True
-    custom.permissions["change_dates"] = False
-    custom.save(update_fields=["permissions"])
-    assert b"data-clear-proposal" not in client.get(detail).content
-    assert client.post(header, {"proposed_publish_at": ""}).status_code == 403
-    custom.permissions["change_dates"] = True
-    custom.save(update_fields=["permissions"])
-    assert b"data-clear-proposal" in client.get(detail).content
-    assert client.post(header, {"proposed_publish_at": ""}).status_code == 200
     # P2-B49: planning follows the same grant (publish_directly) for a client with a custom role.
     planned = client.post(publish, {**edit, "action": "set_date"})
     assert planned.status_code == (302 if grant else 403)
@@ -487,8 +469,8 @@ def test_scheduled_output_does_not_appear_as_a_proposal_for_an_undated_draft(cli
     channels = {item["variant"].pk: item for item in detail.context["publish_channels"]}
     assert channels[reel.pk]["scheduled_at"] == when
     assert channels[sibling.pk]["scheduled_at"] is None
-    assert not channels[reel.pk]["proposed_date"]
-    assert not channels[sibling.pk]["proposed_date"]
+    assert channels[reel.pk]["date"].state == "proposed"
+    assert channels[sibling.pk]["date"].state == "no_date"
     assert b'value="propose_output_date"' in detail.content
 
 
@@ -505,10 +487,16 @@ def test_a_date_change_leaves_the_date_of_an_output_in_trash(client, workspace, 
     client.force_login(user)
     if change == "header":
         response = client.post(
-            reverse("jrc_production:proposed_date", args=[workspace.pk, post.pk]),
-            {"proposed_publish_at": new.strftime("%Y-%m-%dT%H:%M")},
+            reverse("jrc_production:content_detail", args=[workspace.pk, post.pk]),
+            {
+                "action": "propose_output_date",
+                "from_header": "1",
+                "platform_post": reel.pk,
+                "date_revision": date_revision(reel),
+                "scheduled_at": new.strftime("%Y-%m-%dT%H:%M"),
+            },
         )
-        assert response.status_code == 200
+        assert response.status_code == 302
     else:
         if change == "scheduled_calendar":
             reel.status = "scheduled"
@@ -640,7 +628,7 @@ def test_published_output_can_correct_its_past_publication_date_and_undo(client,
     assert f'data-platform-post-id="{reel.pk}"' not in day_page(initial.date())
     assert f'data-output-date="{corrected:%Y-%m-%dT%H:%M}"' in day_page(corrected.date())
     detail = client.get(reverse("jrc_production:content_detail", args=[workspace.pk, post.pk]))
-    tag = next(tag for tag in detail.context["output_date_tags"] if tag["output"].pk == reel.pk)
+    tag = next(tag for tag in detail.context["format_rows"] if tag["output"].pk == reel.pk)
     assert tag["date"].at == corrected and tag["action"] == "change_output_date"
 
     undone = client.post(
@@ -749,7 +737,7 @@ def test_client_header_offers_each_editable_date_by_output(client, workspace, us
     detail = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
     header = client.get(detail, {"tab": "publish", "output": published.pk})
     assert header.status_code == 200 and b"Correct publication date" in header.content
-    tags = {tag["output"].pk: tag for tag in header.context["output_date_tags"]}
+    tags = {tag["output"].pk: tag for tag in header.context["format_rows"]}
     assert tags[published.pk]["date"].at == actual and tags[published.pk]["action"] == "change_output_date"
     assert tags[scheduled.pk]["date"].at == future and tags[scheduled.pk]["action"] == "change_output_date"
     rows = {item["variant"].pk: item for item in header.context["publish_channels"]}
@@ -958,8 +946,8 @@ def test_calendar_dates_are_shared_with_the_board_and_detail_and_can_be_cleared(
     card = next(card for column in board.context["columns"] for card in column["cards"] if card["post"] == post)
     assert card["date"] == earlier and card["date_label"] == "Proposed" and card["date_more"] == 1
     detail = client.get(detail_url, {"tab": "publish"})
-    assert b"data-target-date hidden" in detail.content  # no Target date set
-    tags = {tag["output"].pk: tag["date"].at for tag in detail.context["output_date_tags"]}
+    assert b"data-target-date" not in detail.content
+    tags = {tag["output"].pk: tag["date"].at for tag in detail.context["format_rows"]}
     assert tags == {reel.pk: earlier, sibling.pk: initial}
     assert {item["variant"].pk: item["scheduled_at"] for item in detail.context["publish_channels"]} == {
         reel.pk: earlier,

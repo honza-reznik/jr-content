@@ -5,7 +5,6 @@ import json
 import uuid
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
-from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from django.contrib.auth.decorators import login_required
@@ -225,7 +224,7 @@ def _get_filtered_platform_posts(workspace, request):
     qs = (
         _enabled_platform_posts()
         .filter(post__workspace_id=workspace.id)
-        .select_related("post", "post__author", "post__category", "social_account", "jrc_publication")
+        .select_related("post", "post__author", "post__category")
         # Chips render the post's first media thumbnail; without this each chip
         # would fire its own media_attachments + media_asset queries (N+1) on
         # every month/week/day render.
@@ -282,37 +281,15 @@ def _get_filtered_platform_posts(workspace, request):
     return qs
 
 
-def _channel_less_calendar_rows(workspace, request, first_date, last_date):
-    """Render a dated idea without inventing a persisted channel copy or a publication slot."""
-    from django.db.models.functions import Coalesce
-
-    posts = (
-        _get_filtered_posts(workspace, request)
-        .exclude(pk__in=PlatformPost.objects.values("post_id"))
-        .annotate(effective_at=Coalesce("scheduled_at", "proposed_publish_at"))
-        .filter(effective_at__date__gte=first_date, effective_at__date__lte=last_date)
-    )
-    return [
-        SimpleNamespace(
-            post=post,
-            post_id=post.pk,
-            social_account=None,
-            social_account_id=None,
-            effective_at=post.effective_at,
-            is_reschedulable=False,
-            is_bulk_selectable=False,
-        )
-        for post in posts
-    ]
-
-
 def _enabled_platform_posts():
     """Visible variants from explicitly enabled workspace channels."""
     return with_content_item_counts(
         PlatformPost.objects.exclude(pending_content(prefix="post__")).filter(
             social_account__jrc_channel__is_enabled=True
         )
-    ).select_related("post", "post__jrc_production", "social_account", "social_account__jrc_channel", "jrc_publication")
+    ).select_related(
+        "post", "post__jrc_production", "social_account__jrc_channel", "jrc_publication", "manual_schedule_recorded_by"
+    )
 
 
 def _stage_for_calendar(post):
@@ -1049,15 +1026,13 @@ def _month_view_data(request, workspace, target_date, context):
         .order_by("effective_at")
     )
 
-    platform_posts = [*platform_posts, *_channel_less_calendar_rows(workspace, request, first_day, last_day)]
-
     # Also include drafts without scheduled_at for the current month
     drafts = (
         _get_filtered_posts(workspace, request)
         .filter(
             platform_posts__status="draft",
             platform_posts__trashed_at__isnull=True,
-            scheduled_at__isnull=True,
+            platform_posts__scheduled_at__isnull=True,
         )
         .distinct()
         .order_by("-updated_at")[:10]
@@ -1155,12 +1130,6 @@ def _week_view_data(request, workspace, target_date, context):
         .order_by("effective_at")
     )
 
-    platform_posts.extend(
-        _channel_less_calendar_rows(
-            workspace, request, week_days[0] - timedelta(days=1), week_days[-1] + timedelta(days=1)
-        )
-    )
-
     # Group PlatformPosts by (date, hour) in the display timezone
     week_days_set = set(week_days)
     posts_by_slot = defaultdict(list)
@@ -1250,12 +1219,6 @@ def _day_view_data(request, workspace, target_date, context):
         .order_by("effective_at")
     )
 
-    platform_posts.extend(
-        _channel_less_calendar_rows(
-            workspace, request, target_date - timedelta(days=1), target_date + timedelta(days=1)
-        )
-    )
-
     # Group by hour in the display timezone, filtering to the target date
     posts_by_hour = defaultdict(list)
     for pp in platform_posts:
@@ -1314,9 +1277,12 @@ def _day_view(request, workspace, target_date, context):
 
 def _list_view(request, workspace, target_date, context):
     """Render list/table view of posts."""
+    from apps.jrc_production.output_dates import content_output_dates
+
     posts = list(_get_filtered_posts(workspace, request).order_by("-scheduled_at", "-created_at")[:200])
     for post in posts:
         post.pipeline_stage, post.pipeline_stage_label = _stage_for_calendar(post)
+        post.output_dates = content_output_dates(post)
 
     has_connected_accounts = (
         SocialAccount.objects.filter(

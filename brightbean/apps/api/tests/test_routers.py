@@ -673,7 +673,7 @@ class TestFailedAuthThrottle:
 
 
 # ---------------------------------------------------------------------------
-# proposed_publish_at — optional content Target date on /posts
+# proposed_publish_at — optional format proposals on /posts
 # ---------------------------------------------------------------------------
 
 
@@ -695,13 +695,15 @@ class TestProposedPublishAt:
         assert r.status_code == 201, r.content
         body = r.json()
         assert body["proposed_publish_at"] == self._WHEN
-        assert Post.objects.get(id=body["id"]).proposed_publish_at is not None
+        assert body["platform_posts"][0]["proposed_publish_at"] == self._WHEN
+        assert Post.objects.get(id=body["id"]).proposed_publish_at is None
+        assert PlatformPost.objects.get(post_id=body["id"]).proposed_publish_at is not None
 
     def test_create_draft_defaults_proposed_to_null(self, client_with_token, social_account):
         body = self._create_draft(client_with_token, social_account).json()
         assert body["proposed_publish_at"] is None
 
-    def test_schedule_action_keeps_target_date(self, client_with_token, social_account):
+    def test_schedule_action_rejects_proposed_date(self, client_with_token, social_account):
         when = (timezone.now() + timedelta(hours=3)).isoformat()
         r = client_with_token.post(
             "/api/v1/posts/",
@@ -716,8 +718,7 @@ class TestProposedPublishAt:
             ),
             content_type="application/json",
         )
-        assert r.status_code == 201, r.content
-        assert r.json()["proposed_publish_at"] == self._WHEN
+        assert r.status_code == 422, r.content
 
     def test_retrieve_returns_proposed(self, client_with_token, social_account):
         pid = self._create_draft(client_with_token, social_account, proposed_publish_at=self._WHEN).json()["id"]
@@ -736,10 +737,8 @@ class TestProposedPublishAt:
         )
         assert r.status_code == 200, r.content
         assert r.json()["proposed_publish_at"] == self._WHEN
-        # P2-B48 (JRC-91): the content's Target date; the output keeps its own date.
-        kept = output.proposed_publish_at
         output.refresh_from_db()
-        assert output.proposed_publish_at == kept
+        assert output.proposed_publish_at.isoformat() == self._WHEN.replace("Z", "+00:00")
 
     def test_patch_leaves_a_trashed_output_date_outside_the_key_scope(self, client_with_token, social_account):
         pid = self._create_draft(client_with_token, social_account).json()["id"]
@@ -755,13 +754,12 @@ class TestProposedPublishAt:
             data=json.dumps({"proposed_publish_at": self._WHEN}),
             content_type="application/json",
         )
-        # P2-B48: the Target date no longer clears outputs' dates, so no output outside the key is touched.
         assert r.status_code == 200, r.content
-        assert Post.objects.get(pk=pid).proposed_publish_at is not None
+        assert Post.objects.get(pk=pid).proposed_publish_at is None
         output.refresh_from_db()
         assert output.proposed_publish_at == old
 
-    def test_schedule_route_keeps_target_date(self, client_with_token, social_account):
+    def test_schedule_route_commits_the_schedule(self, client_with_token, social_account):
         pid = self._create_draft(client_with_token, social_account, proposed_publish_at=self._WHEN).json()["id"]
         when = (timezone.now() + timedelta(hours=3)).isoformat()
         r = client_with_token.post(
@@ -772,9 +770,9 @@ class TestProposedPublishAt:
         assert r.status_code == 200, r.content
         body = r.json()
         assert body["scheduled_at"] is not None
-        assert body["proposed_publish_at"] == self._WHEN
+        assert body["proposed_publish_at"] is None
 
-    def test_patch_target_date_on_scheduled_post_leaves_schedule_untouched(self, client_with_token, social_account):
+    def test_patch_proposal_on_scheduled_output_leaves_schedule_untouched(self, client_with_token, social_account):
         when = (timezone.now() + timedelta(hours=3)).isoformat()
         pid = client_with_token.post(
             "/api/v1/posts/",
@@ -794,34 +792,45 @@ class TestProposedPublishAt:
             data=json.dumps({"proposed_publish_at": self._WHEN, "caption": "changed"}),
             content_type="application/json",
         )
-        assert r.status_code == 200, r.content
-        assert r.json()["proposed_publish_at"] == self._WHEN
+        assert r.status_code == 409, r.content
         post = Post.objects.get(pk=pid)
         assert post.scheduled_at == before.scheduled_at == post.platform_posts.get().scheduled_at
-        assert post.caption == "changed"
+        assert post.caption == "hi"
 
-    def test_patch_target_date_on_published_post_does_not_reopen_content(self, client_with_token, social_account):
+    def test_patch_proposal_on_published_output_leaves_history(self, client_with_token, social_account):
         pid = self._create_draft(client_with_token, social_account).json()["id"]
         moment = timezone.now()
         PlatformPost.objects.filter(post_id=pid).update(status="published", published_at=moment)
-        url = f"/api/v1/posts/{pid}"
-        changed = client_with_token.patch(
-            url, data=json.dumps({"proposed_publish_at": self._WHEN}), content_type="application/json"
-        )
-        assert changed.status_code == 200, changed.content
-        assert changed.json()["proposed_publish_at"] == self._WHEN
-        denied = client_with_token.patch(
-            url,
-            data=json.dumps({"proposed_publish_at": None, "caption": "Changed after publication"}),
+        response = client_with_token.patch(
+            f"/api/v1/posts/{pid}",
+            data=json.dumps({"proposed_publish_at": self._WHEN}),
             content_type="application/json",
         )
-        assert denied.status_code == 409, denied.content
+        assert response.status_code == 409
+        assert PlatformPost.objects.get(post_id=pid).published_at == moment
+
+    def test_patch_requires_output_selection_and_returns_only_format_dates(self, client_with_token, social_account):
+        from apps.composer.services import add_platform_post
+
+        pid = self._create_draft(client_with_token, social_account).json()["id"]
         post = Post.objects.get(pk=pid)
-        assert post.caption == "hi" and post.platform_posts.get().published_at == moment
-        assert post.proposed_publish_at is not None
-        cleared = client_with_token.patch(
-            url, data=json.dumps({"proposed_publish_at": None}), content_type="application/json"
+        Post.objects.filter(pk=pid).update(proposed_publish_at=timezone.now(), scheduled_at=timezone.now())
+        first = post.platform_posts.get()
+        second = add_platform_post(post, social_account)
+        url = f"/api/v1/posts/{pid}"
+        previous = client_with_token.get(url).json()
+        assert previous["proposed_publish_at"] is None and previous["scheduled_at"] is None
+        ambiguous = client_with_token.patch(
+            url, data=json.dumps({"proposed_publish_at": self._WHEN}), content_type="application/json"
         )
-        assert cleared.status_code == 200, cleared.content
-        post.refresh_from_db()
-        assert post.proposed_publish_at is None and post.platform_posts.get().published_at == moment
+        assert ambiguous.status_code == 422
+        response = client_with_token.patch(
+            url,
+            data=json.dumps({"proposed_publish_at": self._WHEN, "output_id": str(second.pk)}),
+            content_type="application/json",
+        )
+        assert response.status_code == 200, response.content
+        outputs = {row["id"]: row for row in response.json()["platform_posts"]}
+        assert outputs[str(first.pk)]["publication_state"] == "no_date"
+        assert outputs[str(second.pk)]["publication_state"] == "proposed"
+        assert outputs[str(second.pk)]["publication_at"] == self._WHEN

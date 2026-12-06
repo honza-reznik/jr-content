@@ -81,7 +81,7 @@ podle fáze, filtr klienta, barva a název klienta na kartě. Jen ke čtení.{% 
           <div class="ov-client"><span class="ov-dot" style="background:{{ post.workspace.accent_color }}" aria-hidden="true"></span><span>{{ post.workspace.name }}</span></div>
           <h3><a href="{% url 'jrc_production:overview_content' post_id=post.id %}">{{ post.title|default:"Untitled content" }}</a></h3>
           <div class="ov-meta">
-            {% for channel in card.channels %}<span class="ov-channel" style="background:{{ channel.account.jrc_accent_color }};color:{{ channel.account.jrc_accent_text_color }}" title="{{ channel.name }} · {{ channel.formats|join:', ' }}">{% include "jrc_channels/icon.html" with account=channel.account %} <b>{{ channel.formats|join:", " }}</b> · {{ channel.name }}</span>{% empty %}<span>No channel</span>{% endfor %}
+            {% for channel in card.channels %}<span class="ov-channel" style="background:{{ channel.account.jrc_accent_color }};color:{{ channel.account.jrc_accent_text_color }}" title="{{ channel.name }}{% for entry in channel.dates %} · {{ entry.name }} ({{ entry.date.label }}){% endfor %}">{% include "jrc_channels/icon.html" with account=channel.account %} <b>{{ channel.formats|join:", " }}</b> · {{ channel.name }}</span>{% empty %}<span>No channel</span>{% endfor %}
             {% include "jrc_production/_card_date.html" %}
             {% if post.shotlist_total %}<span>Shotlist {{ post.shotlist_done }}/{{ post.shotlist_total }}</span>{% endif %}
             {% if card.client_review %}<span class="ov-status">Awaiting client sign-off</span>{% endif %}

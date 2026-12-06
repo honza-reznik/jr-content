@@ -173,7 +173,8 @@ def date_revision(output):
     """Compare the date and state the user saw when opening the form."""
     at = calendar_output_date(output)
     original = at.astimezone(UTC).isoformat() if at else ""
-    return f"{output.status}|{output.publication_timing.proposed}|{original}"
+    recorded = output.manual_schedule_recorded_at if output.manually_scheduled else None
+    return f"{output.status}|{output.publication_timing.proposed}|{original}|{recorded or ''}"
 
 
 def change_output_date(output, membership, new_dt, *, proposal_only=False, undated=False, revision=None):
@@ -216,7 +217,7 @@ def change_output_dates_to(changes):
     """Change locked outputs only. A proposed date does not queue publication.
 
     P2-B48 (JRC-91, JRC-85): every output keeps its own date, also when all outputs of a content move
-    together. The optional Target date stays independent.
+    together.
     """
     from apps.composer.services import sync_post_scheduled_at
 

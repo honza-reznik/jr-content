@@ -553,7 +553,7 @@ def test_editor_resubmits_only_the_returned_output_after_a_sibling_is_published(
     form = {"decision": "resubmit", "platform_post": story.pk, "expected_status": "changes_requested"}
     assert login(ella).post(decide_url(post), form).status_code == 403
     browser = login(editor)
-    assert b"Send back to review" in browser.get(detail(post, story)).content
+    assert b"Ready for approval" in browser.get(detail(post, story, tab="content")).content
     response = browser.post(decide_url(post), form, follow=True)
     assert b"to review." in response.content
     assert statuses(post) == {reel.pk: "approved", text.pk: "published", story.pk: "pending_review"}
@@ -568,7 +568,7 @@ def test_editor_submits_a_draft_after_a_sibling_is_published(workspace, user, el
     form = {"decision": "resubmit", "platform_post": story.pk, "expected_status": "draft"}
     assert login(ella).post(decide_url(post), form).status_code == 403
     browser = login(editor)
-    assert b"Send to review" in browser.get(detail(post, story)).content
+    assert b"Ready for approval" in browser.get(detail(post, story, tab="content")).content
     assert browser.post(decide_url(post), form).status_code == 302
     assert statuses(post) == {reel.pk: "draft", story.pk: "pending_review", published.pk: "published"}
     assert ApprovalAction.objects.filter(post=post, platform_post=story, action="submitted", user=editor).exists()
@@ -695,7 +695,7 @@ def test_client_sees_publish_actions_on_a_draft_in_a_mode_with_approval(workspac
     set_mode(workspace, TWO_STAGE)
     post = three["post"]
     page = login(ella).get(detail(post, three["text"], tab="publish")).content.decode()
-    assert "Mark as published" in page and "Set date" in page
+    assert "Mark as published" in page and "Confirm scheduled manually" in page
     assert "It needs approval" not in page
 
 
@@ -723,7 +723,7 @@ def test_client_can_set_output_date_but_cannot_delete_channel_queue(workspace, u
     queue = Queue.objects.create(workspace=workspace, social_account=output.social_account, name="Weekly")
     browser = login(ella)
     page = browser.get(detail(post, output, "publish"))
-    assert b"Set date" in page.content
+    assert b"Confirm scheduled manually" in page.content
     when = timezone.now() + timedelta(days=1)
     response = browser.post(
         detail(post, output, "publish"),

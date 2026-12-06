@@ -1,20 +1,21 @@
-# JR Content: přidáno 2026-11-29 (blok P2-B48, JRC-91, JRC-85), AGPL-3.0.
-"""Publication dates shared by the detail, board and calendar."""
+"""Publication dates shared by detail, approval, boards and calendars."""
 
 from dataclasses import dataclass
 from datetime import datetime
 
-from apps.calendar.drag import calendar_output_date, manual_publication
+from apps.calendar.drag import calendar_output_date
 from apps.composer.models import PlatformPost
 
 Status = PlatformPost.Status
+NO_DATE = "no_date"
 PROPOSED = "proposed"
-PUBLISHED_MANUALLY = "published_manually"
+SCHEDULED_MANUALLY = "scheduled_manually"
 STATE_LABELS = {
+    NO_DATE: "No date",
     PROPOSED: "Proposed",
+    SCHEDULED_MANUALLY: "Scheduled manually",
     Status.SCHEDULED: "Scheduled",
-    Status.PUBLISHED: "Published (automatically)",
-    PUBLISHED_MANUALLY: "Published (manually)",
+    Status.PUBLISHED: "Published",
 }
 
 
@@ -26,31 +27,37 @@ class OutputDate:
 
     @property
     def label(self):
-        return STATE_LABELS.get(self.state) or self.output.get_status_display()
+        return STATE_LABELS[self.state]
 
     @property
     def published(self):
-        return self.output.status == Status.PUBLISHED
+        return self.state == Status.PUBLISHED
+
+    @property
+    def recorded_at(self):
+        return self.output.manual_schedule_recorded_at if self.state == SCHEDULED_MANUALLY else None
+
+    @property
+    def recorded_by(self):
+        return self.output.manual_schedule_recorded_by if self.recorded_at else None
 
 
 def output_date(output):
-    """Show the actual date of publication or the output's own proposed or scheduled date."""
     at = calendar_output_date(output)
-    if manual_publication(output):
-        state = PUBLISHED_MANUALLY
-    elif output.status in (Status.PUBLISHED, Status.PUBLISHING, Status.FAILED):
-        state = output.status
-    elif output.status == Status.SCHEDULED or output.scheduled_at:
+    if output.status == Status.PUBLISHED:
+        state = Status.PUBLISHED
+    elif output.manually_scheduled:
+        state = SCHEDULED_MANUALLY
+    elif not at:
+        state = NO_DATE
+    elif not output.is_manual_output and output.status in (Status.SCHEDULED, Status.PUBLISHING, Status.FAILED):
         state = Status.SCHEDULED
-    elif output.proposed_publish_at:
-        state = PROPOSED
     else:
-        state = output.status
+        state = PROPOSED
     return OutputDate(output, at, state)
 
 
 def content_output_dates(post):
-    """Every active output in the order of the detail tags."""
     outputs = sorted(post.platform_posts.all(), key=lambda output: output.output_sort_key)
     return [output_date(output) for output in outputs]
 
@@ -61,38 +68,24 @@ class CardDate:
     label: str
     more: int
     dated_outputs: tuple[OutputDate, ...]
+    formats: list[OutputDate]
     upcoming_at: datetime | None = None
 
 
 def card_date(post):
-    """Choose the date on the card and the independent sort date for Ready to Publish."""
     rows = content_output_dates(post)
     dated = tuple(sorted((row for row in rows if row.at), key=lambda row: (row.at, row.state == PROPOSED)))
     upcoming = next((row for row in dated if not row.published), None)
     if upcoming:
-        return CardDate(upcoming.at, upcoming.label, len(dated) - 1, dated, upcoming.at)
+        return CardDate(upcoming.at, upcoming.label, len(dated) - 1, dated, rows, upcoming.at)
     if dated and all(row.published for row in rows):
-        return CardDate(dated[-1].at, "Published", len(dated) - 1, dated)
-    if dated:
-        return CardDate(None, "", 0, dated)
-    if not rows and post.scheduled_at:
-        return CardDate(post.scheduled_at, "Scheduled", 0, ())
-    target = post.target_timing.at
-    return CardDate(target, "Target" if target else "", 0, ())
+        return CardDate(dated[-1].at, "Published", len(dated) - 1, dated, rows)
+    return CardDate(None, "", 0, dated, rows)
 
 
 def output_stage(output):
-    """Use the same publication state as the detail, with the calendar's stage styling."""
     from .models import PipelineStage
     from .services import _STATUS_TO_STAGE
 
-    row = output_date(output)
-    if row.published:
-        stage = PipelineStage.PUBLISHED
-    elif row.state in (Status.SCHEDULED, Status.PUBLISHING, Status.FAILED):
-        stage = PipelineStage.READY
-    elif output.status == Status.DRAFT:
-        stage = PipelineStage.IDEA
-    else:
-        stage = _STATUS_TO_STAGE[output.status]
-    return stage, row.label
+    stage = PipelineStage.IDEA if output.status == Status.DRAFT else _STATUS_TO_STAGE[output.status]
+    return stage, output_date(output).label

@@ -12,7 +12,6 @@ Models:
 """
 
 import uuid
-from collections import Counter
 from datetime import datetime
 from typing import NamedTuple
 from urllib.parse import urlsplit
@@ -317,15 +316,12 @@ class Post(models.Model):
 
     @property
     def publication_timing(self):
-        """The earliest dated active output; without one the content's own date (Target date, P2-B48)."""
-        outputs = self.platform_posts.all()
-        if not outputs and self.scheduled_at:
-            return PublicationTiming(self.scheduled_at, False)  # Legacy channel-less plan.
-        timings = (output.publication_timing for output in outputs)
+        """The earliest dated active output."""
+        timings = (output.publication_timing for output in self.platform_posts.all())
         return min(
             (timing for timing in timings if timing.at is not None),
             key=lambda timing: (timing.at, timing.proposed),
-            default=self.target_timing,
+            default=PublicationTiming(None, False),
         )
 
     @property
@@ -430,6 +426,7 @@ class PlatformPost(models.Model):
         "next_retry_at",
         "publish_error",
         "proposed_publish_at",
+        "manual_schedule_for",
     )
 
     # Statuses that must never be removed by *accidental* deletion paths
@@ -526,6 +523,12 @@ class PlatformPost(models.Model):
     output_format = OutputFormatField(max_length=40, blank=True, default="")
     output_number = models.PositiveIntegerField(default=0)
     output_name = models.CharField(max_length=100, blank=True, default="")
+    display_number = models.PositiveIntegerField(null=True, blank=True)
+    manual_schedule_for = models.DateTimeField(null=True, blank=True)
+    manual_schedule_recorded_at = models.DateTimeField(null=True, blank=True)
+    manual_schedule_recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
 
     # Per-platform overrides (null = use base post values)
     platform_specific_title = models.TextField(blank=True, null=True)
@@ -672,6 +675,8 @@ class PlatformPost(models.Model):
                 f"Allowed: {self.VALID_TRANSITIONS.get(self.status, set())}"
             )
         self.status = new_status
+        if new_status in ("scheduled", "draft", "pending_review", "pending_client"):
+            self.manual_schedule_for = None
         if new_status == "published":
             self.published_at = timezone.now()
         if new_status == "scheduled":
@@ -742,34 +747,46 @@ class PlatformPost(models.Model):
         return output_formats.channel_format_name(self.social_account, self.output_format)
 
     @property
+    def format_number(self):
+        return self.display_number if self.display_number is not None else self.output_number
+
+    @property
     def display_name(self):
-        def base_name(output, counts):
+        def base_name(output):
             if output["name"]:
                 return output["name"]
             name = output_formats.channel_format_name(self.social_account, output["format"])
-            number = output["number"]
-            return f"{name} {number}" if number and counts[output["format"]] > 1 else name
+            return f"{name} {output['number']}" if output["number"] else name
 
         if self._state.adding or not self.post_id or not self.social_account_id:
             return self.output_name or self.format_name
         siblings = getattr(self, "_output_siblings", None)
         if siblings is None:
             siblings = [
-                {"id": str(pk), "name": name, "format": fmt, "number": number}
-                for pk, name, fmt, number in PlatformPost.all_objects.filter(
-                    post_id=self.post_id, social_account_id=self.social_account_id
+                {"id": str(pk), "name": name, "format": fmt, "number": display if display is not None else number}
+                for pk, name, fmt, display, number in PlatformPost.all_objects.filter(
+                    post_id=self.post_id, social_account_id=self.social_account_id, trashed_at__isnull=True
                 )
                 .exclude(pk=self.pk)
-                .values_list("pk", "output_name", "output_format", "output_number")
+                .values_list("pk", "output_name", "output_format", "display_number", "output_number")
             ]
-        current = {"name": self.output_name, "format": self.output_format, "number": self.output_number}
+        current = {"name": self.output_name, "format": self.output_format, "number": self.format_number}
         siblings = [sibling for sibling in siblings if sibling["id"] != str(self.pk)] + [current]
-        counts = Counter(sibling["format"] for sibling in siblings)
-        label = base_name(current, counts)
-        if sum(base_name(sibling, counts).casefold() == label.casefold() for sibling in siblings) > 1:
+        label = base_name(current)
+        if not self.trashed_at and sum(base_name(sibling).casefold() == label.casefold() for sibling in siblings) > 1:
             # The output's identity, not its account, distinguishes colliding names.
             return f"{label} · {str(self.pk)[:8]}"
         return label
+
+    @property
+    def manually_scheduled(self):
+        return (
+            self.is_manual_output
+            and self.status == self.Status.SCHEDULED
+            and self.manual_schedule_recorded_at is not None
+            and self.manual_schedule_for == self.scheduled_at
+            and self.scheduled_at is not None
+        )
 
     @property
     def is_manual_output(self):

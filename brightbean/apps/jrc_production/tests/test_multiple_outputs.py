@@ -41,11 +41,11 @@ def test_repeated_output_keeps_its_work_and_number_through_trash(workspace, user
     second.refresh_from_db()
     trash_output(second, user)
     third = add_content_channel(post, account.pk, user)
-    assert third.display_name == "Reel 3"
+    assert third.display_name == "Reel 2"
     assert shotlist.items_for(post, str(third.pk)) == []
     manage_output_trash(second.pk, user)
     second.refresh_from_db()
-    assert second.output_number == 2
+    assert second.format_number == 3
     assert second.display_name == "Reel – teaser"
     assert second.effective_caption == "Teaser caption"
     assert shotlist.current_version(post, second_key) == before
@@ -296,22 +296,22 @@ def test_migration_keeps_legacy_outputs_and_links_existing_work(workspace, user)
 
 
 @pytest.mark.parametrize("remove_first", [False, True])
-def test_survivor_label_without_number_after_purge(workspace, user, remove_first):
+def test_survivor_keeps_its_label_after_purge(workspace, user, remove_first):
     account = create_manual_channel(workspace, "instagram", "Studio")
     post = create_content(workspace, "Numbering", user, social_account_ids=[account.pk])
     first = post.platform_posts.get()
     second = add_content_channel(post, account.pk, user)
     removed, kept = (first, second) if remove_first else (second, first)
     kept.refresh_from_db()
-    number = kept.output_number
+    number = kept.format_number
     trash_output(removed, user)
     assert kept.display_name == f"Reel {number}"
     manage_output_trash(removed.pk, user, permanently=True)
     kept.refresh_from_db()
-    assert kept.output_number == number
-    assert kept.display_name == "Reel"
+    assert kept.format_number == number
+    assert kept.display_name == f"Reel {number}"
     new = add_content_channel(post, account.pk, user)
-    assert new.output_number != number
+    assert new.format_number != number
     assert kept.display_name != new.display_name
 
 
@@ -533,3 +533,36 @@ def test_custom_format_recurrence_keeps_manual_schedule(workspace, user, connect
     for clone in Post.objects.filter(workspace=workspace).exclude(pk=source.pk):
         copy = clone.platform_posts.get()
         assert copy.is_manual_output and copy.status == "scheduled"
+
+
+def test_editing_adds_a_format_when_a_sibling_needs_changes(client, workspace, user):
+    account = create_manual_channel(workspace, "instagram", "Studio")
+    post = create_content(workspace, "New edit", user, stage="editing", social_account_ids=[account.pk])
+    earlier = post.platform_posts.get()
+    earlier.status = "changes_requested"
+    earlier.save(update_fields=["status"])
+    client.force_login(user)
+
+    url = reverse("jrc_production:channels", args=[workspace.pk, post.pk])
+    response = client.post(url, {"action": "add_channel", "channel": f"{account.pk}:story"})
+    assert response.status_code == 200
+    assert "Add format" in response.json()["html"]
+    assert earlier.pk in post.platform_posts.values_list("pk", flat=True)
+    earlier.refresh_from_db()
+    assert earlier.status == "changes_requested"
+    assert post.platform_posts.get(output_format="story").status == "draft"
+
+
+def test_reuses_live_numbers_and_disambiguates_restored_reel(workspace, user):
+    account = create_manual_channel(workspace, "instagram", "Studio")
+    post = create_content(workspace, "Reel sequence", user)
+    first, second = [add_content_channel(post, account.pk, user) for _ in range(2)]
+    for output in (first, second):
+        trash_output(output, user)
+
+    replacement = add_content_channel(post, account.pk, user)
+    assert replacement.display_name == "Reel 1"
+    manage_output_trash(first.pk, user)
+    first.refresh_from_db()
+    assert first.display_name == "Reel 1 (Restored)"
+    assert replacement.display_name == "Reel 1"

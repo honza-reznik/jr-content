@@ -1,4 +1,4 @@
-{% load jrc_thumbnails %}{% comment %}P2-B49 (JRC-89): what goes out, output by output (the output tabs above), with the decision
+{% load tz jrc_thumbnails %}{% comment %}P2-B49 (JRC-89): what goes out, output by output (the output tabs above), with the decision
 for that output and "Approve all" for every output waiting for this member. Concept and Script are not here.{% endcomment %}
 <div class="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
     <p data-approval-status class="rounded-xl border px-4 py-3 text-sm font-medium {% if approval_waiting %}border-accent-200 bg-accent-50 text-accent-900{% else %}border-stone-200 bg-stone-50 text-stone-700{% endif %}">{{ approval_status|default:"Nothing to decide yet." }}</p>
@@ -19,6 +19,8 @@ for that output and "Approve all" for every output waiting for this member. Conc
     <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <h3 id="approval-output-title" class="min-w-0 break-words font-semibold text-stone-900">{% include "jrc_channels/icon.html" with account=panel.output.social_account %} {{ panel.output.output_title }}</h3>
         <span class="w-fit rounded-full {% if panel.can_approve or panel.can_request_changes %}bg-accent-100 text-accent-900{% else %}bg-stone-100 text-stone-700{% endif %} px-3 py-1 text-xs font-medium" data-approval-output-status>{{ panel.status_text|default:panel.output.get_status_display }}</span>
+        <div class="text-xs">{% timezone workspace.effective_timezone %}{% include "jrc_production/_output_date_text.html" with date=panel.date %}{% endtimezone %}</div>
+        {% if panel.can_submit %}<p class="text-sm text-stone-600">When this format is ready, open <a class="text-accent-700 underline" href="{{ panel.content_url }}">Content</a> and select <strong>Ready for approval</strong>.</p>{% endif %}
     </div>
 
     <section class="mt-4" aria-label="Content for {{ panel.output.output_title }}" data-approval-content>
@@ -127,15 +129,7 @@ for that output and "Approve all" for every output waiting for this member. Conc
         </div>
     </section>
     {% endif %}
-    {% if panel.can_resubmit %}
-    <form method="post" class="mt-5" action="{% url 'jrc_production:approval_decision' workspace_id=workspace.id post_id=post.id %}">
-        {% csrf_token %}
-        <input type="hidden" name="decision" value="resubmit">
-        <input type="hidden" name="platform_post" value="{{ panel.output.pk }}">
-        <input type="hidden" name="expected_status" value="{{ panel.output.status }}">
-        <button type="submit" class="w-full rounded-lg bg-accent-500 px-4 py-3 text-sm font-semibold text-on-accent hover:bg-accent-600 sm:w-auto">{% if panel.output.status == "draft" %}Send to review{% else %}Send back to review{% endif %}</button>
-    </form>
-    {% endif %}
+
 </article>
 <dialog class="jrc-approval-preview" data-approval-preview-dialog aria-label="Thumbnail preview">
     <img alt="" data-approval-preview-img>

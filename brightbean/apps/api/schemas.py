@@ -238,10 +238,7 @@ class CreatePostRequest(Schema):
     )
     proposed_publish_at: dt.datetime | None = Field(
         None,
-        description=(
-            "Optional content Target date (UTC). New draft outputs use it as their initial "
-            "proposed date. The target stays independent of publication schedules."
-        ),
+        description="Initial proposed publication time (UTC) for each selected draft output.",
     )
     idempotency_key: str | None = Field(
         None,
@@ -266,7 +263,11 @@ class UpdatePostRequest(Schema):
     )
     proposed_publish_at: dt.datetime | None = Field(
         None,
-        description=("Set the content's Target date (UTC), or clear it with null. Outputs keep their own dates."),
+        description="Set or clear the selected output's proposed publication time (UTC).",
+    )
+
+    output_id: uuid.UUID | None = Field(
+        None, description="Format whose proposed date is being changed. Required when the post has multiple outputs."
     )
 
 
@@ -291,27 +292,40 @@ class PlatformPostSummary(Schema):
     status: str
     scheduled_at: dt.datetime | None
     published_at: dt.datetime | None
+    proposed_publish_at: dt.datetime | None
+    publication_at: dt.datetime | None
+    publication_state: str
+    manual_schedule_recorded_at: dt.datetime | None
     platform_post_id: str = ""
     publish_error: str = ""
 
-    @field_serializer("scheduled_at", "published_at")
+    @field_serializer(
+        "scheduled_at", "published_at", "proposed_publish_at", "publication_at", "manual_schedule_recorded_at"
+    )
     def _serialize_dt(self, value: dt.datetime | None) -> str | None:
         return _serialize_utc_z(value)
 
     @classmethod
     def from_platform_post(cls, pp: PlatformPost) -> PlatformPostSummary:
+        from apps.jrc_production.output_dates import PROPOSED, output_date
+
+        date = output_date(pp)
         return cls(
             id=pp.id,
             social_account_id=pp.social_account_id,
             platform=pp.social_account.platform,
             output_format=pp.output_format,
             output_name=pp.output_name,
-            output_number=pp.output_number or None,
+            output_number=pp.format_number or None,
             output_label=pp.output_label,
             manual_publication=pp.is_manual_output,
             status=pp.status,
             scheduled_at=pp.scheduled_at,
-            published_at=pp.published_at,
+            published_at=date.at if date.published else pp.published_at,
+            proposed_publish_at=date.at if date.state == PROPOSED else None,
+            publication_at=date.at,
+            publication_state=date.state,
+            manual_schedule_recorded_at=date.recorded_at,
             platform_post_id=pp.platform_post_id or "",
             publish_error=pp.publish_error or "",
         )
@@ -367,8 +381,13 @@ class PostResponse(Schema):
         else:
             from apps.composer.managers import with_output_siblings
 
-            children = with_output_siblings(post.platform_posts.select_related("social_account__jrc_channel"))
+            children = with_output_siblings(
+                post.platform_posts.select_related("social_account__jrc_channel", "jrc_publication")
+            )
         platform_posts = [PlatformPostSummary.from_platform_post(pp) for pp in children]
+        proposals = (output.proposed_publish_at for output in platform_posts if output.proposed_publish_at)
+        schedules = (output.scheduled_at for output in platform_posts if output.scheduled_at)
+        published = (output.published_at for output in platform_posts if output.published_at)
         return cls(
             id=post.id,
             workspace_id=post.workspace_id,
@@ -376,9 +395,9 @@ class PostResponse(Schema):
             caption=post.caption,
             first_comment=post.first_comment,
             internal_notes=post.internal_notes if include_internal_notes else "",
-            scheduled_at=post.scheduled_at,
-            published_at=post.published_at,
-            proposed_publish_at=post.proposed_publish_at,
+            scheduled_at=min(schedules, default=None),
+            published_at=max(published, default=None),
+            proposed_publish_at=min(proposals, default=None),
             status=post.status,
             platform_posts=platform_posts,
             created_at=post.created_at,

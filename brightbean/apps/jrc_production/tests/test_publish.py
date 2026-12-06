@@ -93,7 +93,7 @@ def test_publish_without_date_offers_local_form_and_confirmation(client, workspa
     assert 'type="datetime-local"' in page
     assert f'name="platform_post" value="{variant.pk}"' in page
     assert "set_date=1" not in page
-    assert "Set date" in page and "data-confirm-publication=" in page
+    assert "Confirm scheduled manually" in page and "data-confirm-publication=" in page
 
 
 def test_mark_published_manually_records_channel_actor_time_url_and_history(client, workspace, user, post):
@@ -476,8 +476,8 @@ def test_ready_or_scheduled_time_is_rendered_using_workspace_timezone(client, wo
     response = client.get(url, {"tab": "publish"})
     assert response.status_code == 200
     assert response.context["publish_channels"][0]["scheduled_at"] is not None
-    assert response.context["publish_channels"][0]["scheduled_label"].endswith("CET")
-    assert b"Scheduled publication" in response.content
+    assert response.context["publish_channels"][0]["scheduled_at"].tzinfo.key == "Europe/Prague"
+    assert b"Proposed" in response.content
     assert b"data-copy-caption" in response.content
     assert b"innerHTML" not in response.content
 
@@ -548,7 +548,7 @@ def test_set_date_uses_scheduling_permission(client, workspace, user, post, role
     WorkspaceMembership.objects.filter(workspace=workspace, user=user).update(workspace_role=role)
     client.force_login(user)
     detail = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.pk, "post_id": post.pk})
-    assert b">Set date<" not in client.get(detail, {"tab": "publish"}).content
+    assert b">Confirm scheduled manually<" not in client.get(detail, {"tab": "publish"}).content
     assert (
         client.post(
             detail, {"action": "set_date", "platform_post": variant.pk, "scheduled_at": "2099-01-01T12:00"}
@@ -626,7 +626,7 @@ def test_set_date_rejects_non_manual_or_disabled_channels(client, workspace, use
         profile.delete()
     client.force_login(user)
     detail = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.pk, "post_id": post.pk})
-    assert b">Set date<" not in client.get(detail, {"tab": "publish"}).content
+    assert b">Confirm scheduled manually<" not in client.get(detail, {"tab": "publish"}).content
     assert (
         client.post(
             detail, {"action": "set_date", "platform_post": variant.pk, "scheduled_at": "2099-01-01T12:00"}

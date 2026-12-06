@@ -48,7 +48,6 @@ from apps.composer.services import (
     lock_copies,
     media_change_blocker,
     record_title_change,
-    set_post_proposal,
     sync_post_scheduled_at,
     transition_platform_post,
     usable_media_types,
@@ -253,6 +252,8 @@ def create(request, payload: CreatePostRequest):
     # ignoring it would silently break the "retry-safe" contract Codex
     # review (PR #53) flagged. The body field still wins when both are
     # present, so a deliberate caller can override.
+    if payload.proposed_publish_at is not None and (not accounts or payload.action != "draft"):
+        raise HttpError(422, "Choose at least one draft output for a proposed publication date.")
     idempotency_key = payload.idempotency_key or request.headers.get("Idempotency-Key") or None
     try:
         disposition, replay_status, replay_body = claim_idempotency_slot(
@@ -304,7 +305,7 @@ def create(request, payload: CreatePostRequest):
             first_comment=payload.first_comment,
             internal_notes=payload.internal_notes,
             scheduled_at=payload.scheduled_at,
-            proposed_publish_at=payload.proposed_publish_at,
+            output_proposed_at=payload.proposed_publish_at,
             author=request.user if not request.user.is_anonymous else None,
             status="scheduled" if payload.action == "schedule" else "draft",
             platform_overrides=platform_overrides,
@@ -360,9 +361,11 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
     if payload.caption is not None and any(_is_jrc_channel(pp.social_account) for pp in post.platform_posts.all()):
         raise _reject_unversioned_caption(post.id)
 
-    # A target-only edit does not change the text, media or publishing state.
-    target_only = payload.model_fields_set == {"proposed_publish_at"}
-    if not post.is_editable and not target_only:
+    changes_proposal = "proposed_publish_at" in payload.model_fields_set
+    proposal_only = changes_proposal and payload.model_fields_set <= {"proposed_publish_at", "output_id"}
+    if payload.output_id is not None and not changes_proposal:
+        raise HttpError(422, "Send proposed_publish_at with output_id.")
+    if not post.is_editable and not proposal_only:
         raise HttpError(409, f"Post is not editable in status {post.status}.")
 
     # ---- Validate-everything-first.
@@ -404,12 +407,12 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
     from apps.approvals.edits import return_edited_to_review, review_return_notice, reviewed_content
 
     with transaction.atomic():
-        if target_only:
+        if proposal_only:
             lock_copies([post.pk])
             before = None
         else:
             before = reviewed_content(post)
-        if payload.scheduled_at is not None or "proposed_publish_at" in payload.model_fields_set:
+        if payload.scheduled_at is not None or changes_proposal:
             post = _get_workspace_post(request, post_id, for_write=True)
         if payload.scheduled_at is not None:
             has_schedule = bool(post.scheduled_at) or any(
@@ -419,8 +422,22 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
                 # A key with an edit scope alone cannot re-time a publisher job.
                 _require_schedule(request)
             _require_date_change(request, post, output=has_schedule)
-        if "proposed_publish_at" in payload.model_fields_set:
+        if changes_proposal:
             _require_date_change(request, post)
+            outputs = post.platform_posts.all()
+            if payload.output_id is not None:
+                outputs = outputs.filter(pk=payload.output_id)
+            selected = list(outputs[:2])
+            if len(selected) != 1:
+                if payload.output_id is not None:
+                    raise HttpError(404, "Output not found.")
+                raise HttpError(422, "Choose one output for this proposed publication date.")
+            output = selected[0]
+            if not output.is_reschedulable or output.scheduled_at or output.status == PlatformPost.Status.SCHEDULED:
+                raise HttpError(409, "This output cannot change its proposed date in its current state.")
+            if output.proposed_publish_at != payload.proposed_publish_at:
+                output.proposed_publish_at = payload.proposed_publish_at
+                output.save(update_fields=["proposed_publish_at", "updated_at"])
         old_title = post.title
         update_fields: list[str] = []
         if payload.caption is not None:
@@ -435,9 +452,8 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
         if payload.internal_notes is not None:
             post.internal_notes = payload.internal_notes
             update_fields.append("internal_notes")
-        if "proposed_publish_at" in payload.model_fields_set:
-            set_post_proposal(post, payload.proposed_publish_at)
-            update_fields.append("proposed_publish_at")
+        if changes_proposal:
+            update_fields.append("updated_at")
         if payload.scheduled_at is not None:
             # Re-time any currently-scheduled child. Drafts are unaffected.
             # ``QuerySet.update()`` bypasses ``auto_now``, so we include
@@ -464,13 +480,13 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
                 )
 
         if update_fields:
-            post.save(update_fields=[*update_fields, "updated_at"])
+            post.save(update_fields=set(update_fields) | {"updated_at"})
 
         # P-025: a copy carrying an approval whose text or media changed goes back to review where the mode
         # requires it; a planned one leaves the plan (P1-B37).
         returned = return_edited_to_review(post, before)
         record_title_change(post, old_title, None if request.user.is_anonymous else request.user)
-        if not target_only:
+        if not proposal_only:
             sync_post_scheduled_at(post)
 
     post.refresh_from_db()

@@ -790,7 +790,7 @@ def _create_draft(args: dict, context: dict[str, Any]) -> dict:
             first_comment=args.get("first_comment", ""),
             internal_notes=args.get("internal_notes", ""),
             media_asset_ids=args.get("media_asset_ids") or [],
-            proposed_publish_at=proposed_publish_at,
+            output_proposed_at=proposed_publish_at,
             author=api_key.issued_by if api_key.issued_by_id else None,
             status="draft",
         )

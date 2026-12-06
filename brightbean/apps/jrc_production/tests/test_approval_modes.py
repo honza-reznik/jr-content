@@ -185,7 +185,7 @@ def test_publish_tab_offers_what_the_server_allows_and_says_why(client, setup, m
     post, _variant = content("draft", "draft", video=True)
     html = client.get(_detail(workspace, post), {"tab": "publish"}).content.decode()
     # P2-B49: the owner publishes directly in every mode.
-    assert ">Set date<" in html and "Mark as published" in html and "Download final video" in html
+    assert ">Confirm scheduled manually<" in html and "Mark as published" in html and "Download final video" in html
     assert "needs approval" not in html
     assert "after approval" not in html
 
@@ -196,7 +196,7 @@ def test_publish_tab_says_why_a_waiting_output_cannot_go_out(client, setup, mode
     client.force_login(owner)
     post, _variant = content("waiting", "pending_review", video=True)
     html = client.get(_detail(workspace, post), {"tab": "publish"}).content.decode()
-    assert ">Set date<" not in html and "Mark as published" not in html and "Download final video" not in html
+    assert ">Confirm scheduled manually<" not in html and "Mark as published" not in html and "Download final video" not in html
     assert "No date can be set yet. It is waiting for a review decision." in html
     assert "To mark this channel as published: It is waiting for a review decision." in html
 

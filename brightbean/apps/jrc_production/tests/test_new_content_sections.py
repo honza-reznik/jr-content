@@ -283,7 +283,7 @@ def test_pending_approval_previews_output_without_workflow_actions(http, workspa
     response = http.get(detail(post, "?tab=approval"), HTTP_X_JRC_TAB="1")
     panel = response.context["approval_panel"]
     assert panel["output"] == output
-    assert not panel["can_resubmit"] and not panel["can_approve"] and not panel["can_request_changes"]
+    assert not panel["can_submit"] and not panel["can_approve"] and not panel["can_request_changes"]
     assert not response.context["approval_waiting"]
 
     with pytest.raises(PermissionDenied, match="Create the content first"):
@@ -474,3 +474,15 @@ def test_author_can_discard_a_draft_even_without_regular_trash_permission(worksp
     assert browser.post(action("discard", post), {"trash": "1"}, **XHR).status_code == 200
     assert Post.all_objects.get(pk=post.pk).trashed_at is not None
     assert TextVersion.all_objects.filter(document__post=post, text="Keep this").exists()
+
+
+def test_board_new_draft_keeps_multiple_formats_and_changes_starter_stage(http, workspace, channel):
+    post = open_section(http, workspace, "content", stage="editing", outputs=[str(channel.pk), f"{channel.pk}:story"])
+    url = detail(post, "?tab=content")
+    assert post.platform_posts.count() == 2
+    assert b'<select id="content-stage" name="stage"' in http.get(url).content
+    assert http.post(url, {"action": "change_pending_stage", "stage": "script"}).status_code == 302
+    assert http.post(action("finish", post), {"tab": "content"}).status_code == 302
+    post.refresh_from_db()
+    assert pipeline_stage(post) == "script"
+    assert post.platform_posts.count() == 2

@@ -15,7 +15,6 @@ from apps.composer.models import PlatformPost, Post
 from apps.composer.services import (
     children_are_locked,
     require_publishable,
-    set_post_proposal,
     sync_post_scheduled_at,
 )
 from apps.jrc_channels.models import ChannelProfile
@@ -252,7 +251,6 @@ def create_content(
         author=user,
         caption="",
         social_accounts=[],
-        proposed_publish_at=None if stage == PipelineStage.READY and not pending else publish_at,
     )
     production = PostProduction.objects.create(
         post=post,
@@ -263,7 +261,12 @@ def create_content(
     )
     post.jrc_production = production
     for account, output_format in outputs:
-        add_platform_post(post, account, output_format=output_format)
+        add_platform_post(
+            post,
+            account,
+            output_format=output_format,
+            proposed_publish_at=None if stage == PipelineStage.READY and not pending else publish_at,
+        )
     if description:
         from apps.jrc_texts.services import create_initial_concept
 
@@ -348,8 +351,8 @@ def _lock_channel_content(post, user):
     membership = content_membership(post.workspace, user)
     if not can_manage_channels(post, membership):
         raise PermissionDenied("You cannot change channels for this content.")
-    if post.platform_posts.exclude(status="draft").exists():
-        raise ValidationError("Move this content back to Editing before changing channels.")
+    if pipeline_stage(post) == PipelineStage.PUBLISHED:
+        raise ValidationError("You cannot add formats to published content.")
     return post
 
 
@@ -1158,7 +1161,9 @@ def move_content(post, stage, user, *, expected_stage, scheduled_at=None, commen
 
 
 @transaction.atomic
-def set_publication_date(post, platform_post_id, user, scheduled_at=None, *, queue=None, revision=None):
+def set_publication_date(
+    post, platform_post_id, user, scheduled_at=None, *, queue=None, revision=None, confirm_manual=False
+):
     """Plan one output in a posting slot, or set a manual output's date directly."""
     from apps.calendar.drag import date_revision
     from apps.calendar.services import (
@@ -1169,6 +1174,8 @@ def set_publication_date(post, platform_post_id, user, scheduled_at=None, *, que
         queue_entries_of,
     )
 
+    if confirm_manual and queue is not None:
+        raise ValidationError("Manual scheduling cannot use a posting queue.")
     if queue is not None:
         _lock_channel(queue)
     post = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
@@ -1216,7 +1223,13 @@ def set_publication_date(post, platform_post_id, user, scheduled_at=None, *, que
     if child.status != PlatformPost.Status.SCHEDULED:
         child.transition_to(PlatformPost.Status.SCHEDULED)
     child.scheduled_at = scheduled_at
-    child.save(update_fields=[*PlatformPost.TRANSITION_FIELDS, "scheduled_at", "updated_at"])
+    fields = [*PlatformPost.TRANSITION_FIELDS, "scheduled_at", "updated_at"]
+    if confirm_manual:
+        child.manual_schedule_for = scheduled_at
+        child.manual_schedule_recorded_at = timezone.now()
+        child.manual_schedule_recorded_by = user
+        fields.extend(("manual_schedule_recorded_at", "manual_schedule_recorded_by"))
+    child.save(update_fields=fields)
     queue_entries_of(child).update(assigned_slot_datetime=scheduled_at)
     sync_post_scheduled_at(post)
     post.refresh_from_db()
@@ -1291,39 +1304,3 @@ def manual_publication_refusal(child, membership):
     if hasattr(child, "jrc_publication"):
         return "This channel is already marked as published."
     return ""
-
-
-def may_edit_shared_proposal(post, membership):
-    """The detail header edits the content's Target date (P2-B48, JRC-91; formerly the shared proposal).
-
-    Team members need content edit rights. A built-in client with date rights may move
-    an existing Target date.
-    """
-    if not can_change_dates(membership, post):
-        return False
-    if is_client(membership):
-        return post.proposed_publish_at is not None
-    return can_rename_content(post, membership)
-
-
-def shows_target_date(post):
-    """The header shows the Target date when it is set, or when the content has no outputs (AK2)."""
-    return post.proposed_publish_at is not None or not post.platform_posts.all()
-
-
-@transaction.atomic
-def change_proposed_date(post, proposed_at, user):
-    from .models import ContentProposalChange
-
-    locked = Post.objects.select_for_update(of=("self",)).select_related("workspace").get(pk=post.pk)
-    membership = content_membership(locked.workspace, user)
-    if not may_edit_shared_proposal(locked, membership):
-        raise PermissionDenied("You cannot change this publication date.")
-    if is_client(membership) and proposed_at is None:
-        raise ValidationError("Choose a new target date.")
-    if proposed_at is not None and timezone.is_naive(proposed_at):
-        raise ValidationError("Choose a date and time with a timezone.")
-    old_at = locked.proposed_publish_at
-    if set_post_proposal(locked, proposed_at):
-        ContentProposalChange.objects.create(post=locked, old_at=old_at, new_at=proposed_at, user=user)
-        locked.save(update_fields=["proposed_publish_at", "updated_at"])

@@ -8,9 +8,10 @@ from django.db import transaction
 
 from apps.approvals.models import ApprovalAction
 from apps.composer.managers import is_pending_content
-from apps.members.permissions import client_approval_required, decides_for_client
+from apps.members.permissions import client_approval_required, decides_for_client, review_available
 
 from .detail_navigation import selected_output, tab_query
+from .output_dates import output_date
 from .services import (
     approval_revisions,
     approval_thumbnails,
@@ -23,7 +24,7 @@ from .services import (
 _WAITING = {"pending_review", "pending_client"}
 
 _STATUS_TEXT = {
-    "draft": "This content is not in review yet.",
+    "draft": "Waiting for the editor to submit this format.",
     "pending_review": "The team is reviewing this content.",
     "pending_client": "Waiting for the client's approval.",
     "changes_requested": "Changes were requested. The team is working on them and will send a new version.",
@@ -77,6 +78,8 @@ def status_text(post, membership, statuses=None):
         and client_approval_required(post.workspace)
     ):
         return "The team is checking this first. You will be asked to approve after that."
+    if statuses == {"draft"} and not review_available(post.workspace):
+        return "This workspace does not require approval."
     for status in _STATUS_ORDER:
         if status in statuses:
             return _STATUS_TEXT[status]
@@ -107,22 +110,26 @@ def _latest_decision(post, can_view_internal_notes):
 
 # P2-B49: the short state of an output in the Approval output tabs.
 _OUTPUT_MARKS = {
+    "draft": "Draft",
     "pending_review": "Waiting",
     "pending_client": "Waiting",
     "changes_requested": "Changes",
     "rejected": "Rejected",
     "on_hold": "On hold",
     "approved": "Approved",
-    "scheduled": "Planned",
     "publishing": "Publishing",
     "failed": "Failed",
-    "published": "Published",
 }
 
 
 def output_marks(outputs):
     """``{output id: short state}`` for the output tabs of Approval (P2-B49)."""
-    return {output.pk: _OUTPUT_MARKS.get(output.status, "") for output in outputs}
+    return {
+        output.pk: output_date(output).label
+        if output.status in {"scheduled", "published"}
+        else _OUTPUT_MARKS.get(output.status, "")
+        for output in outputs
+    }
 
 
 def opening_approval_output(outputs, membership, key):
@@ -156,6 +163,7 @@ def _output_panel(post, user, membership, output, return_to, thumbnail, revision
         artwork = publishing_artwork(post, output.platform_extra or {})
         caption = output.effective_caption
     statuses = {output.status}
+    can_submit = not pending and may_resubmit_output(output, membership)
     return {
         "output": output,
         "media": group,
@@ -167,9 +175,10 @@ def _output_panel(post, user, membership, output, return_to, thumbnail, revision
         "thumbnail": thumbnail if output.is_manual_output else None,
         "revision": revision,
         "status_text": status_text(post, membership, statuses),
+        "date": output_date(output),
         "can_approve": not pending and may_decide_output(output, membership, approving=True),
         "can_request_changes": not pending and may_decide_output(output, membership, requesting_changes=True),
-        "can_resubmit": not pending and may_resubmit_output(output, membership),
+        "can_submit": can_submit,
         "on_behalf": not pending and approves_on_behalf(post, membership, statuses),
     }
 

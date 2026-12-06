@@ -124,6 +124,29 @@ def trash_output(output, user):
     return output
 
 
+def _restore_output_identity(output, post):
+    from apps.composer.services import next_format_number, output_siblings
+
+    live = post.platform_posts.filter(social_account_id=output.social_account_id).select_related(
+        "social_account__jrc_channel"
+    )
+    names = {sibling.display_name.casefold() for sibling in live}
+    name = output.display_name
+    if any(
+        sibling.format_number == output.format_number
+        for sibling in live
+        if sibling.output_format == output.output_format
+    ):
+        output.display_number = next_format_number(output_siblings(post, output.social_account, output.output_format))
+    if name.casefold() in names:
+        suffix = " (Restored)"
+        number = 1
+        while (name[: 100 - len(suffix)] + suffix).casefold() in names:
+            number += 1
+            suffix = f" (Restored {number})"
+        output.output_name = name[: 100 - len(suffix)] + suffix
+
+
 @transaction.atomic
 def manage_output_trash(output_id, user, *, permanently=False):
     from apps.composer.services import sync_post_scheduled_at
@@ -157,9 +180,10 @@ def manage_output_trash(output_id, user, *, permanently=False):
     else:
         # Content without active outputs wrote its list unformatted; the restored first output adopts it.
         first_output = not PlatformPost.objects.filter(post=post).exists()
+        _restore_output_identity(output, post)
         output.trashed_at = None
         output.trashed_by = None
-        update_fields = ["trashed_at", "trashed_by", "updated_at"]
+        update_fields = ["trashed_at", "trashed_by", "display_number", "output_name", "updated_at"]
         if is_planned(output) and not can_schedule(membership):
             # The saved date is retained in Trash for owners who can plan, but must not
             # put the output back into the plan for someone who cannot schedule it.

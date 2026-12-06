@@ -1,58 +1,80 @@
-{% load tz %}{% comment %}P2-B08: the content's channels as tags, changed without a page load (channel-tags.js).
-P2-B14: each tag is an output (channel + format, e.g. YouTube · Shorts); one channel may carry several.
-P2-B25 (JRC-11): one field holds the tags, like a Notion multi-select: a click into it opens the outputs
-to add (channel and format), typing filters them, Enter or a click adds one, "×" on a tag removes it.
-Without JavaScript the same forms post to the detail page (action add_channel / remove_channel).{% endcomment %}
-<div class="channel-field{% if can_manage_channels and not channels_locked and addable_outputs %} is-editable{% endif %}" data-channel-field data-csrf="{{ csrf_token }}">
-<ul class="channel-tags" aria-labelledby="content-channels-label">
-    {% for tag in output_date_tags %}{% with platform_post=tag.output date=tag.date %}
-    <li class="channel-tag" style="background:{{ platform_post.social_account.jrc_accent_color }};color:{{ platform_post.social_account.jrc_accent_text_color }}" data-output-label="{{ platform_post.output_title }}" data-output-tag="{{ platform_post.id }}" data-output-state="{{ date.state }}">
-        <span class="channel-tag-name">{% include "jrc_channels/icon.html" with account=platform_post.social_account %} {{ platform_post.social_account.jrc_channel_name|default:platform_post.social_account.jrc_platform_name }} · <span class="channel-tag-format">{{ platform_post.display_name }}</span></span>
-        {% comment %}P2-B48 (JRC-91, AK1): the output's own date and state; a click opens a date only for this output.{% endcomment %}
+{% load tz %}
+<table class="formats-table" aria-label="Formats">
+    <colgroup><col><col span="4" class="format-icon-column"><col class="format-date-column"><col class="format-icon-column"></colgroup>
+    <thead><tr>
+        <th scope="col">Format</th>
+        {% include "jrc_production/_format_icon.html" with icon="✎" label="Script" %}
+        {% include "jrc_production/_format_icon.html" with icon="▶" label="Content" %}
+        {% include "jrc_production/_format_icon.html" with icon="▧" label="Thumbnail" %}
+        {% include "jrc_production/_format_icon.html" with icon="✓" label="Approval" %}
+        {% include "jrc_production/_format_icon.html" with icon="◷" label="Publication date" %}
+        {% include "jrc_production/_format_icon.html" with icon="↗" label="Publish" %}
+    </tr></thead>
+    <tbody>
+    {% for tag in format_rows %}{% with platform_post=tag.output date=tag.date %}
+    <tr data-output-label="{{ platform_post.output_title }}" data-output-tag="{{ platform_post.id }}" data-output-state="{{ date.state }}">
+        <th scope="row">
+            <div class="channel-tag" style="background:{{ platform_post.social_account.jrc_accent_color }};color:{{ platform_post.social_account.jrc_accent_text_color }}">
+                <span class="channel-tag-name">{% include "jrc_channels/icon.html" with account=platform_post.social_account %}
+                    <span class="channel-tag-format">{{ platform_post.display_name }}</span>
+                    <span class="format-channel-name">{{ platform_post.social_account.jrc_channel_name|default:platform_post.social_account.jrc_platform_name }}</span>
+                </span>
+                {% if can_manage_channels %}
+                <details class="channel-tag-rename">
+                    <summary data-rename-output="{{ platform_post.pk }}" aria-label="Manage {{ platform_post.output_title }}" title="Manage format">⋯</summary>
+                    <div class="format-menu">
+                    <form method="post" action="{{ detail_url }}{{ detail_tab_query }}">
+                        {% csrf_token %}<input type="hidden" name="action" value="rename_output"><input type="hidden" name="platform_post" value="{{ platform_post.id }}">
+                        <label>Format name <input name="output_name" value="{{ platform_post.output_name }}" maxlength="100" placeholder="{{ platform_post.display_name }}"></label>
+                        <button class="detail-button" type="submit">Save name</button>
+                    </form>
+                    {% if can_trash_outputs and not date.published and platform_post.status != "publishing" %}
+                    <form method="post" action="{{ detail_url }}{{ detail_tab_query }}" data-channel-remove class="channel-tag-remove">{% csrf_token %}<input type="hidden" name="action" value="remove_channel"><input type="hidden" name="platform_post" value="{{ platform_post.id }}"><button type="submit" class="detail-button" aria-label="Remove output {{ platform_post.output_title }}">Move format to Trash</button></form>
+                    {% endif %}
+                    </div>
+                </details>
+                {% elif can_trash_outputs and not date.published and platform_post.status != "publishing" %}
+                <form method="post" action="{{ detail_url }}{{ detail_tab_query }}" data-channel-remove class="channel-tag-remove">{% csrf_token %}<input type="hidden" name="action" value="remove_channel"><input type="hidden" name="platform_post" value="{{ platform_post.id }}"><button type="submit" class="detail-button" title="Move format to Trash" aria-label="Remove output {{ platform_post.output_title }}">×</button></form>
+                {% endif %}
+            </div>
+        </th>
+        {% include "jrc_production/_format_icon.html" with icon="✎" label="Script" link=tag.links.script %}
+        {% include "jrc_production/_format_icon.html" with icon="▶" label="Content" link=tag.links.content %}
+        {% include "jrc_production/_format_icon.html" with icon="▧" label="Thumbnail" link=tag.links.thumbnails %}
+        {% include "jrc_production/_format_icon.html" with icon="✓" label="Approval" link=tag.links.approval %}
+        <td class="format-date">
         {% timezone workspace.effective_timezone %}
-        {% if tag.action %}
-        <details class="channel-tag-date">
-            <summary title="{% if date.at %}Change date{% else %}Set date{% endif %}"><span class="sr-only">{{ platform_post.output_title }} · </span>{% include "jrc_production/_output_date_text.html" %}</summary>
-            <form method="post" action="{{ detail_url }}{{ detail_tab_query }}" data-output-date-form>
-                {% csrf_token %}<input type="hidden" name="action" value="{{ tag.action }}"><input type="hidden" name="platform_post" value="{{ platform_post.id }}"><input type="hidden" name="from_header" value="1"><input type="hidden" name="date_revision" value="{{ tag.revision }}">
-                <label>{{ platform_post.output_title }} <input type="datetime-local" name="scheduled_at" required value="{{ date.at|date:'Y-m-d\TH:i' }}"></label>
-                <p class="channel-tag-date-hint">{{ workspace.effective_timezone }}{% if date.published %} · Actual publication{% elif tag.action == "change_output_date" %} · Scheduled publication{% else %} · Proposal only{% endif %}</p>
-                <button type="submit">Save date</button>
-            </form>
-        </details>
-        {% else %}
-        <span class="channel-tag-date-text">{% include "jrc_production/_output_date_text.html" %}</span>
-        {% endif %}
+            {% if tag.action %}
+            <details class="channel-tag-date">
+                <summary title="{% if date.at %}Change date{% else %}Propose a date{% endif %}">{% include "jrc_production/_output_date_text.html" %}</summary>
+                <form method="post" action="{{ detail_url }}{{ detail_tab_query }}" data-output-date-form>
+                    {% csrf_token %}<input type="hidden" name="action" value="{{ tag.action }}"><input type="hidden" name="platform_post" value="{{ platform_post.id }}"><input type="hidden" name="from_header" value="1"><input type="hidden" name="date_revision" value="{{ tag.revision }}">
+                    <label>{{ platform_post.display_name }} <input type="datetime-local" name="scheduled_at" required value="{{ date.at|date:'Y-m-d\TH:i' }}"></label>
+                    <p class="channel-tag-date-hint">{{ workspace.effective_timezone }}{% if date.published %} · Actual publication{% elif date.recorded_at %} · A different time needs a new confirmation{% endif %}</p>
+                    <button type="submit" class="detail-button">Save date</button>
+                </form>
+            </details>
+            {% else %}
+            {% include "jrc_production/_output_date_text.html" %}
+            {% endif %}
         {% endtimezone %}
-        {% if can_manage_channels %}
-        <details class="channel-tag-rename">
-            <summary data-rename-output="{{ platform_post.pk }}" aria-label="Rename output {{ platform_post.output_title }}" title="Rename output">✎</summary>
-            <form method="post" action="{{ detail_url }}{{ detail_tab_query }}">
-                {% csrf_token %}<input type="hidden" name="action" value="rename_output"><input type="hidden" name="platform_post" value="{{ platform_post.id }}">
-                <label>Output name <input name="output_name" value="{{ platform_post.output_name }}" maxlength="100" placeholder="{{ platform_post.display_name }}"></label>
-                <button type="submit">Save name</button>
-            </form>
-        </details>
-        {% endif %}
-        {% if can_trash_outputs and not channels_locked %}
-        <form method="post" action="{{ detail_url }}{{ detail_tab_query }}" data-channel-remove class="channel-tag-remove">{% csrf_token %}<input type="hidden" name="action" value="remove_channel"><input type="hidden" name="platform_post" value="{{ platform_post.id }}"><button type="submit" aria-label="Remove output {{ platform_post.output_title }}" title="Remove output">×</button></form>
-        {% endif %}
-    </li>
+        </td>
+        {% include "jrc_production/_format_icon.html" with icon="↗" label="Publish" link=tag.links.publish %}
+    </tr>
     {% endwith %}{% empty %}
-    {% if not can_manage_channels or channels_locked or not addable_outputs %}<li class="channel-tags-empty">No channels</li>{% endif %}
+    <tr><td class="channel-tags-empty" colspan="7">No formats</td></tr>
     {% endfor %}
-    {% if can_manage_channels and not channels_locked and addable_outputs %}
-    <li class="channel-field-entry">
-        <input type="text" class="channel-field-input" data-channel-input role="combobox" aria-expanded="false" aria-controls="channel-options" aria-autocomplete="list" aria-haspopup="listbox" aria-labelledby="content-channels-label" autocomplete="off" enterkeyhint="done" placeholder="{% if content_outputs %}Add…{% else %}No channels · add one…{% endif %}">
+    </tbody>
+</table>
+    {% if can_manage_channels and can_add_outputs and addable_outputs %}
+    <div class="channel-field is-editable" data-channel-field data-csrf="{{ csrf_token }}"><div class="channel-field-entry">
+        <input type="text" class="channel-field-input" data-channel-input role="combobox" aria-expanded="false" aria-controls="channel-options" aria-autocomplete="list" aria-haspopup="listbox" aria-label="Add format" autocomplete="off" enterkeyhint="done" placeholder="+ Add format…">
         <noscript><form method="post" action="{{ detail_url }}{{ detail_tab_query }}" class="channel-add-form">{% csrf_token %}<input type="hidden" name="action" value="add_channel">
             <label for="add-channel" class="sr-only">Output to add (channel and format)</label>
             <select id="add-channel" name="channel">{% regroup addable_outputs by account.pk as groups %}{% for group in groups %}<optgroup label="{{ group.list.0.group_label }}">{% for option in group.list %}<option value="{{ option.value }}">{{ option.format_name }}</option>{% endfor %}</optgroup>{% endfor %}</select>
             <button type="submit">Add</button>
         </form></noscript>
-    </li>
-    {% endif %}
-</ul>
-{% if can_manage_channels and not channels_locked and addable_outputs %}
+    </div>
 <div id="channel-options" class="jrc-select-list channel-options" role="listbox" aria-label="Outputs to add (channel and format)" popover="manual" hidden>
     {% comment %}Grouped by channel (account), never by name: two channels may share a name (Instagram and Facebook "Ella").{% endcomment %}
     {% regroup addable_outputs by account.pk as groups %}{% for group in groups %}{% with first=group.list.0 %}
@@ -63,9 +85,9 @@ Without JavaScript the same forms post to the detail page (action add_channel / 
     {% endfor %}
     <p class="channel-options-empty" data-channel-none hidden>No output matches “<span data-channel-query></span>”.</p>
 </div>
-{% endif %}
 </div>
+{% endif %}
 {% if channel_error %}<p role="alert" class="channel-tags-error" data-channel-error>{{ channel_error }}</p>{% else %}<p role="status" aria-live="polite" class="channel-tags-status" data-channel-status></p>{% endif %}
-{% if can_manage_channels and channels_locked %}<p class="channel-tags-hint">Move the content back to Editing to change its channels.</p>
-{% elif can_manage_channels and not addable_outputs and not post.platform_posts.all %}<p class="channel-tags-hint">No enabled channels. Enable a channel in the client profile first.</p>
-{% elif not can_manage_channels and not post.platform_posts.all %}<p class="channel-tags-hint">Ask an editor to add a channel.</p>{% endif %}
+{% if can_manage_channels and can_add_outputs and not addable_outputs %}
+<p class="channel-tags-hint">Enable a channel in the client profile to add formats.</p>
+{% endif %}

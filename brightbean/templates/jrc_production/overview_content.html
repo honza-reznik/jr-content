@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% comment %}JR Content: přidáno 2026-11-14 (blok P2-B13), AGPL-3.0. Souhrn obsahu v admin přehledu, jen ke čtení
 (i pro vlastníka/admina organizace, který není členem workspace).{% endcomment %}
-{% load tz %}
+{% load tz tz %}
 {% block title %}{{ post.title|default:"Untitled content" }} · Admin overview · JR Content{% endblock %}
 {% block extra_head %}
 <style>
@@ -48,8 +48,7 @@
     <h1>{{ post.title|default:"Untitled content" }}</h1>
     <dl class="ovc-facts">
       <div><dt>Stage:</dt> <dd><span class="ovc-stage">{{ stage_label }}</span></dd></div>
-      <div><dt>Channels:</dt> <dd>{% for variant in variants %}{% include "jrc_channels/icon.html" with account=variant.social_account %} {{ variant.output_title }} ({{ variant.get_status_display }}){% if not forloop.last %}, {% endif %}{% empty %}No channel{% endfor %}</dd></div>
-      {% with timing=post.publication_timing %}{% if timing.at %}<div><dt>{% if timing.proposed %}Proposed{% else %}Planned{% endif %}:</dt> <dd>{{ timing.at|date:"M j, Y H:i T" }}</dd></div>{% endif %}{% endwith %}
+      <div><dt>Formats:</dt><dd>{% timezone workspace.effective_timezone %}{% for date in format_dates %}<div>{% include "jrc_channels/icon.html" with account=date.output.social_account %} {{ date.output.output_title }} · {% include "jrc_production/_output_date_text.html" %}</div>{% empty %}No formats{% endfor %}{% endtimezone %}</dd></div>
       {% if post.category %}<div><dt>Category:</dt> <dd>{{ post.category.name }}</dd></div>{% endif %}
       <div><dt>Created:</dt> <dd>{{ post.created_at|date:"M j, Y" }}{% if post.author %} by {{ post.author.display_name }}{% endif %}</dd></div>
     </dl>

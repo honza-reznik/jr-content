@@ -19,19 +19,26 @@ def is_pending_content(post):
 
 
 def with_output_siblings(queryset):
-    """Load the labels' sibling data, including outputs in Trash, with each row."""
+    """Load the labels' sibling data, for active outputs, with each row."""
     from django.contrib.postgres.expressions import ArraySubquery
     from django.db.models import OuterRef
-    from django.db.models.functions import JSONObject
+    from django.db.models.functions import Coalesce, JSONObject
 
     from apps.composer.models import PlatformPost
 
     siblings = PlatformPost.all_objects.filter(
-        post_id=OuterRef("post_id"), social_account_id=OuterRef("social_account_id")
+        post_id=OuterRef("post_id"), social_account_id=OuterRef("social_account_id"), trashed_at__isnull=True
     ).order_by()
     return queryset.annotate(
         _output_siblings=ArraySubquery(
-            siblings.values(row=JSONObject(id="pk", name="output_name", format="output_format", number="output_number"))
+            siblings.values(
+                row=JSONObject(
+                    id="pk",
+                    name="output_name",
+                    format="output_format",
+                    number=Coalesce("display_number", "output_number"),
+                )
+            )
         )
     )
 
@@ -43,7 +50,7 @@ def prefetch_labeled_outputs():
 
     return Prefetch(
         "platform_posts",
-        queryset=with_output_siblings(PlatformPost.objects.select_related("social_account__jrc_channel")),
+        queryset=with_output_siblings(PlatformPost.objects.select_related("social_account__jrc_channel", "jrc_publication")),
     )
 
 

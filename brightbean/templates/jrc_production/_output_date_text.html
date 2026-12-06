@@ -1,1 +1,7 @@
-{% load tz %}<span class="output-date-state output-date-state--{{ date.state }}">{% if date.at %}<time datetime="{{ date.at|date:'c' }}">{{ date.at|date:"M j, H:i" }}</time>{% else %}<span class="output-date-missing">No date</span>{% endif %} · {{ date.label }}</span>
+<span class="output-date-state output-date-state--{{ date.state }}">
+    <span>{{ date.label }}</span>
+    {% if date.at %}<time datetime="{{ date.at|date:'c' }}">{{ date.at|date:"M j, H:i" }}</time>{% endif %}
+    {% if date.recorded_at %}
+    <span class="output-date-record">By {% if date.recorded_by %}{{ date.recorded_by.display_name|default:date.recorded_by.email }}{% else %}Former member{% endif %} · <time datetime="{{ date.recorded_at|date:'c' }}">{{ date.recorded_at|date:"M j, H:i" }}</time></span>
+    {% endif %}
+</span>

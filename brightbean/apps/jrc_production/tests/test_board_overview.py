@@ -97,11 +97,11 @@ def test_compact_card_shows_only_useful_details(http, workspace, organization, u
     # P2-B23 (JRC-75): the logo and the format tags; the channel name only in the tooltip and for screen readers.
     assert "Ella" not in re.sub(r"<[^>]+>", "", first) and "No channel" not in first
     assert 'aria-label="Ella: Reel"' in first and 'title="Ella · Reel"' in first
-    assert re.search(r'<span class="board-format" style="background:[^"]+;color:[^"]+">Reel</span>', first)
+    assert re.search(r'<span class="board-format" title="Reel · No date" style="background:[^"]+;color:[^"]+">Reel</span>', first)
     assert 'class="board-channel-none"' in second and ">No channel</span>" in second
     assert '3<span class="board-sr"> comments</span>' in first
     assert "board-comments" not in second
-    assert "Target " in second and "<time" not in first  # P2-B48: the Target date of content without outputs
+    assert "<time" not in second and "<time" not in first
 
 
 def test_clients_count_only_comments_they_may_read(client, workspace, user):
@@ -151,14 +151,15 @@ def test_columns_sort_by_publication_date_then_creation_newest_last(http, worksp
     now = timezone.now()
     old = create_content(workspace, "Old undated", user)
     new = create_content(workspace, "New undated", user)
-    late = create_content(workspace, "Dated later", user)
-    soon = create_content(workspace, "Dated soon", user)
+    channel = create_manual_channel(workspace, "instagram", "Studio")
+    late = create_content(workspace, "Dated later", user, social_account_ids=[channel.pk])
+    soon = create_content(workspace, "Dated soon", user, social_account_ids=[channel.pk])
     Post.objects.filter(pk=old.pk).update(updated_at=now - timedelta(days=5))
     Post.objects.filter(pk=new.pk).update(updated_at=now - timedelta(days=1))
-    Post.objects.filter(pk=late.pk).update(proposed_publish_at=now + timedelta(days=9), updated_at=now)
-    Post.objects.filter(pk=soon.pk).update(
-        proposed_publish_at=now + timedelta(days=2), updated_at=now - timedelta(days=9)
-    )
+    late.platform_posts.update(proposed_publish_at=now + timedelta(days=9))
+    soon.platform_posts.update(proposed_publish_at=now + timedelta(days=2))
+    Post.objects.filter(pk=late.pk).update(updated_at=now)
+    Post.objects.filter(pk=soon.pk).update(updated_at=now - timedelta(days=9))
     response = http.get(reverse(BOARD), {"client": workspace.pk})
     assert column_order(response, "idea") == ["Dated soon", "Dated later", "Old undated", "New undated"]
     html = response.content.decode()
