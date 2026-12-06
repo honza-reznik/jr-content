@@ -40,10 +40,12 @@ def _org_role_choices_for(membership):
 @require_org_role("admin")
 @never_cache
 @require_GET
-def member_list(request):
-    """Open Users in the selected workspace, or at organization level when none is active."""
+def member_list(request, organization_scope=False):
+    """Open Users for the selected workspace or the organization."""
     from .permission_views import render_users
 
+    if organization_scope:
+        return render_users(request)
     return render_users(request, workspace=request.workspace, manager=request.workspace_membership)
 
 
@@ -103,7 +105,7 @@ def invite_member(request):
             },
         )
     activate_organization(request, request.org)  # Non-htmx fallback after a successful change.
-    return redirect("members:list")
+    return redirect("members:organization_users" if workspace_invite else "members:list")
 
 
 def _invite_workspace(organization, workspace_id):

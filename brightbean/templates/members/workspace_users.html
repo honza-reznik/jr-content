@@ -13,8 +13,9 @@
       <button type="button" class="permission-button permission-button--primary" @click="$refs.invite.showModal()">Invite</button>
     {% endif %}
   </header>
-  {% if org_workspaces|length > 1 %}
-    <nav class="permission-links" aria-label="Workspaces">
+  {% if org_workspaces %}
+    <nav class="permission-links" aria-label="User scopes">
+      <a class="permission-button" href="{% url 'members:organization_users' %}"{% if not workspace %} aria-current="page"{% endif %}>Organization</a>
       {% for item in org_workspaces %}
         <a class="permission-button" href="{% url 'members:workspace_users' workspace_id=item.pk %}"{% if item.pk == workspace.pk %} aria-current="page"{% endif %}>{{ item.name }}{% if item.is_archived %} (archived){% endif %}</a>
       {% endfor %}

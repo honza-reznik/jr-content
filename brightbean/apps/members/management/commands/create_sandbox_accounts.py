@@ -11,6 +11,7 @@ from apps.client_portal.models import MagicLinkToken
 from apps.composer.models import Post
 from apps.intelligence.models import PendingActivation
 from apps.jrc_production.models import BoardPreset, BoardPropertyPreference
+from apps.jrc_texts.models import TextVersion
 from apps.members.models import OrgMembership, Sandbox, WorkspaceMembership
 from apps.onboarding.models import OnboardingChecklist
 from apps.organizations.models import Organization
@@ -111,7 +112,10 @@ class Command(BaseCommand):
             or BoardPropertyPreference.objects.filter(owner__in=users)
             .exclude(workspace_id=sandbox.workspace_id)
             .exists()
-            or Post.objects.filter(author__in=users).exclude(workspace_id=sandbox.workspace_id).exists()
+            or Post.all_objects.filter(author__in=users).exclude(workspace_id=sandbox.workspace_id).exists()
+            or TextVersion.all_objects.filter(draft_owner__in=users, state=TextVersion.State.DRAFT)
+            .exclude(document__workspace_id=sandbox.workspace_id)
+            .exists()
             or MagicLinkToken.objects.filter(user__in=users).exclude(workspace_id=sandbox.workspace_id).exists()
             or OnboardingChecklist.objects.filter(user__in=users).exclude(workspace_id=sandbox.workspace_id).exists()
             or PendingActivation.objects.filter(user__in=users, resolved_organization__isnull=False).exists()

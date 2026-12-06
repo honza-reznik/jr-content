@@ -13,6 +13,7 @@ from apps.client_portal.models import MagicLinkToken
 from apps.composer.models import Post
 from apps.intelligence.models import PendingActivation
 from apps.jrc_production.models import BoardPreset, BoardPropertyPreference
+from apps.jrc_texts.services import create_document
 from apps.members.models import Sandbox
 from apps.onboarding.models import OnboardingChecklist
 from apps.organizations.models import Organization
@@ -117,20 +118,45 @@ def test_remove_preserves_org_activation_after_membership_is_revoked():
     assert sandbox.users.filter(pk=user.pk).exists()
 
 
-def test_remove_preserves_authored_post_outside_sandbox_after_membership_is_revoked():
+@pytest.mark.parametrize("trashed", [False, True])
+def test_remove_preserves_authored_post_outside_sandbox_after_membership_is_revoked(trashed):
     organization = Organization.objects.create(name="Demo Studio")
     live = organization.workspaces.create(name="Live")
     run_command()
     sandbox = Sandbox.objects.get(organization=organization)
     user = sandbox.users.first()
     membership = live.memberships.create(user=user, workspace_role="viewer")
-    post = Post.objects.create(workspace=live, author=user, title="Unfinished draft")
+    post = Post.objects.create(
+        workspace=live, author=user, title="Unfinished draft", trashed_at=timezone.now() if trashed else None
+    )
     membership.delete()
 
     with pytest.raises(CommandError, match="data outside the sandbox"):
         run_command(remove=True)
-    assert Post.objects.filter(pk=post.pk, author=user).exists()
+    assert Post.all_objects.filter(pk=post.pk, author=user).exists()
     assert sandbox.users.filter(pk=user.pk).exists()
+
+
+def test_remove_preserves_owned_script_draft_on_another_users_post():
+    organization = Organization.objects.create(name="Demo Studio")
+    live = organization.workspaces.create(name="Live")
+    run_command()
+    sandbox = Sandbox.objects.get(organization=organization)
+    user = sandbox.users.get(workspace_memberships__workspace_role="editor")
+    author = get_user_model().objects.create_user(email="author@test.invalid")
+    post = Post.objects.create(workspace=live, author=author, title="A regular user's post")
+    membership = live.memberships.create(user=user, workspace_role="editor")
+    document = create_document(post.pk, user, markdown="", initial_draft=True)
+    membership.delete()
+
+    with pytest.raises(CommandError, match="data outside the sandbox"):
+        run_command(remove=True)
+    assert document.versions.get().draft_owner_id == user.pk
+    assert sandbox.users.filter(pk=user.pk).exists()
+
+    document.delete()
+    assert run_command(remove=True) == "Sandbox removed.\n"
+    assert Post.objects.filter(pk=post.pk, author=author).exists()
 
 
 def test_preexisting_sandbox_workspace_and_email_are_not_adopted():
@@ -215,3 +241,25 @@ def test_members_migrations_keep_legacy_roles_and_separate_admin_invitation_orig
         if pk == scoped_invite.pk:
             values.update(origin_workspace_id=ws.pk, workspace_assignments=[])
         assert current.get_model("members", model).objects.values().get(pk=pk) == values
+
+    new_invite = current.get_model("members", "Invitation").objects.create(
+        organization_id=org.pk,
+        invited_by_id=user.pk,
+        email="new-admin@test.invalid",
+        org_role="admin",
+        origin_workspace_id=ws.pk,
+        expires_at=invite.expires_at,
+    )
+    saved = current.get_model("members", "Invitation").objects.values().get(pk=new_invite.pk)
+    saved.pop("origin_workspace_id")
+    saved.pop("revoked_at")
+    previous = ("members", "0008_sandbox")
+    executor = MigrationExecutor(connection)
+    try:
+        executor.migrate([previous])
+        previous_invites = executor.loader.project_state([*targets, previous]).apps.get_model("members", "Invitation")
+        assert previous_invites.objects.values().get(pk=new_invite.pk) == saved
+        assert previous_invites.objects.get(pk=scoped_invite.pk).workspace_assignments == []
+        assert previous_invites.objects.get(pk=invite.pk).workspace_assignments == invite.workspace_assignments
+    finally:
+        MigrationExecutor(connection).migrate(new)

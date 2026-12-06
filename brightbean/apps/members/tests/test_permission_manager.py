@@ -929,9 +929,15 @@ def test_organization_users_invite_chooses_workspace_role(organization, workspac
     other = Workspace.objects.create(organization=organization, name="Other workspace")
     custom = CustomRole.objects.create(organization=organization, name="Reviewer", base_role="editor")
     owner_client = browser(owner)
-    with patch("apps.members.middleware.default_workspace_membership", return_value=None):
-        owner_page = owner_client.get(reverse("members:list"))
+    organization_url = reverse("members:organization_users")
+    workspace_page = owner_client.get(reverse("members:list"))
+    assert workspace_page.context["workspace"] == workspace
+    assert f'href="{organization_url}">Organization</a>'.encode() in workspace_page.content
+    owner_page = owner_client.get(organization_url)
     assert owner_page.status_code == 200
+    assert owner_page.context["workspace"] is None
+    assert f'href="{organization_url}" aria-current="page">Organization</a>'.encode() in owner_page.content
+    assert f'href="{users_url(workspace)}">{workspace.name}</a>'.encode() in owner_page.content
     assert owner_page.context["permissions"]["invite_workspace_users"]
     assert list(owner_page.context["invite_workspaces"]) == [workspace, other]
     assert b'name="workspace_id"' in owner_page.content
@@ -948,7 +954,9 @@ def test_organization_users_invite_chooses_workspace_role(organization, workspac
         "role": str(custom.pk),
     }
     with patch("apps.members.services._send_invite_email", return_value=True):
-        assert owner_client.post(reverse("members:invite"), invite_data).status_code == 302
+        response = owner_client.post(reverse("members:invite"), invite_data)
+    assert response.status_code == 302
+    assert response.url == organization_url
     invitation = Invitation.objects.get(email=invite_data["email"])
     assert invitation.org_role == OrgMembership.OrgRole.MEMBER
     assert invitation.workspace_assignments == [
@@ -965,16 +973,14 @@ def test_organization_users_invite_chooses_workspace_role(organization, workspac
     assert admin_invite.origin_workspace == other
     assert admin_invite.workspace_assignments == []
 
-    with patch("apps.members.middleware.default_workspace_membership", return_value=None):
-        response = owner_client.get(reverse("members:list"))
+    response = owner_client.get(organization_url)
     assert {item["invite"].email: item["role"] for item in response.context["pending"]} == {
         invite_data["email"]: "Reviewer",
         admin_invite.email: "Admin",
     }
 
     admin_client = browser(admin)
-    with patch("apps.members.middleware.default_workspace_membership", return_value=None):
-        admin_page = admin_client.get(reverse("members:list"))
+    admin_page = admin_client.get(organization_url)
     assert admin_page.status_code == 200
     assert RoleSelects(admin_page).selects == [expected_roles]
     assert (
@@ -999,6 +1005,17 @@ def test_organization_users_invite_chooses_workspace_role(organization, workspac
     )
 
 
+def test_organization_users_tab_requires_organization_admin(organization, workspace):
+    organization_url = reverse("members:organization_users")
+    admin = browser(user("admin", organization, org_role="admin"))
+    client = browser(user("client", organization, workspace, "client"))
+    assert f'href="{organization_url}"'.encode() in admin.get(users_url(workspace)).content
+    client_page = client.get(users_url(workspace))
+    assert client_page.status_code == 200
+    assert f'href="{organization_url}"'.encode() not in client_page.content
+    assert client.get(organization_url).status_code == 403
+
+
 def test_organization_invite_keeps_dialog_open_with_validated_selection(organization, workspace, settings):
     settings.SIGNUP_MODE = "closed"
     owner = user("owner", organization, org_role="owner")
@@ -1007,8 +1024,7 @@ def test_organization_invite_keeps_dialog_open_with_validated_selection(organiza
     archived = Workspace.objects.create(organization=organization, name="Archived", is_archived=True)
     client = Client(enforce_csrf_checks=True)
     client.force_login(owner)
-    with patch("apps.members.middleware.default_workspace_membership", return_value=None):
-        page = client.get(reverse("members:list"))
+    page = client.get(reverse("members:organization_users"))
     assert list(page.context["invite_workspaces"]) == [workspace, other]
     data = {
         "action": "invite",
@@ -1202,6 +1218,20 @@ def test_admin_invitation_is_unique_across_workspaces_and_resends(organization, 
     assert expired.is_expired
 
 
+@pytest.mark.parametrize("first_role, second_role", [("admin", "viewer"), ("viewer", "admin")])
+def test_admin_and_workspace_invites_conflict_in_the_same_workspace(organization, workspace, first_role, second_role):
+    client = browser(user("owner", organization, org_role="owner"))
+    email = "invitee@example.invalid"
+    data = {"action": "invite", "email": email}
+    with patch("apps.members.services._send_invite_email", return_value=True) as send_email:
+        assert client.post(users_url(workspace), {**data, "role": first_role}).status_code == 302
+        response = client.post(users_url(workspace), {**data, "role": second_role})
+    assert response.status_code == 422
+    assert b"An invitation is already pending for this email." in response.content
+    assert Invitation.objects.filter(organization=organization, email=email).count() == 1
+    send_email.assert_called_once()
+
+
 def test_removing_member_revokes_unaccepted_invitations_in_that_organization(organization, workspace):
     owner = user("owner", organization, org_role="owner")
     foreign_org = Organization.objects.create(name="Foreign")
@@ -1317,8 +1347,7 @@ def test_orphaned_invitation_can_be_revoked_from_users_after_workspace_deletion(
 
     client = browser(owner)
     if organization_page:
-        with patch("apps.members.middleware.default_workspace_membership", return_value=None):
-            response = client.get(reverse("members:list"))
+        response = client.get(reverse("members:organization_users"))
         revoke_url = reverse("members:revoke_invite", args=[invitation.pk])
     else:
         response = client.get(users_url(workspace))

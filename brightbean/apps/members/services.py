@@ -204,7 +204,7 @@ def create_invitation(org, email, org_role, workspace_assignments, invited_by, *
     # Check for pending invite
     pending = _pending_invitations_for_address(org, email)
     if workspace is not None:
-        scope = Q(workspace_assignments__contains=[{"workspace_id": str(workspace.pk)}])
+        scope = Q(origin_workspace=workspace) | Q(workspace_assignments__contains=[{"workspace_id": str(workspace.pk)}])
         if org_role == OrgMembership.OrgRole.ADMIN:
             scope |= Q(org_role=OrgMembership.OrgRole.ADMIN)
         pending = pending.filter(scope)

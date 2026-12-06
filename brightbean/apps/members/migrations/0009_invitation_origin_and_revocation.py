@@ -22,15 +22,6 @@ def move_admin_invitation_origins(apps, schema_editor):
         invite.save(update_fields=["origin_workspace", "workspace_assignments"])
 
 
-def restore_admin_invitation_origins(apps, schema_editor):
-    invites = apps.get_model("members", "Invitation").objects.using(schema_editor.connection.alias)
-    for invite in invites.filter(org_role="admin", origin_workspace__isnull=False, workspace_assignments=[]).iterator():
-        invite.workspace_assignments = [
-            {"workspace_id": str(invite.origin_workspace_id), "role": "viewer", "workspace_invite": True}
-        ]
-        invite.save(update_fields=["workspace_assignments"])
-
-
 class Migration(migrations.Migration):
     dependencies = [("members", "0008_sandbox")]
 
@@ -51,5 +42,6 @@ class Migration(migrations.Migration):
             name="revoked_at",
             field=models.DateTimeField(blank=True, null=True),
         ),
-        migrations.RunPython(move_admin_invitation_origins, restore_admin_invitation_origins),
+        # Older code can accept organization-level Admin invitations with empty assignments.
+        migrations.RunPython(move_admin_invitation_origins, migrations.RunPython.noop),
     ]
