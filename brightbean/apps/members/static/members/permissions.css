@@ -90,3 +90,20 @@
   .permission-users td { border: 0; }
   .permission-mobile-label { display: block; color: var(--text-secondary, #57534e); font-size: 13px; }
 }
+
+.permission-links [aria-current="page"] {
+  border-color: var(--primary-text, #92400e);
+  background: var(--neutral-100, #f5f5f4);
+}
+.users-invite .permission-form { display: grid; }
+.users-invite .permission-form label input,
+.users-invite .permission-form label select { width: 100%; }
+.users-actions form + form { margin-top: 6px; }
+.users-invitations { display: grid; gap: 12px; }
+.users-invitations li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}

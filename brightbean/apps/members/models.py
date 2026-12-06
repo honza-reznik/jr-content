@@ -177,6 +177,14 @@ class PermissionChange(models.Model):
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
 
+class Sandbox(models.Model):
+    """Records the workspace and accounts provisioned by create_sandbox_accounts."""
+
+    organization = models.OneToOneField("organizations.Organization", on_delete=models.CASCADE)
+    workspace = models.OneToOneField("workspaces.Workspace", on_delete=models.SET_NULL, null=True)
+    users = models.ManyToManyField(settings.AUTH_USER_MODEL, related_name="+")
+
+
 def _generate_invitation_token():
     return secrets.token_urlsafe(32)
 

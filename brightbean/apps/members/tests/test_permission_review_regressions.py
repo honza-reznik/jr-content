@@ -246,7 +246,7 @@ def test_implicit_org_access_is_visible_only_to_org_admin(organization, workspac
     response = browser(owner).get(users_url(workspace))
     assert response.status_code == 200 and admin.email.encode() in response.content
     row = next(r for r in response.context["rows"] if r["member"].user_id == admin.pk)
-    assert row["protected"] and row["org_access"]
+    assert row["org_access"] and row["org_only"] and not row["protected"]
     response = browser(client).get(users_url(workspace))
     assert response.status_code == 200 and admin.email.encode() not in response.content
     assert owner.email.encode() not in response.content

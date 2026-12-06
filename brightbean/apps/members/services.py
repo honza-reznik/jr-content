@@ -150,7 +150,15 @@ def create_invitation(org, email, org_role, workspace_assignments, invited_by, *
             or SIGNUP_MODE is closed and the email has no account.
     """
     email = email.strip().lower()
-    from .permission_management import assignable_role, audit, lock_organization, workspace_manager
+    from .permission_management import (
+        ORGANIZATION_ADMIN_ROLE,
+        assignable_role,
+        audit,
+        lock_organization,
+        org_admin,
+        require_admin_grant,
+        workspace_manager,
+    )
 
     org = lock_organization(org.pk)
     effective_inviter = inviter or invited_by
@@ -162,12 +170,23 @@ def create_invitation(org, email, org_role, workspace_assignments, invited_by, *
         if workspace.organization_id != org.pk or org_role != OrgMembership.OrgRole.MEMBER:
             raise ValueError("Choose a workspace and role in this organization.")
         manager = workspace_manager(effective_inviter, workspace, "invite_workspace_users")
+        role = workspace_assignments[0]["role"]
+        if role == ORGANIZATION_ADMIN_ROLE:
+            require_admin_grant(org_admin(effective_inviter, org.pk))
+            org_role = OrgMembership.OrgRole.ADMIN
+            # Keep the originating workspace and a non-privileged workspace fallback.
+            role = WorkspaceMembership.WorkspaceRole.VIEWER
         invitees = list(filter_users_by_email(email))
         if email == effective_inviter.email.lower() or effective_inviter in invitees:
             raise ValueError("You cannot invite yourself.")
         if WorkspaceMembership.objects.filter(workspace=workspace, user__in=invitees).exists():
             raise ValueError("This person already belongs to this workspace.")
-        base, custom = assignable_role(manager, workspace_assignments[0]["role"])
+        if (
+            org_role == OrgMembership.OrgRole.ADMIN
+            and OrgMembership.objects.filter(organization=org, user__in=invitees).exists()
+        ):
+            raise ValueError("This person already belongs to this organization. Change their role in Users.")
+        base, custom = assignable_role(manager, role)
         assignment = {"workspace_id": str(workspace.pk), "role": base, "workspace_invite": True}
         if custom:
             assignment["custom_role_id"] = str(custom.pk)
@@ -367,7 +386,11 @@ def _validated_invitation_assignments(invitation):
         role = assignment.get("role", "viewer")
         custom = None
         if assignment.get("workspace_invite"):
-            if invitation.org_role != "member":
+            if invitation.org_role == OrgMembership.OrgRole.ADMIN and (
+                len(invitation.workspace_assignments) != 1
+                or role != WorkspaceMembership.WorkspaceRole.VIEWER
+                or assignment.get("custom_role_id")
+            ):
                 raise ValueError(unavailable)
             try:
                 manager = workspace_manager(inviter, workspace, "invite_workspace_users")
@@ -445,6 +468,15 @@ def accept_invitation(invitation, user, *, require_email_match=True):
         organization=invitation.organization,
         defaults={"org_role": invitation.org_role},
     )
+    if (
+        not created
+        and invitation.org_role == OrgMembership.OrgRole.ADMIN
+        and any(a[3] for a in assignments)
+        and org_membership.org_role == OrgMembership.OrgRole.MEMBER
+    ):
+        org_membership = update_member_org_role(
+            invitation.organization, org_membership, invitation.org_role, caller=invitation.invited_by
+        )
 
     if created or not any(a[3] for a in assignments):
         audit(

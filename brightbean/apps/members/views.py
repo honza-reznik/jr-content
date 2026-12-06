@@ -6,7 +6,8 @@ from django.db import transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
-from django.utils import timezone
+from django.utils.html import format_html
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 from django_ratelimit.decorators import ratelimit
 
@@ -34,81 +35,15 @@ def _org_role_choices_for(membership):
     return choices
 
 
-# ---------------------------------------------------------------------------
-# Team Members List
-# ---------------------------------------------------------------------------
-
-
 @login_required
 @require_org_role("admin")
+@never_cache
 @require_GET
 def member_list(request):
-    """Show all org members and pending invitations."""
-    org = request.org
-    is_admin = request.org_membership.org_role in (
-        OrgMembership.OrgRole.OWNER,
-        OrgMembership.OrgRole.ADMIN,
-    )
+    """Open Users in the selected workspace, or at organization level when none is active."""
+    from .permission_views import render_users
 
-    # Active members with their workspace memberships
-    memberships = OrgMembership.objects.filter(organization=org).select_related("user").order_by("invited_at")
-
-    org_workspaces = Workspace.objects.filter(organization=org, is_archived=False).order_by("name")
-    org_workspace_ids = [ws.id for ws in org_workspaces]
-
-    # Prefetch workspace memberships for all org members
-    members_data = []
-    user_ids = [m.user_id for m in memberships]
-    ws_memberships = WorkspaceMembership.objects.filter(
-        user_id__in=user_ids,
-        workspace_id__in=org_workspace_ids,
-    ).select_related("workspace")
-    ws_map = {}
-    for wm in ws_memberships:
-        ws_map.setdefault(wm.user_id, []).append(wm)
-
-    for m in memberships:
-        members_data.append(
-            {
-                "membership": m,
-                "user": m.user,
-                "workspace_memberships": ws_map.get(m.user_id, []),
-            }
-        )
-
-    # Pending invitations
-    pending_invites = []
-    if is_admin:
-        pending_invites = (
-            Invitation.objects.filter(
-                organization=org,
-                accepted_at__isnull=True,
-                expires_at__gt=timezone.now(),
-            )
-            .select_related("invited_by")
-            .order_by("-created_at")
-        )
-        for invite in pending_invites:
-            invite.invite_url = _invite_url(invite)
-
-    # Role choices for forms: only owners may assign Admin (see helper).
-    org_role_choices = _org_role_choices_for(request.org_membership)
-    workspace_role_choices = WorkspaceMembership.WorkspaceRole.choices
-
-    return render(
-        request,
-        "members/list.html",
-        {
-            "settings_active": "members",
-            "members_data": members_data,
-            "pending_invites": pending_invites,
-            "is_admin": is_admin,
-            "org_workspaces": org_workspaces,
-            "org_role_choices": org_role_choices,
-            "workspace_role_choices": workspace_role_choices,
-            "current_user": request.user,
-        },
-    )
+    return render_users(request, workspace=request.workspace, manager=request.workspace_membership)
 
 
 # ---------------------------------------------------------------------------
@@ -160,7 +95,7 @@ def invite_member(request):
         )
     except ValueError as e:
         return HttpResponse(
-            f'<div class="text-red-600 text-sm p-3">{e}</div>',
+            format_html('<div class="text-red-600 text-sm p-3">{}</div>', e),
             status=422,
         )
 
@@ -275,6 +210,8 @@ def accept_invite(request, token):
                     .first()
                     or role
                 )
+            if invitation.org_role == OrgMembership.OrgRole.ADMIN and a.get("workspace_invite"):
+                role = ""
             ws_display.append({"name": ws.name, "role": role})
         except Workspace.DoesNotExist:
             pass

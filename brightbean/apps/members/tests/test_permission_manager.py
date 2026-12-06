@@ -1,4 +1,5 @@
 from datetime import timedelta
+from html.parser import HTMLParser
 from unittest.mock import patch
 
 import pytest
@@ -172,7 +173,7 @@ def test_workspace_client_cannot_target_admin_owner_self_or_other_workspace(orga
     row = member.workspace_memberships.get(workspace=workspace)
     change = {"action": "change", "member": row.pk}
     assert client.post(users_url(workspace), {**change, "role": "owner"}).status_code == 403
-    assert client.post(users_url(workspace), {**change, "role": "admin"}).status_code == 422
+    assert client.post(users_url(workspace), {**change, "role": "admin"}).status_code == 403
     assert (
         client.post(
             users_url(workspace), {**change, "member": outsider.workspace_memberships.get().pk, "role": "editor"}
@@ -549,8 +550,10 @@ def test_last_owners_are_kept(organization, workspace):
     row = owner.workspace_memberships.get()
     # The last workspace owner keeps the role, even against an organization admin.
     assert admin.post(users_url(workspace), {"action": "remove", "member": row.pk}).status_code == 422
-    assert admin.post(users_url(workspace), {"action": "change", "member": row.pk, "role": "editor"}).status_code == 422
+    change = {"action": "change", "member": row.pk, "role": "editor"}
+    assert admin.post(users_url(workspace), change).status_code == 422
     assert WorkspaceMembership.objects.get(pk=row.pk).workspace_role == "owner"
+    assert owner.org_memberships.get().org_role == "owner"
 
 
 def test_organization_member_changes_are_audited(organization, workspace):
@@ -705,12 +708,14 @@ def test_resending_and_revoking_a_workspace_invitation_audits_the_state(organiza
     settings.INVITE_RESEND_COOLDOWN_SECONDS = 0
     person = user("admin", organization, org_role="admin")
     admin = browser(person)
-    org_header = {"X-JRC-Organization-Id": str(organization.pk)}
     email = "invitee@example.invalid"
     assert admin.post(users_url(workspace), {"action": "invite", "email": email, "role": "viewer"}).status_code == 302
     invitation = Invitation.objects.get(email=email)
     token, expiry = invitation.token, invitation.expires_at
-    assert admin.post(reverse("members:resend_invite", args=[invitation.pk]), headers=org_header).status_code == 302
+    other = Workspace.objects.create(organization=organization, name="Other")
+    data = {"action": "resend", "invitation": invitation.pk}
+    assert admin.post(users_url(other), data).status_code == 404
+    assert admin.post(users_url(workspace), data).status_code == 302
     invitation.refresh_from_db()
     assert invitation.token != token
     resent = PermissionChange.objects.get(action="workspace_invite_resent", workspace=workspace, actor=person)
@@ -721,7 +726,7 @@ def test_resending_and_revoking_a_workspace_invitation_audits_the_state(organiza
         "after": {"expires_at": invitation.expires_at.isoformat(), "send_count": 2},
     }
     expiry = invitation.expires_at
-    assert admin.post(reverse("members:revoke_invite", args=[invitation.pk]), headers=org_header).status_code == 302
+    assert admin.post(users_url(workspace), {**data, "action": "revoke"}).status_code == 302
     invitation.refresh_from_db()
     assert invitation.is_expired
     revoked = PermissionChange.objects.get(action="workspace_invite_revoked", workspace=workspace, actor=person)
@@ -871,3 +876,127 @@ def test_queue_cannot_move_scheduled_dates_without_the_date_grant(organization, 
     for output, when in zip(outputs, reversed(times), strict=True):
         output.refresh_from_db()
         assert output.scheduled_at == when
+
+
+class RoleSelects(HTMLParser):
+    def __init__(self, response):
+        super().__init__()
+        self.selects = []
+        self.inside = False
+        self.feed(response.content.decode())
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "select":
+            self.inside = attrs.get("name") == "role"
+            if self.inside:
+                self.selects.append([])
+        elif tag == "option" and self.inside and "disabled" not in attrs:
+            self.selects[-1].append(attrs["value"])
+
+    def handle_endtag(self, tag):
+        if tag == "select":
+            self.inside = False
+
+
+def test_users_and_invite_share_one_role_select_per_form(organization, workspace):
+    owner = user("owner", organization, org_role="owner")
+    member = user("member", organization, workspace)
+    custom = CustomRole.objects.create(organization=organization, name="Reviewer", base_role="editor")
+    other_ws = Workspace.objects.create(organization=organization, name="Other workspace")
+    other = user("other", organization, other_ws, "editor")
+    client = browser(owner)
+    client.get(users_url(workspace))
+    expected = ["admin", *WorkspaceMembership.WorkspaceRole.values, str(custom.pk)]
+    for url in (reverse("members:list"), users_url(workspace)):
+        response = client.get(url)
+        assert response.status_code == 200
+        assert RoleSelects(response).selects == [expected, expected]
+        assert b'name="org_role"' not in response.content
+        assert b"Other workspace" in response.content
+        assert member.email.encode() in response.content
+        assert other.email.encode() not in response.content
+
+
+def test_admin_selection_preserves_other_workspace_roles(organization, workspace):
+    owner = user("owner", organization, org_role="owner")
+    member = user("member", organization, workspace, "editor")
+    other_ws = Workspace.objects.create(organization=organization, name="Second workspace")
+    custom = CustomRole.objects.create(organization=organization, name="Reviewer", base_role="client")
+    other = WorkspaceMembership.objects.create(
+        user=member, workspace=other_ws, workspace_role="client", custom_role=custom
+    )
+    target = WorkspaceMembership.objects.get(user=member, workspace=workspace)
+    client = browser(owner)
+    change = {"action": "change", "member": target.pk}
+    assert client.post(users_url(workspace), {**change, "role": "admin"}).status_code == 302
+    assert OrgMembership.objects.get(user=member, organization=organization).org_role == "admin"
+    assert effective_workspace_membership(member, other_ws).is_org_access
+    target.refresh_from_db()
+    assert target.workspace_role == "editor"
+    assert client.post(users_url(workspace), {**change, "role": str(custom.pk)}).status_code == 302
+    assert OrgMembership.objects.get(user=member, organization=organization).org_role == "member"
+    target.refresh_from_db()
+    other.refresh_from_db()
+    assert target.custom_role_id == other.custom_role_id == custom.pk
+    assert other.workspace_role == "client"
+
+
+def test_existing_admin_without_workspace_row_can_be_demoted(organization, workspace):
+    owner = user("owner", organization, org_role="owner")
+    admin = user("admin", organization, org_role="admin")
+    data = {"action": "change", "member": admin.org_memberships.get().pk, "org_only": "1", "role": "viewer"}
+    assert browser(owner).post(users_url(workspace), data).status_code == 302
+    assert admin.org_memberships.get().org_role == "member"
+    assert admin.workspace_memberships.get(workspace=workspace).workspace_role == "viewer"
+
+
+def test_invite_admin_selects_org_role_and_requires_current_owner(organization, workspace):
+    owner = user("owner", organization, org_role="owner")
+    incoming = user("invitee", Organization.objects.create(name="Another organization"))
+    url = users_url(workspace)
+    with patch("apps.members.services._send_invite_email", return_value=True):
+        response = browser(owner).post(url, {"action": "invite", "role": "admin", "email": incoming.email})
+    assert response.status_code == 302
+    invitation = Invitation.objects.get(email=incoming.email)
+    assert invitation.org_role == "admin"
+    assert str(workspace.pk) == invitation.workspace_assignments[0]["workspace_id"]
+    scoped_client = browser(user("client", organization, workspace, "client"))
+    assert incoming.email.encode() not in scoped_client.get(url).content
+    assert scoped_client.post(url, {"action": "revoke", "invitation": invitation.pk}).status_code == 403
+    assert accept_invitation(invitation, incoming).org_role == "admin"
+    assert effective_workspace_membership(incoming, workspace).is_org_access
+    browser_admin = browser(incoming)
+    assert (
+        browser_admin.post(url, {"action": "invite", "role": "admin", "email": "new@test.invalid"}).status_code == 403
+    )
+    assert not Invitation.objects.filter(email="new@test.invalid").exists()
+
+
+def test_client_cannot_grant_admin_cross_workspace_or_post_without_csrf(organization, workspace):
+    client_user = user("client", organization, workspace, "client")
+    member = user("viewer", organization, workspace)
+    other_ws = Workspace.objects.create(organization=organization, name="Hidden workspace")
+    other = user("other", organization, other_ws)
+    url = users_url(workspace)
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(client_user)
+    response = client.get(url)
+    assert response.status_code == 200
+    assert all("admin" not in choices for choices in RoleSelects(response).selects)
+    assert b"Hidden workspace" not in response.content
+    assert other.email.encode() not in response.content
+    data = {"action": "change", "member": member.workspace_memberships.get().pk, "role": "editor"}
+    assert client.post(url, data).status_code == 403
+    token = response.cookies["csrftoken"].value
+    assert client.post(url, {**data, "role": "admin"}, HTTP_X_CSRFTOKEN=token).status_code == 403
+    invite = {"action": "invite", "role": "admin", "email": "forbidden@test.invalid"}
+    assert client.post(url, invite, HTTP_X_CSRFTOKEN=token).status_code == 403
+    assert client.post(users_url(other_ws), invite, HTTP_X_CSRFTOKEN=token).status_code == 404
+    assert (
+        client.post(url, {**data, "member": other.workspace_memberships.get().pk}, HTTP_X_CSRFTOKEN=token).status_code
+        == 404
+    )
+    assert client.post(url, data, HTTP_X_CSRFTOKEN=token).status_code == 302
+    assert member.workspace_memberships.get().workspace_role == "editor"
+    assert not Invitation.objects.filter(email="forbidden@test.invalid").exists()

@@ -3,7 +3,10 @@
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.shortcuts import redirect, render
+from django.db import transaction
+from django.db.models import Q
+from django.http import Http404
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
@@ -21,6 +24,7 @@ from .permission_policy import (
     custom_permissions,
     fixed_permission,
 )
+from .views import _invite_url, _org_role_choices_for
 
 
 @login_required
@@ -136,8 +140,6 @@ def workspace_users(request, workspace_id):
         raise PermissionDenied("You cannot manage users in this workspace.")
     workspace = manager.workspace
     if str(workspace.pk) != str(workspace_id):
-        from django.http import Http404
-
         raise Http404
     error = ""
     if request.method == "POST":
@@ -163,8 +165,11 @@ def workspace_users(request, workspace_id):
                     request.POST.get("member", ""),
                     remove=action == "remove",
                     new_role=request.POST.get("role", ""),
+                    org_only=request.POST.get("org_only") == "1",
                 )
                 message = "User removed." if action == "remove" else "Role updated."
+            elif action in {"resend", "revoke"}:
+                message = _update_workspace_invitation(workspace, request.user, request.POST.get("invitation"), action)
             else:
                 raise ValidationError("Choose a valid workspace user action.")
         except (ValidationError, ValueError) as exc:
@@ -173,81 +178,145 @@ def workspace_users(request, workspace_id):
             messages.success(request, message)
             return redirect("members:workspace_users", workspace_id=workspace_id)
 
-    members = (
-        WorkspaceMembership.objects.filter(workspace=workspace)
-        .select_related("user", "custom_role")
-        .order_by("user__name", "user__email")
-    )
-    admins = {
-        m.user_id: m.get_org_role_display()
-        for m in OrgMembership.objects.filter(
-            organization=workspace.organization,
-            org_role__in=FULL_ACCESS_ORG_ROLES,
-            user_id__in=members.values("user_id"),
-        )
-    }
-    rows = [
-        {
-            "member": member,
-            "role": management.role_id(member),
-            "role_name": admins.get(
-                member.user_id, member.custom_role.name if member.custom_role else member.get_workspace_role_display()
-            ),
-            "protected": management.protected_target(member, manager, admins),
-            "org_access": member.user_id in admins,
-        }
-        for member in members
-    ]
-    if manager.is_org_access:
-        implicit = (
-            OrgMembership.objects.filter(organization=workspace.organization, org_role__in=FULL_ACCESS_ORG_ROLES)
-            .exclude(user_id__in=members.values("user_id"))
-            .select_related("user")
+    return render_users(request, workspace=workspace, manager=manager, error=error)
+
+
+@transaction.atomic
+def _update_workspace_invitation(workspace, actor, invitation_id, action):
+    organization = management.lock_organization(workspace.organization_id)
+    if not management.org_admin(actor, organization.pk):
+        raise PermissionDenied
+    invitation = get_object_or_404(Invitation, pk=invitation_id, organization=organization)
+    if invitation.workspace_assignments and not any(
+        entry.get("workspace_id") == str(workspace.pk) for entry in invitation.workspace_assignments
+    ):
+        raise Http404
+    if action == "resend":
+        services.resend_invitation(invitation, actor=actor)
+        return "Invitation resent."
+    services.revoke_invitation(invitation, actor=actor)
+    return "Invitation revoked."
+
+
+def render_users(request, *, workspace=None, manager=None, error=""):
+    organization = workspace.organization if workspace else request.org
+    org_manager = request.org_membership if manager is None or manager.is_org_access else None
+    is_owner = org_manager and org_manager.org_role == OrgMembership.OrgRole.OWNER
+    members = WorkspaceMembership.objects.none()
+    if workspace:
+        members = (
+            WorkspaceMembership.objects.filter(workspace=workspace)
+            .select_related("user", "custom_role")
             .order_by("user__name", "user__email")
         )
-        rows.extend(
-            {
-                "member": member,
-                "role_name": member.get_org_role_display(),
-                "protected": True,
-                "org_access": True,
-            }
-            for member in implicit
-        )
-    permissions = manager.effective_permissions if not workspace.is_archived else {}
-    choices = management.role_choices(workspace.organization, manager)
+    org_members = OrgMembership.objects.filter(organization=organization).select_related("user")
+    if not org_manager:
+        org_members = org_members.filter(user_id__in=members.values("user_id"), org_role__in=FULL_ACCESS_ORG_ROLES)
+    org_by_user = {member.user_id: member for member in org_members}
+    admins = {member.user_id for member in org_by_user.values() if member.org_role in FULL_ACCESS_ORG_ROLES}
+    permissions = manager.effective_permissions if manager and not workspace.is_archived else {}
+    if manager is None:
+        permissions = {"invite_workspace_users": True, "change_workspace_roles": True}
+    choices = (
+        management.user_role_choices(organization, manager, org_manager)
+        if workspace
+        else _org_role_choices_for(org_manager)
+    )
     choice_labels = dict(choices)
+    rows = []
+    unassigned = []
+    for member in members:
+        org_member = org_by_user.get(member.user_id)
+        rows.append(
+            _user_row(
+                member,
+                org_member,
+                org_manager,
+                protected=management.protected_target(member, manager, admins),
+            )
+        )
+    if org_manager:
+        users_with_workspaces = WorkspaceMembership.objects.filter(workspace__organization=organization).values(
+            "user_id"
+        )
+        additional = org_members.exclude(user_id__in=members.values("user_id"))
+        if workspace:
+            additional = additional.filter(Q(user_id__in=admins) | ~Q(user_id__in=users_with_workspaces))
+        for member in additional.order_by("user__name", "user__email"):
+            row = _user_row(member, member, org_manager, protected=member.user_id == request.user.pk, org_only=True)
+            if workspace and not row["org_access"]:
+                row["role"] = ""
+                row["role_name"] = "Unassigned"
+                unassigned.append(row)
+            else:
+                rows.append(row)
     pending = []
-    if permissions.get("invite_workspace_users"):
+    if permissions.get("invite_workspace_users") or org_manager:
         for invite in Invitation.objects.filter(
-            organization=workspace.organization, accepted_at__isnull=True, expires_at__gt=timezone.now()
+            organization=organization, accepted_at__isnull=True, expires_at__gt=timezone.now()
         ).order_by("-created_at"):
-            for entry in invite.workspace_assignments:
-                if entry.get("workspace_id") == str(workspace.pk) and (
-                    manager.is_org_access or entry.get("workspace_invite")
+            if workspace:
+                entry = next(
+                    (a for a in invite.workspace_assignments if a.get("workspace_id") == str(workspace.pk)), None
+                )
+                if not org_manager and (
+                    not entry or not entry.get("workspace_invite") or invite.org_role != OrgMembership.OrgRole.MEMBER
                 ):
-                    pending.append(
-                        {
-                            "invite": invite,
-                            "role": choice_labels.get(
-                                entry.get("custom_role_id", entry["role"]),
-                                management.BUILTIN_ROLES.get(entry["role"], ""),
-                            ),
-                        }
-                    )
+                    continue
+                if org_manager and not entry and invite.workspace_assignments:
+                    continue
+            else:
+                entry = None
+            label = invite.get_org_role_display()
+            if entry and invite.org_role != OrgMembership.OrgRole.ADMIN:
+                role = entry.get("role", WorkspaceMembership.WorkspaceRole.VIEWER)
+                label = choice_labels.get(entry.get("custom_role_id", role), management.BUILTIN_ROLES.get(role, ""))
+            pending.append({"invite": invite, "role": label, "url": _invite_url(invite) if org_manager else ""})
     return render(
         request,
         "members/workspace_users.html",
         {
+            "organization": organization,
             "workspace": workspace,
+            "org_workspaces": organization.workspaces.order_by("is_archived", "name", "pk") if org_manager else (),
             "rows": rows,
+            "unassigned": unassigned,
             "role_choices": choices,
             "permissions": permissions,
             "pending": pending,
             "error": error,
-            "matrix_url": reverse("members:permissions", args=[workspace.organization_id])
-            if manager.is_org_access
-            else "",
+            "is_org_manager": bool(org_manager),
+            "is_owner": is_owner,
+            "settings_active": "members",
+            "matrix_url": reverse("members:permissions", args=[organization.pk]) if org_manager else "",
         },
         status=422 if error else 200,
     )
+
+
+def _user_row(member, org_member, org_manager, *, protected, org_only=False):
+    org_role = org_member.org_role if org_member else None
+    org_access = org_role in FULL_ACCESS_ORG_ROLES
+    if org_role == OrgMembership.OrgRole.OWNER:
+        role, role_name = "", "Organization owner"
+    elif org_access or org_only:
+        role, role_name = org_role, org_member.get_org_role_display()
+    else:
+        role = management.role_id(member)
+        role_name = member.custom_role.name if member.custom_role else member.get_workspace_role_display()
+    can_manage_org_user = bool(
+        org_manager
+        and org_member
+        and org_manager.user_id != member.user_id
+        and (org_role != OrgMembership.OrgRole.OWNER or org_manager.org_role == OrgMembership.OrgRole.OWNER)
+    )
+    return {
+        "member": member,
+        "org_member": org_member if org_manager else None,
+        "role": role,
+        "role_name": role_name,
+        "protected": protected or (org_access and not can_manage_org_user),
+        "org_access": org_access,
+        "org_only": org_only,
+        "can_manage_org_user": can_manage_org_user,
+    }
