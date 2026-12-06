@@ -922,6 +922,64 @@ def test_users_and_invite_share_one_role_select_per_form(organization, workspace
         assert b"Add existing users" in response.content
 
 
+def test_organization_users_invite_chooses_workspace_role(organization, workspace):
+    owner = user("owner", organization, org_role="owner")
+    admin = user("admin", organization, org_role="admin")
+    other = Workspace.objects.create(organization=organization, name="Other workspace")
+    custom = CustomRole.objects.create(organization=organization, name="Reviewer", base_role="editor")
+    owner_client = browser(owner)
+    with patch("apps.members.middleware.default_workspace_membership", return_value=None):
+        owner_page = owner_client.get(reverse("members:list"))
+    assert owner_page.status_code == 200
+    assert owner_page.context["permissions"]["invite_workspace_users"]
+    assert list(owner_page.context["invite_workspaces"]) == [workspace, other]
+    assert b'name="workspace_id"' in owner_page.content
+    assert b'name="role"' in owner_page.content
+    assert b"Other workspace" in owner_page.content
+    assert b">Admin</option>" in owner_page.content
+
+    invite_data = {
+        "action": "invite",
+        "email": "reviewer@example.invalid",
+        "organization_id": str(organization.pk),
+        "workspace_id": str(other.pk),
+        "role": str(custom.pk),
+    }
+    with patch("apps.members.services._send_invite_email", return_value=True):
+        assert owner_client.post(reverse("members:invite"), invite_data).status_code == 302
+    invitation = Invitation.objects.get(email=invite_data["email"])
+    assert invitation.org_role == OrgMembership.OrgRole.MEMBER
+    assert invitation.workspace_assignments == [
+        {"workspace_id": str(other.pk), "role": "editor", "workspace_invite": True, "custom_role_id": str(custom.pk)}
+    ]
+
+    admin_client = browser(admin)
+    with patch("apps.members.middleware.default_workspace_membership", return_value=None):
+        admin_page = admin_client.get(reverse("members:list"))
+    assert admin_page.status_code == 200
+    assert b">Admin</option>" not in admin_page.content
+    assert (
+        admin_client.post(
+            reverse("members:invite"),
+            {**invite_data, "email": "forbidden@example.invalid", "role": "admin"},
+        ).status_code
+        == 403
+    )
+    assert (
+        admin_client.post(
+            reverse("members:invite"),
+            {
+                **invite_data,
+                "email": "foreign@example.invalid",
+                "workspace_id": str(
+                    Workspace.objects.create(organization=Organization.objects.create(name="Foreign")).pk
+                ),
+            },
+        ).status_code
+        == 422
+    )
+
+
 def test_add_existing_member_to_another_workspace(organization, workspace):
     source = Workspace.objects.create(organization=organization, name="Source workspace")
     member = user("member", organization, source, "viewer")

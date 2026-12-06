@@ -59,39 +59,21 @@ def invite_member(request):
     """Create and send a team member invitation."""
     org = request.org
     email = request.POST.get("email", "").strip()
-    org_role = request.POST.get("org_role", OrgMembership.OrgRole.MEMBER)
-
-    org_workspace_ids = {
-        str(pk) for pk in Workspace.objects.filter(organization=org, is_archived=False).values_list("id", flat=True)
-    }
-    if any(
-        key.startswith("ws_") and not key.startswith("ws_role_") and key[3:] not in org_workspace_ids
-        for key in request.POST
-    ):
-        return HttpResponse("Workspace does not belong to this organization.", status=422)
-
-    # Parse workspace assignments from form
-    workspace_assignments = []
-    org_workspaces = Workspace.objects.filter(organization=org, is_archived=False)
-    for ws in org_workspaces:
-        ws_key = f"ws_{ws.id}"
-        if request.POST.get(ws_key):
-            role = request.POST.get(f"ws_role_{ws.id}", WorkspaceMembership.WorkspaceRole.VIEWER)
-            workspace_assignments.append(
-                {
-                    "workspace_id": str(ws.id),
-                    "role": role,
-                }
-            )
+    workspace_id = request.POST.get("workspace_id", "")
+    workspace = Workspace.objects.filter(organization=org, is_archived=False, pk=workspace_id).first()
+    if not workspace:
+        return HttpResponse("Choose an active workspace in this organization.", status=422)
+    role = request.POST.get("role", "")
 
     try:
         invitation = services.create_invitation(
             org=org,
             email=email,
-            org_role=org_role,
-            workspace_assignments=workspace_assignments,
+            org_role=OrgMembership.OrgRole.MEMBER,
+            workspace_assignments=[{"role": role}],
             invited_by=request.user,
             inviter=request.user,
+            workspace=workspace,
         )
     except ValueError as e:
         return HttpResponse(

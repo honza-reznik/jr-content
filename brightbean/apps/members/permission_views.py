@@ -23,7 +23,7 @@ from .permission_policy import (
     custom_permissions,
     fixed_permission,
 )
-from .views import _invite_url, _org_role_choices_for
+from .views import _invite_url
 
 
 @login_required
@@ -229,11 +229,12 @@ def render_users(request, *, workspace=None, manager=None, error=""):
     permissions = manager.effective_permissions if manager and not workspace.is_archived else {}
     if manager is None:
         permissions = {"invite_workspace_users": True, "change_workspace_roles": True}
-    choices = (
-        management.user_role_choices(organization, manager, org_manager)
-        if workspace
-        else _org_role_choices_for(org_manager)
-    )
+    if workspace:
+        choices = management.user_role_choices(organization, manager, org_manager)
+    else:
+        choices = [(value, label) for value, label in management.role_choices(organization) if value != "owner"]
+        if org_manager and org_manager.org_role == OrgMembership.OrgRole.OWNER:
+            choices.insert(0, (OrgMembership.OrgRole.ADMIN, "Admin"))
     choice_labels = dict(choices)
     rows = []
     unassigned = []
@@ -296,6 +297,9 @@ def render_users(request, *, workspace=None, manager=None, error=""):
             "organization": organization,
             "workspace": workspace,
             "org_workspaces": organization.workspaces.order_by("is_archived", "name", "pk") if org_manager else (),
+            "invite_workspaces": organization.workspaces.filter(is_archived=False).order_by("name", "pk")
+            if not workspace and org_manager
+            else (),
             "rows": rows,
             "unassigned": unassigned,
             "role_choices": choices,

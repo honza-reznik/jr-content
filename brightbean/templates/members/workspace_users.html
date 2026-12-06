@@ -9,7 +9,7 @@
   <header>
     <div><h1>Users</h1><p>{% if workspace %}{{ workspace.name }}{% if workspace.is_archived %} · Archived{% endif %}{% else %}{{ organization.name }}{% endif %}</p></div>
     {% if matrix_url %}<a class="permission-button" href="{{ matrix_url }}">Permissions</a>{% endif %}
-    {% if permissions.invite_workspace_users %}
+    {% if permissions.invite_workspace_users and workspace or permissions.invite_workspace_users and invite_workspaces %}
       <button type="button" class="permission-button permission-button--primary" @click="$refs.invite.showModal()">Invite</button>
     {% endif %}
   </header>
@@ -21,7 +21,7 @@
     </nav>
   {% endif %}
   {% if error and request.POST.action != "invite" %}<p role="alert" class="permission-alert">{{ error }}</p>{% endif %}
-  {% if permissions.invite_workspace_users %}
+  {% if permissions.invite_workspace_users and workspace or permissions.invite_workspace_users and invite_workspaces %}
     <dialog x-ref="invite" class="permission-card users-invite" aria-labelledby="invite-heading"{% if error and request.POST.action == "invite" %} x-init="$el.showModal()"{% endif %}>
       <h2 id="invite-heading">Invite user</h2>
       {% if error and request.POST.action == "invite" %}<p role="alert" class="permission-alert">{{ error }}</p>{% endif %}
@@ -30,10 +30,19 @@
         <input type="hidden" name="action" value="invite">
         <input type="hidden" name="organization_id" value="{{ organization.pk }}">
         <label>Email<input type="email" name="email" value="{{ request.POST.email }}" autocomplete="email" maxlength="254" required autofocus></label>
+        {% if not workspace %}
+          <label>Workspace
+            <select name="workspace_id" required>
+              {% for item in invite_workspaces %}
+                <option value="{{ item.pk }}"{% if item.pk|stringformat:"s" == request.POST.workspace_id or not request.POST.workspace_id and forloop.first %} selected{% endif %}>{{ item.name }}</option>
+              {% endfor %}
+            </select>
+          </label>
+        {% endif %}
         <label>Role
-          <select name="{% if workspace %}role{% else %}org_role{% endif %}">
+          <select name="role" required>
             {% for value, name in role_choices %}
-              <option value="{{ value }}"{% if value == request.POST.role or not request.POST.role and value == 'viewer' or not workspace and value == 'member' %} selected{% endif %}>{{ name }}</option>
+              <option value="{{ value }}"{% if value == request.POST.role or not request.POST.role and value == 'viewer' or not workspace and value == 'viewer' %} selected{% endif %}>{{ name }}</option>
             {% endfor %}
           </select>
         </label>
