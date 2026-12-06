@@ -334,7 +334,9 @@ def _role_name(organization, name, *, exclude=None):
 def pending_role_invitations(organization, custom_id):
     return [
         invite
-        for invite in Invitation.objects.filter(organization=organization, accepted_at__isnull=True)
+        for invite in Invitation.objects.filter(
+            organization=organization, accepted_at__isnull=True, revoked_at__isnull=True
+        )
         if any(a.get("custom_role_id") == str(custom_id) for a in invite.workspace_assignments)
     ]
 

@@ -206,6 +206,13 @@ class Invitation(models.Model):
         default=list,
         help_text='List of {"workspace_id": "...", "role": "..."}',
     )
+    origin_workspace = models.ForeignKey(
+        "workspaces.Workspace",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
     invited_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -214,6 +221,7 @@ class Invitation(models.Model):
     )
     token = models.CharField(max_length=255, unique=True, default=_generate_invitation_token)
     expires_at = models.DateTimeField()
+    revoked_at = models.DateTimeField(blank=True, null=True)
     accepted_at = models.DateTimeField(blank=True, null=True)
     accepted_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -241,11 +249,18 @@ class Invitation(models.Model):
 
     @property
     def is_expired(self):
-        return timezone.now() > self.expires_at
+        return self.revoked_at is not None or timezone.now() > self.expires_at
 
     @property
     def is_accepted(self):
         return self.accepted_at is not None
+
+    def is_visible_in_workspace(self, workspace_id):
+        if self.origin_workspace_id is not None:
+            return self.origin_workspace_id == workspace_id
+        return not self.workspace_assignments or any(
+            assignment.get("workspace_id") == str(workspace_id) for assignment in self.workspace_assignments
+        )
 
 
 # Built-in workspace role permission mappings

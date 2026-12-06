@@ -139,10 +139,10 @@ def test_preexisting_sandbox_workspace_and_email_are_not_adopted():
 
 
 @pytest.mark.django_db(transaction=True)
-def test_sandbox_migration_keeps_legacy_membership_and_invitation_data():
+def test_members_migrations_keep_legacy_roles_and_separate_admin_invitation_origins():
     old = ("members", "0007_workspacemembership_last_active_at")
-    new = ("members", "0008_sandbox")
     executor = MigrationExecutor(connection)
+    new = executor.loader.graph.leaf_nodes("members")
     executor.migrate([old])
     targets = [target for target in executor.loader.graph.leaf_nodes() if target[0] != "members"]
     source = executor.loader.project_state([*targets, old]).apps
@@ -175,14 +175,26 @@ def test_sandbox_migration_keeps_legacy_membership_and_invitation_data():
             expires_at=timezone.now() + timedelta(days=1),
             workspace_assignments=[{"workspace_id": str(ws.pk), "role": "viewer"}],
         )
+        scoped_invite = source.get_model("members", "Invitation").objects.create(
+            organization=org,
+            invited_by=user,
+            email="scoped@test.invalid",
+            org_role="admin",
+            expires_at=invite.expires_at,
+            workspace_assignments=[{"workspace_id": str(ws.pk), "role": "viewer", "workspace_invite": True}],
+        )
         before = {
             (item._meta.model_name, item.pk): type(item).objects.values().get(pk=item.pk)
-            for item in (membership, assignment, role, invite)
+            for item in (membership, assignment, role, invite, scoped_invite)
         }
     finally:
         executor = MigrationExecutor(connection)
-        executor.migrate([new])
+        executor.migrate(new)
 
-    current = executor.loader.project_state([*targets, new]).apps
+    current = executor.loader.project_state([*targets, *new]).apps
     for (model, pk), values in before.items():
+        if model == "invitation":
+            values.update(origin_workspace_id=None, revoked_at=None)
+        if pk == scoped_invite.pk:
+            values.update(origin_workspace_id=ws.pk, workspace_assignments=[])
         assert current.get_model("members", model).objects.values().get(pk=pk) == values

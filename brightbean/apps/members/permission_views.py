@@ -62,7 +62,9 @@ def permission_matrix(request, org_id):
     custom_roles = list(CustomRole.objects.filter(organization=organization).order_by("name"))
     pending_assignments = [
         assignment.get("custom_role_id")
-        for invite in Invitation.objects.filter(organization=organization, accepted_at__isnull=True)
+        for invite in Invitation.objects.filter(
+            organization=organization, accepted_at__isnull=True, revoked_at__isnull=True
+        )
         for assignment in invite.workspace_assignments
     ]
     assigned_ids = {
@@ -186,9 +188,7 @@ def _update_workspace_invitation(workspace, actor, invitation_id, action):
     if not management.org_admin(actor, organization.pk):
         raise PermissionDenied
     invitation = get_object_or_404(Invitation, pk=invitation_id, organization=organization)
-    if invitation.workspace_assignments and not any(
-        entry.get("workspace_id") == str(workspace.pk) for entry in invitation.workspace_assignments
-    ):
+    if not invitation.is_visible_in_workspace(workspace.pk):
         raise Http404
     if action == "resend":
         services.resend_invitation(invitation, actor=actor)
@@ -257,7 +257,7 @@ def render_users(request, *, workspace=None, manager=None, error=""):
                     not entry or not entry.get("workspace_invite") or invite.org_role != OrgMembership.OrgRole.MEMBER
                 ):
                     continue
-                if org_manager and not entry and invite.workspace_assignments:
+                if org_manager and not invite.is_visible_in_workspace(workspace.pk):
                     continue
             else:
                 entry = None

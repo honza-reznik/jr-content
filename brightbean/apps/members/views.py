@@ -178,7 +178,9 @@ def revoke_invite(request, invitation_id):
 def accept_invite(request, token):
     """Accept an invitation (public - no login required for GET)."""
     try:
-        invitation = Invitation.objects.select_related("organization", "invited_by").get(token=token)
+        invitation = Invitation.objects.select_related("organization", "invited_by", "origin_workspace").get(
+            token=token
+        )
     except Invitation.DoesNotExist:
         return render(request, "members/invite_expired.html", status=404)
 
@@ -199,6 +201,9 @@ def accept_invite(request, token):
 
     # Resolve workspace names for display
     ws_display = []
+    origin = invitation.origin_workspace
+    if origin is not None and origin.organization_id == invitation.organization_id:
+        ws_display.append({"name": origin.name, "role": ""})
     for a in invitation.workspace_assignments:
         try:
             ws = Workspace.objects.get(id=a["workspace_id"], organization=invitation.organization)
@@ -210,8 +215,6 @@ def accept_invite(request, token):
                     .first()
                     or role
                 )
-            if invitation.org_role == OrgMembership.OrgRole.ADMIN and a.get("workspace_invite"):
-                role = ""
             ws_display.append({"name": ws.name, "role": role})
         except Workspace.DoesNotExist:
             pass
@@ -236,7 +239,7 @@ def accept_invite(request, token):
                 },
             )
 
-        # Redirect to first assigned workspace or home
+        # Redirect to the landing workspace or dashboard.
         if request.user.last_workspace_id:
             return redirect("calendar:calendar", workspace_id=request.user.last_workspace_id)
         return redirect("dashboard")
