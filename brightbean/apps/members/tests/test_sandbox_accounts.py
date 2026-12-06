@@ -10,6 +10,7 @@ from django.db.migrations.executor import MigrationExecutor
 from django.utils import timezone
 
 from apps.client_portal.models import MagicLinkToken
+from apps.composer.models import Post
 from apps.intelligence.models import PendingActivation
 from apps.jrc_production.models import BoardPreset, BoardPropertyPreference
 from apps.members.models import Sandbox
@@ -113,6 +114,22 @@ def test_remove_preserves_org_activation_after_membership_is_revoked():
     with pytest.raises(CommandError, match="data outside the sandbox"):
         run_command(remove=True)
     assert PendingActivation.objects.filter(pk=activation.pk).exists()
+    assert sandbox.users.filter(pk=user.pk).exists()
+
+
+def test_remove_preserves_authored_post_outside_sandbox_after_membership_is_revoked():
+    organization = Organization.objects.create(name="Demo Studio")
+    live = organization.workspaces.create(name="Live")
+    run_command()
+    sandbox = Sandbox.objects.get(organization=organization)
+    user = sandbox.users.first()
+    membership = live.memberships.create(user=user, workspace_role="viewer")
+    post = Post.objects.create(workspace=live, author=user, title="Unfinished draft")
+    membership.delete()
+
+    with pytest.raises(CommandError, match="data outside the sandbox"):
+        run_command(remove=True)
+    assert Post.objects.filter(pk=post.pk, author=user).exists()
     assert sandbox.users.filter(pk=user.pk).exists()
 
 

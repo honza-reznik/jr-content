@@ -8,6 +8,7 @@ from django.utils import timezone
 from django.utils.text import slugify
 
 from apps.client_portal.models import MagicLinkToken
+from apps.composer.models import Post
 from apps.intelligence.models import PendingActivation
 from apps.jrc_production.models import BoardPreset, BoardPropertyPreference
 from apps.members.models import OrgMembership, Sandbox, WorkspaceMembership
@@ -110,6 +111,7 @@ class Command(BaseCommand):
             or BoardPropertyPreference.objects.filter(owner__in=users)
             .exclude(workspace_id=sandbox.workspace_id)
             .exists()
+            or Post.objects.filter(author__in=users).exclude(workspace_id=sandbox.workspace_id).exists()
             or MagicLinkToken.objects.filter(user__in=users).exclude(workspace_id=sandbox.workspace_id).exists()
             or OnboardingChecklist.objects.filter(user__in=users).exclude(workspace_id=sandbox.workspace_id).exists()
             or PendingActivation.objects.filter(user__in=users, resolved_organization__isnull=False).exists()

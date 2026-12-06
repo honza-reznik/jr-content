@@ -63,13 +63,15 @@
             </div>
             {% if is_org_manager %}
               <div class="permission-links">
-                <button type="button" class="permission-button" data-copy-text="{{ item.url }}">Copy link</button>
-                <form method="post" action="{% if workspace %}{{ users_url }}{% else %}{% url 'members:resend_invite' invitation_id=item.invite.pk %}{% endif %}">
-                  {% csrf_token %}
-                  <input type="hidden" name="organization_id" value="{{ organization.pk }}">
-                  <input type="hidden" name="invitation" value="{{ item.invite.pk }}">
-                  <button class="permission-button" name="action" value="resend">Resend</button>
-                </form>
+                {% if not item.orphaned %}
+                  <button type="button" class="permission-button" data-copy-text="{{ item.url }}">Copy link</button>
+                  <form method="post" action="{% if workspace %}{{ users_url }}{% else %}{% url 'members:resend_invite' invitation_id=item.invite.pk %}{% endif %}">
+                    {% csrf_token %}
+                    <input type="hidden" name="organization_id" value="{{ organization.pk }}">
+                    <input type="hidden" name="invitation" value="{{ item.invite.pk }}">
+                    <button class="permission-button" name="action" value="resend">Resend</button>
+                  </form>
+                {% endif %}
                 <form method="post" action="{% if workspace %}{{ users_url }}{% else %}{% url 'members:revoke_invite' invitation_id=item.invite.pk %}{% endif %}">
                   {% csrf_token %}
                   <input type="hidden" name="organization_id" value="{{ organization.pk }}">

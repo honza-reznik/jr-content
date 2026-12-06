@@ -1170,6 +1170,39 @@ def test_pending_admin_invitation_cannot_restore_revoked_admin_role(organization
     assert invitee.workspace_memberships.get(workspace=other).workspace_role == "viewer"
 
 
+def test_orphaned_invitation_can_be_revoked_from_users_after_workspace_deletion(organization, workspace):
+    owner = user("owner", organization, workspace, "owner", "owner")
+    deleted_workspace = Workspace.objects.create(organization=organization, name="Removed workspace")
+    invitation = Invitation.objects.create(
+        organization=organization,
+        email="orphan@example.invalid",
+        org_role="admin",
+        workspace_assignments=[{"workspace_id": str(deleted_workspace.pk), "role": "viewer"}],
+        invited_by=owner,
+        expires_at=timezone.now() + timedelta(days=7),
+    )
+    deleted_workspace.delete()
+
+    response = browser(owner).get(users_url(workspace))
+    assert response.status_code == 200
+    assert b"Workspace removed" in response.content
+    assert invitation.email.encode() in response.content
+    assert (
+        browser(owner).post(users_url(workspace), {"action": "revoke", "invitation": invitation.pk}).status_code == 302
+    )
+
+    invitation.refresh_from_db()
+    assert invitation.revoked_at is not None
+    with pytest.raises(ValueError, match="expired"):
+        accept_invitation(invitation, user("late-invitee", organization))
+    with patch("apps.members.services._send_invite_email", return_value=True):
+        replacement = browser(owner).post(
+            users_url(workspace), {"action": "invite", "email": invitation.email, "role": "viewer"}
+        )
+    assert replacement.status_code == 302
+    assert Invitation.objects.filter(email=invitation.email, revoked_at__isnull=True).count() == 1
+
+
 def test_client_cannot_grant_admin_cross_workspace_or_post_without_csrf(organization, workspace):
     client_user = user("client", organization, workspace, "client")
     member = user("viewer", organization, workspace)

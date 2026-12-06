@@ -188,13 +188,26 @@ def _update_workspace_invitation(workspace, actor, invitation_id, action):
     if not management.org_admin(actor, organization.pk):
         raise PermissionDenied
     invitation = get_object_or_404(Invitation, pk=invitation_id, organization=organization)
-    if not invitation.is_visible_in_workspace(workspace.pk):
+    orphaned = _invitation_has_no_live_workspace(invitation, organization)
+    if not invitation.is_visible_in_workspace(workspace.pk) and not (action == "revoke" and orphaned):
         raise Http404
     if action == "resend":
         services.resend_invitation(invitation, actor=actor)
         return "Invitation resent."
     services.revoke_invitation(invitation, actor=actor)
     return "Invitation revoked."
+
+
+def _invitation_has_no_live_workspace(invitation, organization):
+    """Whether every explicit workspace target has since been removed or archived."""
+    workspace_ids = {
+        str(item.get("workspace_id")) for item in invitation.workspace_assignments if item.get("workspace_id")
+    }
+    if invitation.origin_workspace_id:
+        workspace_ids.add(str(invitation.origin_workspace_id))
+    if not workspace_ids:
+        return False
+    return not organization.workspaces.filter(pk__in=workspace_ids, is_archived=False).exists()
 
 
 def render_users(request, *, workspace=None, manager=None, error=""):
@@ -258,6 +271,16 @@ def render_users(request, *, workspace=None, manager=None, error=""):
                 ):
                     continue
                 if org_manager and not invite.is_visible_in_workspace(workspace.pk):
+                    if not _invitation_has_no_live_workspace(invite, organization):
+                        continue
+                    pending.append(
+                        {
+                            "invite": invite,
+                            "role": f"{invite.get_org_role_display()} · Workspace removed",
+                            "url": "",
+                            "orphaned": True,
+                        }
+                    )
                     continue
             else:
                 entry = None
