@@ -23,7 +23,7 @@ from .permission_policy import (
     custom_permissions,
     fixed_permission,
 )
-from .views import _invite_url
+from .views import _invite_url, _org_role_choices_for
 
 
 @login_required
@@ -235,6 +235,9 @@ def render_users(request, *, workspace=None, manager=None, error="", invite_erro
     can_invite = permissions.get("invite_workspace_users") and bool(workspace or invite_workspaces)
     choices = management.user_role_choices(organization, manager, org_manager)
     choice_labels = dict(choices)
+    invite_role = request.POST.get("role")
+    if invite_role not in choice_labels:
+        invite_role = WorkspaceMembership.WorkspaceRole.VIEWER
     rows = []
     unassigned = []
     for member in members:
@@ -270,9 +273,11 @@ def render_users(request, *, workspace=None, manager=None, error="", invite_erro
                     not entry or not entry.get("workspace_invite") or invite.org_role != OrgMembership.OrgRole.MEMBER
                 ):
                     continue
-                if org_manager and not invite.is_visible_in_workspace(workspace.pk):
-                    if not _invitation_has_no_live_workspace(invite, organization):
-                        continue
+            else:
+                entry = next((a for a in invite.workspace_assignments if a.get("workspace_invite")), None)
+            visible = not workspace or invite.is_visible_in_workspace(workspace.pk)
+            if org_manager and (not workspace or workspace.is_archived or not visible):
+                if _invitation_has_no_live_workspace(invite, organization):
                     pending.append(
                         {
                             "invite": invite,
@@ -282,8 +287,8 @@ def render_users(request, *, workspace=None, manager=None, error="", invite_erro
                         }
                     )
                     continue
-            else:
-                entry = next((a for a in invite.workspace_assignments if a.get("workspace_invite")), None)
+                if not visible:
+                    continue
             label = invite.get_org_role_display()
             if entry and invite.org_role != OrgMembership.OrgRole.ADMIN:
                 role = entry.get("role", WorkspaceMembership.WorkspaceRole.VIEWER)
@@ -300,7 +305,9 @@ def render_users(request, *, workspace=None, manager=None, error="", invite_erro
             "can_invite": can_invite,
             "rows": rows,
             "unassigned": unassigned,
-            "role_choices": choices,
+            "role_choices": choices if workspace else _org_role_choices_for(org_manager),
+            "invite_role_choices": choices,
+            "invite_role": invite_role,
             "permissions": permissions,
             "pending": pending,
             "error": error,

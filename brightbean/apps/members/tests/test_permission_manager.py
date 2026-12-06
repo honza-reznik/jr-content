@@ -881,8 +881,9 @@ def test_queue_cannot_move_scheduled_dates_without_the_date_grant(organization, 
 
 
 class RoleSelects(HTMLParser):
-    def __init__(self, response):
+    def __init__(self, response, name="role"):
         super().__init__()
+        self.name = name
         self.selects = []
         self.inside = False
         self.feed(response.content.decode())
@@ -890,7 +891,7 @@ class RoleSelects(HTMLParser):
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         if tag == "select":
-            self.inside = attrs.get("name") == "role"
+            self.inside = attrs.get("name") == self.name
             if self.inside:
                 self.selects.append([])
         elif tag == "option" and self.inside and "disabled" not in attrs:
@@ -1001,6 +1002,7 @@ def test_organization_users_invite_chooses_workspace_role(organization, workspac
 def test_organization_invite_keeps_dialog_open_with_validated_selection(organization, workspace, settings):
     settings.SIGNUP_MODE = "closed"
     owner = user("owner", organization, org_role="owner")
+    member = user("member", organization, workspace)
     other = Workspace.objects.create(organization=organization, name="Other workspace")
     archived = Workspace.objects.create(organization=organization, name="Archived", is_archived=True)
     client = Client(enforce_csrf_checks=True)
@@ -1026,12 +1028,27 @@ def test_organization_invite_keeps_dialog_open_with_validated_selection(organiza
     assert f'<option value="{other.pk}" selected>'.encode() in response.content
     assert b'<option value="editor" selected>' in response.content
     assert b'<option value="viewer" selected>' not in response.content
+    assert RoleSelects(response, "org_role").selects == [["admin", "member"]]
 
     for workspace_id in (str(archived.pk), "invalid", ""):
         response = client.post(url, {**data, "workspace_id": workspace_id})
         assert response.status_code == 422
         assert b"Choose an active workspace in this organization." in response.content
+
+    response = client.post(url, {**data, "role": "invalid"})
+    assert response.status_code == 422
+    assert b'<option value="viewer" selected>' in response.content
+    assert b'<option value="admin" selected>' not in response.content
     assert not Invitation.objects.exists()
+
+    membership = OrgMembership.objects.get(organization=organization, user=member)
+    response = client.post(
+        reverse("members:update_role", args=[membership.pk]),
+        {"organization_id": organization.pk, "org_role": "admin", "csrfmiddlewaretoken": data["csrfmiddlewaretoken"]},
+    )
+    assert response.status_code == 302
+    membership.refresh_from_db()
+    assert membership.org_role == OrgMembership.OrgRole.ADMIN
 
 
 def test_add_existing_member_to_another_workspace(organization, workspace):
@@ -1282,7 +1299,10 @@ def test_pending_admin_invitation_cannot_restore_revoked_admin_role(organization
     assert invitee.workspace_memberships.get(workspace=other).workspace_role == "viewer"
 
 
-def test_orphaned_invitation_can_be_revoked_from_users_after_workspace_deletion(organization, workspace):
+@pytest.mark.parametrize("organization_page", [False, True])
+def test_orphaned_invitation_can_be_revoked_from_users_after_workspace_deletion(
+    organization, workspace, organization_page
+):
     owner = user("owner", organization, workspace, "owner", "owner")
     deleted_workspace = Workspace.objects.create(organization=organization, name="Removed workspace")
     invitation = Invitation.objects.create(
@@ -1295,12 +1315,23 @@ def test_orphaned_invitation_can_be_revoked_from_users_after_workspace_deletion(
     )
     deleted_workspace.delete()
 
-    response = browser(owner).get(users_url(workspace))
+    client = browser(owner)
+    if organization_page:
+        with patch("apps.members.middleware.default_workspace_membership", return_value=None):
+            response = client.get(reverse("members:list"))
+        revoke_url = reverse("members:revoke_invite", args=[invitation.pk])
+    else:
+        response = client.get(users_url(workspace))
+        revoke_url = users_url(workspace)
     assert response.status_code == 200
     assert b"Workspace removed" in response.content
     assert invitation.email.encode() in response.content
+    assert response.context["pending"][0]["orphaned"] is True
     assert (
-        browser(owner).post(users_url(workspace), {"action": "revoke", "invitation": invitation.pk}).status_code == 302
+        client.post(
+            revoke_url, {"organization_id": organization.pk, "action": "revoke", "invitation": invitation.pk}
+        ).status_code
+        == 302
     )
 
     invitation.refresh_from_db()

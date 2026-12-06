@@ -42,10 +42,9 @@
           </label>
         {% endif %}
         <label>Role
-          {% firstof request.POST.role "viewer" as selected_role %}
           <select name="role" required>
-            {% for value, name in role_choices %}
-              <option value="{{ value }}"{% if value == selected_role %} selected{% endif %}>{{ name }}</option>
+            {% for value, name in invite_role_choices %}
+              <option value="{{ value }}"{% if value == invite_role %} selected{% endif %}>{{ name }}</option>
             {% endfor %}
           </select>
         </label>
