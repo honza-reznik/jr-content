@@ -2,11 +2,13 @@
 
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
-from django.utils import timezone
+from django.utils.html import format_html
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 from django_ratelimit.decorators import ratelimit
 
@@ -34,81 +36,17 @@ def _org_role_choices_for(membership):
     return choices
 
 
-# ---------------------------------------------------------------------------
-# Team Members List
-# ---------------------------------------------------------------------------
-
-
 @login_required
 @require_org_role("admin")
+@never_cache
 @require_GET
-def member_list(request):
-    """Show all org members and pending invitations."""
-    org = request.org
-    is_admin = request.org_membership.org_role in (
-        OrgMembership.OrgRole.OWNER,
-        OrgMembership.OrgRole.ADMIN,
-    )
+def member_list(request, organization_scope=False):
+    """Open Users for the selected workspace or the organization."""
+    from .permission_views import render_users
 
-    # Active members with their workspace memberships
-    memberships = OrgMembership.objects.filter(organization=org).select_related("user").order_by("invited_at")
-
-    org_workspaces = Workspace.objects.filter(organization=org, is_archived=False).order_by("name")
-    org_workspace_ids = [ws.id for ws in org_workspaces]
-
-    # Prefetch workspace memberships for all org members
-    members_data = []
-    user_ids = [m.user_id for m in memberships]
-    ws_memberships = WorkspaceMembership.objects.filter(
-        user_id__in=user_ids,
-        workspace_id__in=org_workspace_ids,
-    ).select_related("workspace")
-    ws_map = {}
-    for wm in ws_memberships:
-        ws_map.setdefault(wm.user_id, []).append(wm)
-
-    for m in memberships:
-        members_data.append(
-            {
-                "membership": m,
-                "user": m.user,
-                "workspace_memberships": ws_map.get(m.user_id, []),
-            }
-        )
-
-    # Pending invitations
-    pending_invites = []
-    if is_admin:
-        pending_invites = (
-            Invitation.objects.filter(
-                organization=org,
-                accepted_at__isnull=True,
-                expires_at__gt=timezone.now(),
-            )
-            .select_related("invited_by")
-            .order_by("-created_at")
-        )
-        for invite in pending_invites:
-            invite.invite_url = _invite_url(invite)
-
-    # Role choices for forms: only owners may assign Admin (see helper).
-    org_role_choices = _org_role_choices_for(request.org_membership)
-    workspace_role_choices = WorkspaceMembership.WorkspaceRole.choices
-
-    return render(
-        request,
-        "members/list.html",
-        {
-            "settings_active": "members",
-            "members_data": members_data,
-            "pending_invites": pending_invites,
-            "is_admin": is_admin,
-            "org_workspaces": org_workspaces,
-            "org_role_choices": org_role_choices,
-            "workspace_role_choices": workspace_role_choices,
-            "current_user": request.user,
-        },
-    )
+    if organization_scope:
+        return render_users(request)
+    return render_users(request, workspace=request.workspace, manager=request.workspace_membership)
 
 
 # ---------------------------------------------------------------------------
@@ -123,48 +61,40 @@ def member_list(request):
 def invite_member(request):
     """Create and send a team member invitation."""
     org = request.org
-    email = request.POST.get("email", "").strip()
-    org_role = request.POST.get("org_role", OrgMembership.OrgRole.MEMBER)
-
-    org_workspace_ids = {
-        str(pk) for pk in Workspace.objects.filter(organization=org, is_archived=False).values_list("id", flat=True)
-    }
-    if any(
-        key.startswith("ws_") and not key.startswith("ws_role_") and key[3:] not in org_workspace_ids
-        for key in request.POST
-    ):
-        return HttpResponse("Workspace does not belong to this organization.", status=422)
-
-    # Parse workspace assignments from form
-    workspace_assignments = []
-    org_workspaces = Workspace.objects.filter(organization=org, is_archived=False)
-    for ws in org_workspaces:
-        ws_key = f"ws_{ws.id}"
-        if request.POST.get(ws_key):
-            role = request.POST.get(f"ws_role_{ws.id}", WorkspaceMembership.WorkspaceRole.VIEWER)
-            workspace_assignments.append(
-                {
-                    "workspace_id": str(ws.id),
-                    "role": role,
-                }
-            )
+    data = request.POST
+    workspace_invite = data.get("action") == "invite" or "workspace_id" in data or "role" in data
+    is_htmx = request.headers.get("HX-Request")
 
     try:
+        if workspace_invite:
+            workspace = _invite_workspace(org, data.get("workspace_id"))
+            org_role = OrgMembership.OrgRole.MEMBER
+            assignments = [{"role": data.get("role", "")}]
+        else:
+            workspace = None
+            org_role = data.get("org_role", OrgMembership.OrgRole.MEMBER)
+            assignments = _legacy_invite_assignments(org, data)
         invitation = services.create_invitation(
             org=org,
-            email=email,
+            email=data.get("email", "").strip(),
             org_role=org_role,
-            workspace_assignments=workspace_assignments,
+            workspace_assignments=assignments,
             invited_by=request.user,
             inviter=request.user,
+            workspace=workspace,
         )
-    except ValueError as e:
+    except (ValidationError, ValueError) as exc:
+        error = " ".join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
+        if workspace_invite and not is_htmx:
+            from .permission_views import render_users
+
+            return render_users(request, error=error, invite_error=True)
         return HttpResponse(
-            f'<div class="text-red-600 text-sm p-3">{e}</div>',
+            format_html('<div class="text-red-600 text-sm p-3">{}</div>', error),
             status=422,
         )
 
-    if request.headers.get("HX-Request"):
+    if is_htmx:
         return render(
             request,
             "members/partials/invitation_row.html",
@@ -175,7 +105,30 @@ def invite_member(request):
             },
         )
     activate_organization(request, request.org)  # Non-htmx fallback after a successful change.
-    return redirect("members:list")
+    return redirect("members:organization_users" if workspace_invite else "members:list")
+
+
+def _invite_workspace(organization, workspace_id):
+    workspaces = Workspace.objects.filter(organization=organization, is_archived=False)
+    try:
+        return workspaces.get(pk=workspace_id)
+    except (Workspace.DoesNotExist, ValidationError) as exc:
+        raise ValueError("Choose an active workspace in this organization.") from exc
+
+
+def _legacy_invite_assignments(organization, data):
+    workspace_ids = [str(pk) for pk in organization.workspaces.filter(is_archived=False).values_list("pk", flat=True)]
+    selected_ids = {key[3:] for key in data if key.startswith("ws_") and not key.startswith("ws_role_")}
+    if not selected_ids.issubset(workspace_ids):
+        raise ValueError("Workspace does not belong to this organization.")
+    return [
+        {
+            "workspace_id": workspace_id,
+            "role": data.get(f"ws_role_{workspace_id}", WorkspaceMembership.WorkspaceRole.VIEWER),
+        }
+        for workspace_id in workspace_ids
+        if data.get(f"ws_{workspace_id}")
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -243,7 +196,9 @@ def revoke_invite(request, invitation_id):
 def accept_invite(request, token):
     """Accept an invitation (public - no login required for GET)."""
     try:
-        invitation = Invitation.objects.select_related("organization", "invited_by").get(token=token)
+        invitation = Invitation.objects.select_related("organization", "invited_by", "origin_workspace").get(
+            token=token
+        )
     except Invitation.DoesNotExist:
         return render(request, "members/invite_expired.html", status=404)
 
@@ -264,6 +219,9 @@ def accept_invite(request, token):
 
     # Resolve workspace names for display
     ws_display = []
+    origin = invitation.origin_workspace
+    if origin is not None and origin.organization_id == invitation.organization_id:
+        ws_display.append({"name": origin.name, "role": ""})
     for a in invitation.workspace_assignments:
         try:
             ws = Workspace.objects.get(id=a["workspace_id"], organization=invitation.organization)
@@ -299,7 +257,7 @@ def accept_invite(request, token):
                 },
             )
 
-        # Redirect to first assigned workspace or home
+        # Redirect to the landing workspace or dashboard.
         if request.user.last_workspace_id:
             return redirect("calendar:calendar", workspace_id=request.user.last_workspace_id)
         return redirect("dashboard")

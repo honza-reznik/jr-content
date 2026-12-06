@@ -203,6 +203,7 @@ DELEGATED_WRITES = {
 READ_VIEWS = {
     "jrc_texts:caption_versions",
     "members:list",
+    "members:organization_users",
     "social_accounts:oauth_callback",
     "composer:idea_board",
     "composer:media_picker",

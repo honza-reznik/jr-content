@@ -257,6 +257,7 @@ READ_ONLY_ROUTES = {
     "organizations:cross_workspace_calendar",
     "organizations:switch",  # target is the posted organization, checked itself
     "members:accept_invite",  # target comes from the invitation token
+    "members:organization_users",
     "social_accounts:oauth_callback",  # target comes from the signed OAuth state
     # Target is the OAuth flow named in the URL/form; its workspace access is
     # checked again before every write (test_account_picker_* below).

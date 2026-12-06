@@ -7,6 +7,7 @@ from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
 from django.db.models import Case, DateTimeField, F, Q, Value, When
+from django.db.models.functions import Lower
 from django.template.loader import render_to_string
 from django.utils import timezone
 
@@ -150,10 +151,19 @@ def create_invitation(org, email, org_role, workspace_assignments, invited_by, *
             or SIGNUP_MODE is closed and the email has no account.
     """
     email = email.strip().lower()
-    from .permission_management import assignable_role, audit, lock_organization, workspace_manager
+    from .permission_management import (
+        ORGANIZATION_ADMIN_ROLE,
+        assignable_role,
+        audit,
+        lock_organization,
+        org_admin,
+        require_admin_grant,
+        workspace_manager,
+    )
 
     org = lock_organization(org.pk)
     effective_inviter = inviter or invited_by
+    origin_workspace = None
     if workspace is not None:
         from allauth.account.utils import filter_users_by_email
         from django.core.validators import validate_email
@@ -162,16 +172,28 @@ def create_invitation(org, email, org_role, workspace_assignments, invited_by, *
         if workspace.organization_id != org.pk or org_role != OrgMembership.OrgRole.MEMBER:
             raise ValueError("Choose a workspace and role in this organization.")
         manager = workspace_manager(effective_inviter, workspace, "invite_workspace_users")
+        role = workspace_assignments[0]["role"]
+        if role == ORGANIZATION_ADMIN_ROLE:
+            require_admin_grant(org_admin(effective_inviter, org.pk))
+            org_role = OrgMembership.OrgRole.ADMIN
+            origin_workspace = workspace
         invitees = list(filter_users_by_email(email))
         if email == effective_inviter.email.lower() or effective_inviter in invitees:
             raise ValueError("You cannot invite yourself.")
         if WorkspaceMembership.objects.filter(workspace=workspace, user__in=invitees).exists():
             raise ValueError("This person already belongs to this workspace.")
-        base, custom = assignable_role(manager, workspace_assignments[0]["role"])
-        assignment = {"workspace_id": str(workspace.pk), "role": base, "workspace_invite": True}
-        if custom:
-            assignment["custom_role_id"] = str(custom.pk)
-        workspace_assignments = [assignment]
+        if (
+            org_role == OrgMembership.OrgRole.ADMIN
+            and OrgMembership.objects.filter(organization=org, user__in=invitees).exists()
+        ):
+            raise ValueError("This person already belongs to this organization. Change their role in Users.")
+        workspace_assignments = []
+        if origin_workspace is None:
+            base, custom = assignable_role(manager, role)
+            assignment = {"workspace_id": str(workspace.pk), "role": base, "workspace_invite": True}
+            if custom:
+                assignment["custom_role_id"] = str(custom.pk)
+            workspace_assignments = [assignment]
 
     # Check if already a member
     if workspace is None and OrgMembership.objects.filter(organization=org, user__email=email).exists():
@@ -180,14 +202,12 @@ def create_invitation(org, email, org_role, workspace_assignments, invited_by, *
     _ensure_can_accept(email)
 
     # Check for pending invite
-    pending = Invitation.objects.filter(
-        organization=org,
-        email=email,
-        accepted_at__isnull=True,
-        expires_at__gt=timezone.now(),
-    )
+    pending = _pending_invitations_for_address(org, email)
     if workspace is not None:
-        pending = pending.filter(workspace_assignments__contains=[{"workspace_id": str(workspace.pk)}])
+        scope = Q(origin_workspace=workspace) | Q(workspace_assignments__contains=[{"workspace_id": str(workspace.pk)}])
+        if org_role == OrgMembership.OrgRole.ADMIN:
+            scope |= Q(org_role=OrgMembership.OrgRole.ADMIN)
+        pending = pending.filter(scope)
     if pending.exists():
         raise ValueError("An invitation is already pending for this email. You can resend it instead.")
 
@@ -259,13 +279,14 @@ def create_invitation(org, email, org_role, workspace_assignments, invited_by, *
         organization=org,
         email=email,
         org_role=org_role,
+        origin_workspace=origin_workspace,
         workspace_assignments=workspace_assignments,
         invited_by=effective_inviter,
         expires_at=timezone.now() + timedelta(days=INVITE_EXPIRY_DAYS),
         send_count=already_sent,
     )
     assignments = _validated_invitation_assignments(invitation)
-    if workspace is None:
+    if workspace is None or origin_workspace is not None:
         audit(
             org,
             effective_inviter,
@@ -298,6 +319,16 @@ def create_invitation(org, email, org_role, workspace_assignments, invited_by, *
         logger.warning("Invitation %s created but the email was not sent", invitation.pk)
 
     return invitation
+
+
+def _pending_invitations_for_address(organization, email):
+    return Invitation.objects.filter(
+        organization=organization,
+        email__iexact=email,
+        accepted_at__isnull=True,
+        revoked_at__isnull=True,
+        expires_at__gt=timezone.now(),
+    )
 
 
 def _recent_send_count(org, email) -> int:
@@ -367,7 +398,7 @@ def _validated_invitation_assignments(invitation):
         role = assignment.get("role", "viewer")
         custom = None
         if assignment.get("workspace_invite"):
-            if invitation.org_role != "member":
+            if invitation.org_role != OrgMembership.OrgRole.MEMBER:
                 raise ValueError(unavailable)
             try:
                 manager = workspace_manager(inviter, workspace, "invite_workspace_users")
@@ -414,8 +445,8 @@ def accept_invitation(invitation, user, *, require_email_match=True):
             owns, which often differs from the invited address).
 
     Raises:
-        ValueError: If the invitation is expired, already accepted, or the
-            user's email does not match (when require_email_match is True).
+        ValueError: If the invitation is no longer available, the user's
+            email does not match, or an organization-only Admin invitee is already a member.
     """
     from django.http import Http404
 
@@ -439,12 +470,14 @@ def accept_invitation(invitation, user, *, require_email_match=True):
         raise ValueError("This invitation is no longer available.")
     assignments = _validated_invitation_assignments(invitation)
 
-    # Create org membership (skip if exists, e.g. user was already added)
+    # Existing members keep their organization role and can claim explicit workspace assignments.
     org_membership, created = OrgMembership.objects.get_or_create(
         user=user,
         organization=invitation.organization,
         defaults={"org_role": invitation.org_role},
     )
+    if not created and invitation.org_role == OrgMembership.OrgRole.ADMIN and not assignments:
+        raise ValueError("This person already belongs to this organization. Change their role in Users.")
 
     if created or not any(a[3] for a in assignments):
         audit(
@@ -481,9 +514,16 @@ def accept_invitation(invitation, user, *, require_email_match=True):
     invitation.accepted_by = user
     invitation.save(update_fields=["accepted_at", "accepted_by"])
 
-    # Set last workspace for dashboard redirect
     if assignments:
-        user.last_workspace_id = assignments[0][0].pk
+        landing_workspace_id = assignments[0][0].pk
+    else:
+        landing_workspace_id = (
+            invitation.organization.workspaces.filter(pk=invitation.origin_workspace_id, is_archived=False)
+            .values_list("pk", flat=True)
+            .first()
+        )
+    if landing_workspace_id is not None:
+        user.last_workspace_id = landing_workspace_id
         user.save(update_fields=["last_workspace_id"])
 
     return org_membership
@@ -541,7 +581,17 @@ def resend_invitation(invitation, *, actor=None):
     invitation.refresh_from_db(from_queryset=Invitation.objects.select_for_update())
     if invitation.is_accepted:
         raise ValueError("This invitation has already been accepted.")
+    if invitation.revoked_at is not None:
+        raise ValueError("This invitation has been revoked.")
     _validated_invitation_assignments(invitation)
+    if (
+        invitation.org_role == OrgMembership.OrgRole.ADMIN
+        and _pending_invitations_for_address(invitation.organization, invitation.email)
+        .filter(org_role=OrgMembership.OrgRole.ADMIN)
+        .exclude(pk=invitation.pk)
+        .exists()
+    ):
+        raise ValueError("An invitation is already pending for this email. You can resend it instead.")
     _ensure_can_accept(invitation.email)
 
     max_sends = getattr(settings, "INVITE_MAX_SENDS", 3)
@@ -602,9 +652,14 @@ def revoke_invitation(invitation, *, actor=None):
     invitation.refresh_from_db(from_queryset=Invitation.objects.select_for_update())
     if invitation.is_accepted:
         raise ValueError("Cannot revoke an already accepted invitation.")
+    _revoke_invitation(invitation, actor)
+
+
+def _revoke_invitation(invitation, actor):
     before = {"expires_at": invitation.expires_at.isoformat()}
-    invitation.expires_at = timezone.now()
-    invitation.save(update_fields=["expires_at"])
+    invitation.revoked_at = timezone.now()
+    invitation.expires_at = min(invitation.expires_at, invitation.revoked_at)
+    invitation.save(update_fields=["expires_at", "revoked_at"])
     cancel_pending(invitation_id=str(invitation.pk))
     _audit_workspace_invitation(
         invitation, actor, "workspace_invite_revoked", before, {"expires_at": invitation.expires_at.isoformat()}
@@ -644,6 +699,14 @@ def remove_member(org, membership, removed_by):
             ensure_workspace_owner_remains(assignment)
     except ValidationError as exc:
         raise ValueError(exc.messages[0]) from exc
+    invitations = Invitation.objects.filter(organization=org)
+    verified_emails = membership.user.emailaddress_set.filter(verified=True).values_list("email", flat=True)
+    # Signup can claim a link while using a different email address from the identity provider.
+    accepted_emails = invitations.filter(accepted_by_id=membership.user_id).values_list("email", flat=True)
+    email_addresses = {email.lower() for email in [membership.user.email, *verified_emails, *accepted_emails]}
+    outstanding = invitations.filter(accepted_at__isnull=True, revoked_at__isnull=True)
+    for invitation in outstanding.alias(normalized_email=Lower("email")).filter(normalized_email__in=email_addresses):
+        _revoke_invitation(invitation, removed_by)
     removed = {str(m.workspace_id): role_value(m) for m in assignments}
     assignments.delete()
     membership.delete()

@@ -1,79 +1,98 @@
 {% extends "base.html" %}
 {% load static %}
-{% block title %}Workspace users · JR Content{% endblock %}
+{% block title %}Users · JR Content{% endblock %}
 {% block page_header %}{% endblock %}
 {% block extra_head %}<link rel="stylesheet" href="{% static 'members/permissions.css' %}">{% endblock %}
 {% block content %}
-<section class="permission-page">
+{% if workspace %}{% url 'members:workspace_users' workspace_id=workspace.pk as users_url %}{% endif %}
+<section class="permission-page" x-data>
   <header>
-    <div><h1>Workspace users</h1><p>{{ workspace.name }}{% if workspace.is_archived %} · Archived{% endif %}</p></div>
+    <div><h1>Users</h1><p>{% if workspace %}{{ workspace.name }}{% if workspace.is_archived %} · Archived{% endif %}{% else %}{{ organization.name }}{% endif %}</p></div>
     {% if matrix_url %}<a class="permission-button" href="{{ matrix_url }}">Permissions</a>{% endif %}
+    {% if can_invite %}
+      <button type="button" class="permission-button permission-button--primary" @click="$refs.invite.showModal()">Invite</button>
+    {% endif %}
   </header>
-  {% if error %}<p role="alert" class="permission-alert">{{ error }}</p>{% endif %}
-  {% if permissions.invite_workspace_users %}
-    <section class="permission-card">
-      <h2>Invite user</h2>
-      <form method="post" class="permission-form">
+  {% if org_workspaces %}
+    <nav class="permission-links" aria-label="User scopes">
+      <a class="permission-button" href="{% url 'members:organization_users' %}"{% if not workspace %} aria-current="page"{% endif %}>Organization</a>
+      {% for item in org_workspaces %}
+        <a class="permission-button" href="{% url 'members:workspace_users' workspace_id=item.pk %}"{% if item.pk == workspace.pk %} aria-current="page"{% endif %}>{{ item.name }}{% if item.is_archived %} (archived){% endif %}</a>
+      {% endfor %}
+    </nav>
+  {% endif %}
+  {% if error %}
+    {% if not invite_error or not can_invite %}<p role="alert" class="permission-alert">{{ error }}</p>{% endif %}
+  {% endif %}
+  {% if can_invite %}
+    <dialog x-ref="invite" class="permission-card users-invite" aria-labelledby="invite-heading"{% if invite_error %} x-init="$el.showModal()"{% endif %}>
+      <h2 id="invite-heading">Invite user</h2>
+      {% if invite_error %}<p role="alert" class="permission-alert">{{ error }}</p>{% endif %}
+      <form method="post" action="{% if workspace %}{{ users_url }}{% else %}{% url 'members:invite' %}{% endif %}" class="permission-form">
         {% csrf_token %}
         <input type="hidden" name="action" value="invite">
-        <label>Email<input type="email" name="email" autocomplete="email" maxlength="254" required></label>
-        <label>Role<select name="role">{% for value, name in role_choices %}<option value="{{ value }}"{% if value == 'viewer' %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
-        <button class="permission-button permission-button--primary">Send invitation</button>
+        <input type="hidden" name="organization_id" value="{{ organization.pk }}">
+        <label>Email<input type="email" name="email" value="{{ request.POST.email }}" autocomplete="email" maxlength="254" required autofocus></label>
+        {% if not workspace %}
+          <label>Workspace
+            <select name="workspace_id" required>
+              {% for item in invite_workspaces %}
+                <option value="{{ item.pk }}"{% if item.pk|stringformat:"s" == request.POST.workspace_id %} selected{% endif %}>{{ item.name }}</option>
+              {% endfor %}
+            </select>
+          </label>
+        {% endif %}
+        <label>Role
+          <select name="role" required>
+            {% for value, name in invite_role_choices %}
+              <option value="{{ value }}"{% if value == invite_role %} selected{% endif %}>{{ name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <div class="permission-toolbar">
+          <button type="button" class="permission-button" @click="$refs.invite.close()">Cancel</button>
+          <button class="permission-button permission-button--primary">Send invitation</button>
+        </div>
       </form>
-    </section>
+    </dialog>
   {% endif %}
-  <div class="permission-scroll">
-    <table class="permission-table permission-users">
-      <thead><tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Role</th><th scope="col">Last activity</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
-      <tbody>
-        {% for row in rows %}
-          <tr>
-            <td>{{ row.member.user.display_name }}{% if row.member.user_id == request.user.pk %} <span class="permission-muted">(you)</span>{% endif %}</td>
-            <td class="permission-user-email">{{ row.member.user.email }}</td>
-            <td>
-              {% if row.org_access %}<p class="permission-muted">{{ row.role_name }} · organization access</p>{% endif %}
-              {% if permissions.change_workspace_roles and not row.protected %}
-                <form method="post" class="permission-form">
-                  {% csrf_token %}
-                  <input type="hidden" name="action" value="change"><input type="hidden" name="member" value="{{ row.member.pk }}">
-                  <select name="role" aria-label="Role for {{ row.member.user.display_name }}">
-                    {% for value, name in role_choices %}<option value="{{ value }}"{% if value == row.role %} selected{% endif %}>{{ name }}</option>{% endfor %}
-                  </select>
-                  <button class="permission-button">Save role</button>
-                </form>
-              {% elif not row.org_access %}{{ row.role_name }}{% endif %}
-            </td>
-            <td><span class="permission-mobile-label" aria-hidden="true">Last activity</span>{% if row.member.last_active_at %}{{ row.member.last_active_at|date:"j M Y, H:i" }}{% else %}—{% endif %}</td>
-            <td>
-              {% if permissions.remove_workspace_users and not row.protected %}
-                <form method="post" x-data @submit.prevent="$refs.confirm.showModal()">
-                  {% csrf_token %}
-                  <input type="hidden" name="action" value="remove"><input type="hidden" name="member" value="{{ row.member.pk }}">
-                  <button class="permission-button permission-button--danger">Remove</button>
-                  <dialog x-ref="confirm" class="permission-card" aria-label="Confirm removal">
-                    <p>Remove <strong>{{ row.member.user.display_name }}</strong> from {{ workspace.name }}?</p>
-                    <div class="permission-toolbar">
-                      <button class="permission-button" type="button" @click="$refs.confirm.close()">Cancel</button>
-                      <button class="permission-button permission-button--danger" type="button" @click="$el.closest('form').submit()">Remove user</button>
-                    </div>
-                  </dialog>
-                </form>
-              {% endif %}
-            </td>
-          </tr>
-        {% empty %}
-          <tr><td colspan="5">No users are assigned to this workspace.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
+  {% include "members/partials/users_table.html" %}
+  {% if unassigned %}
+    <details class="permission-card">
+      <summary>{% if permissions.change_workspace_roles %}Add existing users{% else %}Other organization users{% endif %}</summary>
+      {% include "members/partials/users_table.html" with rows=unassigned %}
+    </details>
+  {% endif %}
   {% if pending %}
     <section class="permission-card">
       <h2>Pending invitations</h2>
-      <p class="permission-muted">Contact an organization owner or admin to resend or revoke an invitation.</p>
-      <ul>
+      <ul class="users-invitations">
         {% for item in pending %}
-          <li class="permission-user-email">{{ item.invite.email }} · {{ item.role }} · {% if item.invite.last_sent_at %}Sent{% else %}Delivery pending{% endif %}</li>
+          <li>
+            <div class="permission-user-email">
+              <strong>{{ item.invite.email }}</strong>
+              <p class="permission-muted">{{ item.role }} · {% if item.invite.last_sent_at %}Sent{% else %}Delivery pending{% endif %} · Expires {{ item.invite.expires_at|date:"j M Y, H:i T" }}</p>
+            </div>
+            {% if is_org_manager %}
+              <div class="permission-links">
+                {% if not item.orphaned %}
+                  <button type="button" class="permission-button" data-copy-text="{{ item.url }}">Copy link</button>
+                  <form method="post" action="{% if workspace %}{{ users_url }}{% else %}{% url 'members:resend_invite' invitation_id=item.invite.pk %}{% endif %}">
+                    {% csrf_token %}
+                    <input type="hidden" name="organization_id" value="{{ organization.pk }}">
+                    <input type="hidden" name="invitation" value="{{ item.invite.pk }}">
+                    <button class="permission-button" name="action" value="resend">Resend</button>
+                  </form>
+                {% endif %}
+                <form method="post" action="{% if workspace %}{{ users_url }}{% else %}{% url 'members:revoke_invite' invitation_id=item.invite.pk %}{% endif %}">
+                  {% csrf_token %}
+                  <input type="hidden" name="organization_id" value="{{ organization.pk }}">
+                  <input type="hidden" name="invitation" value="{{ item.invite.pk }}">
+                  <button class="permission-button permission-button--danger" name="action" value="revoke">Revoke</button>
+                </form>
+              </div>
+            {% endif %}
+          </li>
         {% endfor %}
       </ul>
     </section>
