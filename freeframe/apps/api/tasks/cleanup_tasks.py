@@ -1,6 +1,6 @@
 import logging
 from dataclasses import dataclass, asdict
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timezone, timedelta
 
 from sqlalchemy import event, text, func
 from sqlalchemy.orm import Session
@@ -11,6 +11,7 @@ from ..config import settings
 from ..models.asset import (
     Asset, AssetVersion, MediaFile, CarouselItem, ProcessingStatus,
 )
+from ..models.background_upload import BackgroundUpload
 from ..models.comment import Comment, Annotation, CommentAttachment, CommentReaction
 from ..models.approval import Approval
 from ..models.share import ShareLink, ShareLinkItem, ShareLinkActivity, AssetShare
@@ -507,6 +508,9 @@ def reap_stale_uploads():
     db = SessionLocal()
     try:
         n = _reap_stale_uploads(db)
+        # Keep start/cancel receipts beyond the browser's retry window.
+        cutoff = datetime.now(UTC) - timedelta(days=7)
+        db.query(BackgroundUpload).filter(BackgroundUpload.created_at < cutoff).delete()
         db.commit()
         return n
     finally:

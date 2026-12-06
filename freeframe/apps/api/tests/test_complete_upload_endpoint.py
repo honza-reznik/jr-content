@@ -174,6 +174,7 @@ def test_refuses_to_complete_an_upload_missing_a_part(
     resp = client.post("/upload/complete", json=_body(media_file), headers=auth_headers)
 
     assert resp.status_code == 409
+    assert resp.headers["X-JRC-Upload-Conflict"] == "parts_incomplete"
     assert "declared" in resp.json()["detail"]
     assert calls == []  # never reached storage
 
@@ -713,8 +714,9 @@ def test_a_completion_that_did_not_answer_is_accepted_once_the_object_is_there(
 
 # ── the completion claim gates the dispatch (#272) ────────────────────────────
 
+@pytest.mark.parametrize("discarded", [False, True])
 def test_a_completion_that_does_not_claim_the_version_does_not_dispatch(
-    client, mock_db, upload_rows, auth_headers, monkeypatch
+    client, mock_db, upload_rows, auth_headers, monkeypatch, discarded
 ):
     """Two concurrent completions can both pass the status check above.
 
@@ -722,20 +724,27 @@ def test_a_completion_that_does_not_claim_the_version_does_not_dispatch(
     prefix at once is the whole point of the claim. Here the claim reports zero
     rows updated, which is what Postgres returns for the loser.
     """
-    version, media_file = upload_rows
+    _, media_file = upload_rows
     dispatched = []
     # _stub() patches _trigger_processing to a no-op, so capture it afterwards or
     # this test passes no matter what the handler does.
     _stub(monkeypatch, list_parts=lambda k, u: _listing(23 * MB))
     monkeypatch.setattr(upload_module, "_trigger_processing",
                         lambda a, v: dispatched.append(v))
-    mock_db.update.return_value = 0          # someone else claimed it first
+    mock_db.update.return_value = 0
+
+    def refresh(row):
+        row.deleted_at = object() if discarded else None
+        if not discarded:
+            row.processing_status = ProcessingStatus.processing
+
+    mock_db.refresh.side_effect = refresh
 
     resp = client.post("/upload/complete", json=_body(media_file), headers=auth_headers)
 
-    assert resp.status_code == 200, resp.text
-    # the caller is still told the work is underway, because it is
-    assert resp.json()["status"] == "processing"
+    assert resp.status_code == (404 if discarded else 200), resp.text
+    if not discarded:
+        assert resp.json()["status"] == "processing"
     assert dispatched == [], "the losing completion must not queue a second transcode"
     from apps.api.models.pending_transcode import PendingTranscode
     assert not any(isinstance(call.args[0], PendingTranscode) for call in mock_db.add.call_args_list)

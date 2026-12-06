@@ -23,13 +23,14 @@ from .uploads import UploadError
 MAX_BODY_BYTES = 8192
 
 
-def _context(request, workspace_id, post_id):
+def _context(request, workspace_id, post_id, *, include_trash=False):
     workspace = get_object_or_404(Workspace, pk=workspace_id)
     membership = effective_workspace_membership(request.user, workspace)
     if membership is None:
         # The same answer RBACMiddleware gives a stranger on every jrc_* URL (P2-FABLE).
         raise Http404
-    post = get_object_or_404(Post.objects.select_related("workspace"), pk=post_id, workspace=workspace)
+    posts = Post.all_objects if include_trash else Post.objects
+    post = get_object_or_404(posts.select_related("workspace"), pk=post_id, workspace=workspace)
     return workspace, membership, post
 
 
@@ -56,9 +57,10 @@ def _json(handler):
             return result if isinstance(result, HttpResponse) else JsonResponse(result)
         except UploadError as exc:
             reason = str(exc)
-            return JsonResponse(
-                {"error": media_error(reason) if request.method == "POST" else reason}, status=exc.status
-            )
+            data = {"error": media_error(reason) if request.method == "POST" else reason}
+            if exc.code is not None:
+                data["code"] = exc.code
+            return JsonResponse(data, status=exc.status)
 
     run.__name__ = handler.__name__
     return run

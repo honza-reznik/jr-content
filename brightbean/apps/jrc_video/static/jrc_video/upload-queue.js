@@ -45,7 +45,7 @@
   }
 
   // Read before changing a job so a page reporting progress cannot overwrite a cancellation.
-  function update(id, change, releaseFile = false) {
+  function update(id, change) {
     return storage(["jobs", "files"], "readwrite", (tx, result) => {
       const store = tx.objectStore("jobs");
       const request = store.get(id);
@@ -54,7 +54,7 @@
         if (!job) return;
         const next = change(job);
         if (next) store.put(next);
-        if (next && releaseFile) tx.objectStore("files").delete(id);
+        if (next?.doneAt) tx.objectStore("files").delete(id);
         result(next);
       };
     });
@@ -70,7 +70,7 @@
   const pending = job => !job.doneAt;
   const unexpired = job => Date.now() - job.created < maxAge;
   const visible = job => accessible.has(job.workspace) && unexpired(job);
-  const cancelable = job => pending(job) && !job.cancelRequested && !job.committing;
+  const cancelable = job => pending(job) && !job.cancelRequested;
   const ordered = values => [...values].sort((a, b) => a.created - b.created || (a.position ?? 0) - (b.position ?? 0));
   const matching = predicate => ordered(jobs.values()).filter(job => visible(job) && predicate(job));
 
@@ -145,7 +145,7 @@
       const state = {cancelRequested: true, retryAt: 0, labelStatus: "Cancelling…"};
       if (!job.started) Object.assign(state, {doneAt: Date.now(), labelStatus: "Cancelled"});
       return {...job, ...state};
-    }, true);
+    });
     if (!next) return;
     if (active?.id === id) active.controller.abort();
     publish(next);
@@ -156,6 +156,7 @@
     const error = new Error(data?.error || (status === 404 || status === 403 ?
       "You no longer have access to this upload." : "The upload could not be saved."));
     error.status = status;
+    error.code = data?.code;
     return error;
   }
 
@@ -169,7 +170,8 @@
       headers: {...headers(), "Content-Type": "application/json"}, body: JSON.stringify(data),
     });
     const result = await response.json().catch(() => null);
-    if (!response.ok || response.redirected || !result) throw requestError(response.redirected ? 403 : response.status, result);
+    if (response.redirected) throw requestError(403);
+    if (!response.ok || !result) throw requestError(response.ok ? 503 : response.status, result);
     return result;
   }
 
@@ -205,7 +207,7 @@
   }
 
   async function settle(job, state) {
-    const next = await update(job.id, current => ({...current, ...state, doneAt: Date.now()}), true);
+    const next = await update(job.id, current => ({...current, ...state, doneAt: Date.now()}));
     if (next) publish(next);
   }
 
@@ -228,7 +230,7 @@
       let result;
       if (job.cancelRequested) {
         // This also resolves a save that won the race with a cancellation after a page load.
-        if (job.started) result = await send("cancel", {});
+        result = await send("cancel", {kind: job.kind});
       } else {
         const sending = await update(job.id, current => current.cancelRequested ? null : {...current, started: true});
         if (!sending) return;
@@ -260,20 +262,35 @@
             job = checking;
             publish(job);
           }
-          result = await send("complete", {});
+          result = await send("complete", {}, transferSignal);
         }
       }
       if (result?.url) {
         await settle(job, {labelStatus: "Success!", percent: 100, url: result.url, href: result.url});
+      } else if (job.cancelRequested && result?.discarded === true) {
+        await settle(job, {
+          labelStatus: job.cancelReason || "Cancelled", error: !!job.cancelReason,
+        });
       } else {
-        await settle(job, {labelStatus: "Cancelled"});
+        throw requestError(503);
       }
     } catch (error) {
       if (signal.aborted || controller.signal.aborted) return;
-      if (error.status === 429 || error.status >= 500 || !error.status) {
+      const missingParts = error.code === "parts_incomplete";
+      const busy = error.code === "channel_busy";
+      if (job.cancelRequested || missingParts || busy || error.status === 429 || error.status >= 500 || !error.status) {
+        let labelStatus = "Connection interrupted. Retrying…";
+        if (job.cancelRequested) labelStatus = "Could not cancel yet. Retrying…";
+        else if (missingParts) labelStatus = "Some parts are missing. Retrying…";
+        else if (busy) labelStatus = "Waiting for the previous video…";
         const next = await update(job.id, current => current.cancelRequested && !job.cancelRequested ? null : {
-          ...current, retryAt: Date.now() + 5000,
-          labelStatus: job.cancelRequested ? "Could not cancel yet. Retrying…" : "Connection interrupted. Retrying…",
+          ...current, retryAt: Date.now() + 5000, committing: current.committing && !missingParts, labelStatus,
+        });
+        if (next) publish(next);
+      } else if (job.kind === "video" && error.status !== 422) {
+        // Release this format only after the server confirms what happened to the upload.
+        const next = await update(job.id, current => current.cancelRequested ? null : {
+          ...current, cancelRequested: true, cancelReason: error.message, retryAt: 0, labelStatus: "Cancelling…",
         });
         if (next) publish(next);
       } else {

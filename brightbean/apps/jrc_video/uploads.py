@@ -58,9 +58,10 @@ PROGRESS_CACHE_SECONDS = 15 * 60
 class UploadError(Exception):
     """A problem shown to the person uploading. ``status`` is the HTTP status for the view."""
 
-    def __init__(self, message, status=400):
+    def __init__(self, message, status=400, *, code=None):
         super().__init__(message)
         self.status = status
+        self.code = code
 
 
 def max_upload_bytes():
@@ -114,7 +115,7 @@ def _call(user, method, path, payload=None):
     except FreeFrameError as exc:
         logger.warning("FreeFrame %s %s for user %s failed: %s", method, path.split("?")[0], user.pk, exc)
         message, status = _user_message(exc)
-        raise UploadError(message, status) from None
+        raise UploadError(message, status, code=exc.upload_conflict) from None
 
 
 def _uuid(value):
@@ -193,7 +194,9 @@ def _channel_enabled(post, variant):
     return any(output.pk == variant.pk for output in enabled_outputs(post))
 
 
-def start_upload(user, workspace, post, membership, *, channel, filename, size, browser_type=""):
+def start_upload(
+    user, workspace, post, membership, *, channel, filename, size, browser_type="", background_job_id=None
+):
     """Step 1: create (or reuse) the channel video in FreeFrame and a new unfinished version."""
     if not can_upload(post, membership):
         raise UploadError("You cannot upload video for this content.", 403)
@@ -241,7 +244,11 @@ def start_upload(user, workspace, post, membership, *, channel, filename, size, 
         if VideoVersion.objects.filter(
             video__platform_post=locked, uploaded_by=user, status=VideoVersion.Status.UPLOADING
         ).exists():
-            raise UploadError("You already have an unfinished upload for this channel. Continue or discard it.", 409)
+            raise UploadError(
+                "You already have an unfinished upload for this channel. Continue or discard it.",
+                409,
+                code="channel_busy",
+            )
         video = None
         if selected:
             video = VideoAsset.objects.filter(platform_post=locked, content_item=selected).first()
@@ -258,6 +265,8 @@ def start_upload(user, workspace, post, membership, *, channel, filename, size, 
             "mime_type": mime,
             "file_size_bytes": size,
         }
+        if background_job_id is not None:
+            body["background_job_id"] = str(background_job_id)
         remote_asset = video.ff_asset_id if video else None
         empty_item = video is not None and not VideoVersion.all_objects.filter(video=video).exists()
         if remote_asset:
@@ -282,37 +291,11 @@ def start_upload(user, workspace, post, membership, *, channel, filename, size, 
             raise UploadError("The video service returned an unexpected answer.", 502)
         if remote_asset is not None and str(remote_asset) != ff_asset:
             raise UploadError("The video service returned an unexpected answer.", 502)
-        try:
-            number = _remote_number(user, ff_asset, ff_version)
-        except Exception:
-            # If FreeFrame created the version but its listing could not be read,
-            # discard it. If discard is also unavailable, create a local mirror
-            # with the next number so the remote upload remains resumable instead
-            # of becoming invisible. A later status refresh copies its real state.
-            try:
-                _call(
-                    user,
-                    "POST",
-                    "/upload/abort",
-                    {"s3_key": s3_key, "upload_id": upload_id, "version_id": ff_version, "discard": True},
-                )
-            except Exception as exc:
-                logger.error(
-                    "Could not discard FreeFrame upload %s after number lookup failed; mirroring it: %s",
-                    ff_version,
-                    exc,
-                )
-                last_number = (
-                    VideoVersion.all_objects.filter(video=video)
-                    .order_by("-number")
-                    .values_list("number", flat=True)
-                    .first()
-                    if video
-                    else None
-                )
-                number = (last_number or 0) + 1
-            else:
-                raise
+        if background_job_id is not None:
+            # This number comes from the same commit as the FreeFrame receipt.
+            number = _int(started.get("version_number"), 1)
+        else:
+            number = _read_new_version_number(user, video, ff_asset, ff_version, s3_key, upload_id)
         try:
             if video is None:
                 video = VideoAsset.objects.create(
@@ -334,17 +317,19 @@ def start_upload(user, workspace, post, membership, *, channel, filename, size, 
                 size_bytes=size,
             )
         except Exception:
-            # A failed local write still needs to release the just-created remote
-            # upload. If FreeFrame refuses, log enough context to reconcile later.
-            try:
-                _call(
-                    user,
-                    "POST",
-                    "/upload/abort",
-                    {"s3_key": s3_key, "upload_id": upload_id, "version_id": ff_version, "discard": True},
-                )
-            except Exception as exc:
-                logger.error("Could not compensate FreeFrame upload %s after local write failed: %s", ff_version, exc)
+            if background_job_id is None:
+                # Legacy starts cannot replay to recover a missing local mirror.
+                try:
+                    _call(
+                        user,
+                        "POST",
+                        "/upload/abort",
+                        {"s3_key": s3_key, "upload_id": upload_id, "version_id": ff_version, "discard": True},
+                    )
+                except Exception as exc:
+                    logger.error(
+                        "Could not compensate FreeFrame upload %s after local write failed: %s", ff_version, exc
+                    )
             raise
         return_edited_to_review(post, before)
     return {
@@ -361,6 +346,40 @@ def start_upload(user, workspace, post, membership, *, channel, filename, size, 
     }
 
 
+def _read_new_version_number(user, video, ff_asset, ff_version, s3_key, upload_id):
+    try:
+        return _remote_number(user, ff_asset, ff_version)
+    except Exception:
+        # If FreeFrame created the version but its listing could not be read,
+        # discard it. If discard is also unavailable, create a local mirror
+        # with the next number so the remote upload remains resumable instead
+        # of becoming invisible. A later status refresh copies its real state.
+        try:
+            _call(
+                user,
+                "POST",
+                "/upload/abort",
+                {"s3_key": s3_key, "upload_id": upload_id, "version_id": ff_version, "discard": True},
+            )
+        except Exception as exc:
+            logger.error(
+                "Could not discard FreeFrame upload %s after number lookup failed; mirroring it: %s",
+                ff_version,
+                exc,
+            )
+            last_number = (
+                VideoVersion.all_objects.filter(video=video)
+                .order_by("-number")
+                .values_list("number", flat=True)
+                .first()
+                if video
+                else None
+            )
+            return (last_number or 0) + 1
+        else:
+            raise
+
+
 def _remote_number(user, ff_asset, ff_version):
     """FreeFrame numbers its versions (v1, v2 ...); the player shows these, so we copy them."""
     versions = _call(user, "GET", f"/assets/{ff_asset}/versions")
@@ -371,13 +390,18 @@ def _remote_number(user, ff_asset, ff_version):
     raise UploadError("The video service returned an unexpected answer.", 502)
 
 
-def _own_version(user, workspace, post, version_id, *, uploading=True):
-    version = (
-        VideoVersion.objects.select_related("video__platform_post")
-        .filter(pk=version_id, video__platform_post__post=post, video__platform_post__post__workspace=workspace)
-        .filter(video__content_item__trashed_at__isnull=True, video__platform_post__trashed_at__isnull=True)
-        .first()
+def _own_version(user, workspace, post, version_id, *, uploading=True, include_trash=False):
+    versions = VideoVersion.all_objects if include_trash else VideoVersion.objects
+    versions = versions.select_related("video__platform_post").filter(
+        pk=version_id,
+        video__platform_post__post=post,
+        video__platform_post__post__workspace=workspace,
     )
+    if not include_trash:
+        versions = versions.filter(
+            video__content_item__trashed_at__isnull=True, video__platform_post__trashed_at__isnull=True
+        )
+    version = versions.first()
     # 404 for strangers' versions as well: nothing tells whether the id exists.
     if version is None or version.uploaded_by_id != user.pk:
         raise UploadError("Upload not found.", 404)
@@ -506,12 +530,13 @@ def _complete_locked(user, workspace, post, version_id, *, s3_key, upload_id):
 
 
 @transaction.atomic
-def abort_upload(user, workspace, post, version_id, *, s3_key, upload_id):
+def abort_upload(user, workspace, post, version_id, *, s3_key, upload_id, include_trash=False):
     """Discard an unfinished upload of one's own."""
     from apps.composer.models import Post
 
-    post = get_object_or_404(Post.objects.select_for_update(), pk=post.pk)
-    version = _own_version(user, workspace, post, version_id)
+    posts = Post.all_objects if include_trash else Post.objects
+    post = get_object_or_404(posts.select_for_update(), pk=post.pk)
+    version = _own_version(user, workspace, post, version_id, uploading=not include_trash, include_trash=include_trash)
     if not isinstance(upload_id, str) or not upload_id or not _key_matches(version, s3_key):
         raise UploadError("Invalid upload.", 403)
     try:

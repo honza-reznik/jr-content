@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
 from sqlalchemy.orm import Session
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Annotated
 from ..database import get_db
 from ..middleware.auth import get_current_user
 from ..models.user import User
@@ -683,6 +684,7 @@ def complete_upload(
             db.query(AssetVersion)
             .filter(
                 AssetVersion.id == version_id,
+                AssetVersion.deleted_at.is_(None),
                 AssetVersion.processing_status == ProcessingStatus.uploading,
             )
             .update(
@@ -706,6 +708,9 @@ def complete_upload(
             # could move.
             background_tasks.add_task(_trigger_processing, asset_id, version_id)
         else:
+            db.refresh(version)
+            if version.deleted_at is not None:
+                raise HTTPException(status_code=404, detail="Version not found")
             # Someone else moved it off `uploading` first. Dispatching again would
             # be the double transcode this guard exists to prevent. A version that
             # ends up claimed but never dispatched is recoverable separately (#270)
@@ -922,6 +927,39 @@ def _may_remove_asset(db: Session, asset_id: uuid.UUID, user: User) -> bool:
     except HTTPException:
         return False
     return True
+
+
+@router.post("/background/{project_id}/{job_id}/cancel")
+def cancel_background_start(
+    project_id: uuid.UUID,
+    job_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    require_project_role(db, project_id, current_user, ProjectRole.viewer)
+    receipt, _ = lock_receipt(db, current_user, project_id, job_id)
+    version, media = receipt_file(db, receipt)
+    if version is None:
+        # Keep the tombstone so a prepare still in flight cannot create the upload.
+        db.commit()
+        return {"discarded": True}
+    if version.processing_status != ProcessingStatus.uploading:
+        return {"discarded": False, "status": version.processing_status.value}
+    if media is None or not media.s3_key_raw or not version.upload_id:
+        raise _storage_unreachable()
+    abort_upload(
+        AbortUploadRequest(
+            version_id=version.id, s3_key=media.s3_key_raw, upload_id=version.upload_id, discard=True,
+        ),
+        background_tasks,
+        db,
+        current_user,
+    )
+    db.refresh(version)
+    if version.deleted_at is not None:
+        return {"discarded": True}
+    return {"discarded": False, "status": version.processing_status.value}
 
 
 @router.post("/abort", status_code=status.HTTP_204_NO_CONTENT)

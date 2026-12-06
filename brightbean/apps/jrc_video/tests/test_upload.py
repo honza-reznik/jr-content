@@ -42,6 +42,10 @@ class FakeFreeFrame:
         self.abort_keeps_version = False
         self.abort_removes_empty_asset = False
         self.missing_assets = set()
+        self.background_starts = {}
+        self.lose_start_response = False
+        self.lose_complete_response = False
+        self.incomplete_parts = False
 
     def __call__(self, user):
         fake = self
@@ -61,10 +65,10 @@ class FakeFreeFrame:
             raise FreeFrameError("Missing video", status_code=404)
         if path == "/upload/initiate":
             asset = str(uuid.uuid4())
-            return self._new_version(asset, payload, project=payload["project_id"])
+            return self._start(asset, payload)
         if path.startswith("/assets/") and path.endswith("/versions") and method == "POST":
             asset = path.split("/")[2]
-            return self._new_version(asset, payload, project=payload["project_id"])
+            return self._start(asset, payload)
         if path.startswith("/assets/") and path.endswith("/versions") and method == "GET":
             return self.versions.get(path.split("/")[2], [])
         if path == "/upload/abort":
@@ -79,6 +83,19 @@ class FakeFreeFrame:
                 if self.abort_removes_empty_asset and not self.versions[asset]:
                     self.missing_assets.add(asset)
             return None  # FreeFrame's endpoint answers 204.
+        if path.startswith("/upload/background/") and path.endswith("/cancel"):
+            started = self.background_starts.get(path.split("/")[-2])
+            if started:
+                self.answer("POST", "/upload/abort", started)
+            return {"discarded": True}
+        if path == "/upload/complete":
+            if self.incomplete_parts:
+                raise FreeFrameError("Missing parts", status_code=409, upload_conflict="parts_incomplete")
+            for item in self.versions[payload["asset_id"]]:
+                if item["id"] == payload["version_id"]:
+                    item["processing_status"] = "processing"
+            if self.lose_complete_response:
+                raise FreeFrameError("Disconnected", status_code=503)
         if path.startswith("/upload/") and path.endswith("/parts"):
             version = path.split("/")[2]
             return {
@@ -105,6 +122,17 @@ class FakeFreeFrame:
     asset_of = {}
     size_of = {}
 
+    def _start(self, asset, payload):
+        job_id = payload.get("background_job_id")
+        if job_id in self.background_starts:
+            return self.background_starts[job_id]
+        result = self._new_version(asset, payload, project=payload["project_id"])
+        if job_id is not None:
+            self.background_starts[job_id] = result
+            if self.lose_start_response:
+                raise FreeFrameError("Disconnected", status_code=503)
+        return result
+
     def _new_version(self, asset, payload, project):
         version = str(uuid.uuid4())
         entries = self.versions.setdefault(asset, [])
@@ -120,6 +148,7 @@ class FakeFreeFrame:
             "asset_id": asset,
             "version_id": version,
             "chunk_size_bytes": 10 * 1024 * 1024,
+            "version_number": number,
         }
 
     def paths(self, method=None):
@@ -895,6 +924,92 @@ def test_background_cancellation_discards_and_fences_delayed_starts(client, ff, 
     assert background_video(client, user, setup, never_started, "cancel").json() == {"discarded": True}
     assert background_video(client, user, setup, never_started, "prepare", payload).status_code == 409
     assert ff.paths("POST").count("/upload/initiate") == 1
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_background_start_recovers_a_lost_freeframe_response(client, ff, user, setup, cancel):
+    client.force_login(user)
+    job = uuid.uuid4()
+    payload = {"channel": channel_key(setup), "filename": "reel.mp4", "size": 25_000_000}
+    ff.lose_start_response = True
+    assert background_video(client, user, setup, job, "prepare", payload).status_code == 503
+    assert not VideoVersion.objects.exists()
+    (remote,) = ff.background_starts.values()
+
+    if cancel:
+        assert background_video(client, user, setup, job, "cancel", {"kind": "video"}).json() == {"discarded": True}
+        assert ff.versions[remote["asset_id"]] == []
+        assert background_video(client, user, setup, job, "prepare", payload).status_code == 409
+    else:
+        assert background_video(client, user, setup, job, "prepare", payload).status_code == 200
+        assert str(VideoVersion.objects.get().ff_version_id) == remote["version_id"]
+        assert len(ff.versions) == 1
+        assert len(ff.versions[remote["asset_id"]]) == 1
+
+
+def test_background_completion_missing_parts_keeps_the_upload_and_holds_its_format(client, ff, user, setup):
+    client.force_login(user)
+    job, waiting = uuid.uuid4(), uuid.uuid4()
+    payload = {"channel": channel_key(setup), "filename": "reel.mp4", "size": 25_000_000}
+    started = background_video(client, user, setup, job, "prepare", payload).json()
+    ff.incomplete_parts = True
+    response = background_video(client, user, setup, job, "complete")
+    assert (response.status_code, response.json()["code"]) == (409, "parts_incomplete")
+    response = background_video(client, user, setup, waiting, "prepare", payload)
+    assert (response.status_code, response.json()["code"]) == (409, "channel_busy")
+    assert VideoVersion.objects.get().status == VideoVersion.Status.UPLOADING
+    assert "/upload/abort" not in ff.paths()
+    assert ff.paths("POST").count("/upload/initiate") == 1
+    assert background_video(client, user, setup, job, "prepare", payload).json()["version"] == started["version"]
+    ff.incomplete_parts = False
+    assert background_video(client, user, setup, job, "complete").status_code == 200
+    assert background_video(client, user, setup, waiting, "prepare", payload).status_code == 200
+
+
+@pytest.mark.parametrize("completed_before_timeout", [False, True])
+def test_background_cancel_resolves_a_failed_completion_request(client, ff, user, setup, completed_before_timeout):
+    client.force_login(user)
+    job = uuid.uuid4()
+    payload = {"channel": channel_key(setup), "filename": "reel.mp4", "size": 25_000_000}
+    assert background_video(client, user, setup, job, "prepare", payload).status_code == 200
+    if completed_before_timeout:
+        ff.lose_complete_response = ff.abort_keeps_version = True
+    else:
+        ff.fail["POST", "/upload/complete"] = 503
+    assert background_video(client, user, setup, job, "complete").status_code == 503
+    response = background_video(client, user, setup, job, "cancel").json()
+    if completed_before_timeout:
+        assert response["url"]
+        assert VideoVersion.objects.get().status == VideoVersion.Status.PROCESSING
+    else:
+        assert response == {"discarded": True}
+        assert not VideoVersion.objects.exists()
+    assert background_video(client, user, setup, job, "cancel").json() == response
+
+
+@pytest.mark.parametrize("location", ["post", "output", "item", "version"])
+def test_background_cancel_cleans_up_trashed_uploads(client, ff, user, setup, location):
+    client.force_login(user)
+    job = uuid.uuid4()
+    payload = {"channel": channel_key(setup), "filename": "reel.mp4", "size": 25_000_000}
+    assert background_video(client, user, setup, job, "prepare", payload).status_code == 200
+    version = VideoVersion.objects.get()
+    target = {
+        "post": setup,
+        "output": version.video.platform_post,
+        "item": version.video.content_item,
+        "version": version,
+    }
+    target[location].trashed_at = timezone.now()
+    target[location].save(update_fields=["trashed_at"])
+
+    ff.fail["POST", "/upload/abort"] = 503
+    assert background_video(client, user, setup, job, "cancel").status_code == 503
+    assert VideoVersion.all_objects.filter(pk=version.pk).exists()
+    ff.fail.clear()
+    assert background_video(client, user, setup, job, "cancel").json() == {"discarded": True}
+    assert not VideoVersion.all_objects.filter(pk=version.pk).exists()
+    assert ff.paths("POST").count("/upload/abort") == 2
 
 
 def test_background_upload_rechecks_foreign_workspace_permission_and_session(client, ff, workspace, user, setup):

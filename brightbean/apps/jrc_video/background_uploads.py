@@ -1,7 +1,7 @@
 """Resume a browser upload across page loads without creating extra media versions."""
 
 from urllib.parse import urlencode
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
@@ -19,7 +19,7 @@ from apps.notifications.engine import notify
 from apps.notifications.models import EventType
 
 from . import carousel, uploads
-from .models import ContentItem, ContentUpload, VideoVersion
+from .models import ContentItem, ContentUpload, VideoProject, VideoVersion
 from .upload_views import _body, _context, _json, _secure
 from .uploads import UploadError
 
@@ -29,6 +29,10 @@ def _identifier(value):
         return UUID(str(value))
     except (ValueError, TypeError):
         raise Http404 from None
+
+
+def _remote_job_id(job):
+    return uuid5(NAMESPACE_URL, f"jrc-content/{job.post_id}/upload/{job.job_id}")
 
 
 def _completed(job, output, filename, *, item=None, version, thumbnail=False):
@@ -74,6 +78,7 @@ def _prepare_video(request, job, membership):
             filename=data.get("filename"),
             size=data.get("size"),
             browser_type=data.get("type") or "",
+            background_job_id=_remote_job_id(job),
         )
     info["part_url"] = reverse(
         "jrc_video:upload_part",
@@ -102,6 +107,10 @@ def _finish_video(job):
             job.video = {}
             job.save(update_fields=["result", "video", "updated_at"])
             return JsonResponse(job.result, status=422)
+    return _completed_video(job, version)
+
+
+def _completed_video(job, version):
     return _completed(
         job,
         version.video.platform_post,
@@ -111,27 +120,39 @@ def _finish_video(job):
     )
 
 
-def _cancel(job):
+def _cancel(job, *, video_job):
     if job.result:
         return job.result if "url" in job.result else {"discarded": True}
+    if job.cancelled:
+        return {"discarded": True}
+    user, post = job.user, job.post
     if job.video:
-        user, post, info = job.user, job.post, job.video
-        try:
-            version = uploads._own_version(user, post.workspace, post, info["version"], uploading=False)
-        except UploadError as exc:
-            if exc.status != 404:
-                raise
-        else:
-            if version.status in (VideoVersion.Status.PROCESSING, VideoVersion.Status.READY):
-                return _finish_video(job)
-            if version.status == VideoVersion.Status.UPLOADING:
-                outcome = uploads.abort_upload(
-                    user, post.workspace, post, version.pk, s3_key=info["s3_key"], upload_id=info["upload_id"]
-                )
-                if not outcome["discarded"]:
-                    if outcome.get("status") in (VideoVersion.Status.PROCESSING, VideoVersion.Status.READY):
-                        return _finish_video(job)
-                    raise UploadError("The upload could not be discarded. Try again.", 503)
+        info = job.video
+        version = uploads._own_version(user, post.workspace, post, info["version"], uploading=False, include_trash=True)
+        if version.status in (VideoVersion.Status.PROCESSING, VideoVersion.Status.READY):
+            return _completed_video(job, version)
+        outcome = uploads.abort_upload(
+            user,
+            post.workspace,
+            post,
+            version.pk,
+            s3_key=info["s3_key"],
+            upload_id=info["upload_id"],
+            include_trash=True,
+        )
+        if not outcome["discarded"]:
+            if outcome.get("status") in (VideoVersion.Status.PROCESSING, VideoVersion.Status.READY):
+                return _completed_video(job, version)
+            raise UploadError("The upload could not be discarded. Try again.", 503)
+    elif video_job:
+        # A timed-out prepare may have committed in FreeFrame without a local mirror.
+        project = VideoProject.objects.filter(workspace_id=post.workspace_id).first()
+        if project is not None:
+            outcome = uploads._call(
+                user, "POST", f"/upload/background/{project.ff_project_id}/{_remote_job_id(job)}/cancel"
+            )
+            if not isinstance(outcome, dict) or outcome.get("discarded") is not True:
+                raise UploadError("The upload could not be discarded. Try again.", 503)
     job.video = {}
     job.cancelled = True
     job.save(update_fields=["video", "cancelled", "updated_at"])
@@ -169,8 +190,10 @@ def background_upload(request, workspace_id, post_id, job_id, operation):
         raise Http404
     if operation not in {"prepare", "complete", "cancel", "image", "thumbnail"}:
         raise Http404
-    workspace, _, post = _context(request, workspace_id, post_id)
-    post = get_object_or_404(Post.objects.select_for_update(), pk=post.pk)
+    cancelling = operation == "cancel"
+    workspace, _, post = _context(request, workspace_id, post_id, include_trash=cancelling)
+    posts = Post.all_objects if cancelling else Post.objects
+    post = get_object_or_404(posts.select_for_update(), pk=post.pk, workspace=workspace)
     membership = effective_workspace_membership(request.user, workspace)
     if (
         membership is None
@@ -185,8 +208,8 @@ def background_upload(request, workspace_id, post_id, job_id, operation):
             raise UploadError("You cannot upload for this content.", 403)
 
     job, _ = ContentUpload.objects.get_or_create(job_id=job_id, user=request.user, post=post)
-    if operation == "cancel":
-        return _cancel(job)
+    if cancelling:
+        return _cancel(job, video_job=_body(request).get("kind") == "video")
     if job.cancelled:
         raise UploadError("This upload was cancelled.", 409)
     if job.result:
