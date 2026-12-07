@@ -1263,11 +1263,6 @@ def content_detail(request, workspace_id, post_id):
             )
         except Post.DoesNotExist as exc:
             raise Http404 from exc
-    script_sections = (
-        text_services.script_output_sections(post, include_trashed=can_view_trash(membership))
-        if active_tab == "script"
-        else []
-    )
     shotlist_ctx = {}
     if active_tab == "shotlist":
         shotlist_ctx = _shotlist_context(
@@ -1429,7 +1424,6 @@ def content_detail(request, workspace_id, post_id):
             "text_colors": TEXT_COLORS,
             "custom_color_slots": range(1, WorkspaceTextColors.SLOTS + 1),
             "highlight_colors": HIGHLIGHT_COLORS,
-            "script_sections": script_sections,
             "tab_links": [
                 (tab, tab_query(tab, output=output.pk if output and tab in OUTPUT_TABS else None, return_to=return_to))
                 for tab in TABS

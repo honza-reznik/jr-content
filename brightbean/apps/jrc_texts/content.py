@@ -2,6 +2,9 @@
 
 import json
 import subprocess
+from collections import defaultdict, deque
+from copy import deepcopy
+from typing import NamedTuple
 
 from django.core.exceptions import ValidationError
 
@@ -93,15 +96,114 @@ def output_heading_ids(content):
     }
 
 
-def assign_output_headings(content, heading_ids, allowed_ids):
+class OutputHeadingReference(NamedTuple):
+    output_id: str
+    base_index: int | None = None
+    base_title: str | None = None
+
+
+def assign_output_headings(content, references, labels, *, previous=None, stored=None):
+    """Keep the title mode of each heading in the base, even after an output rename."""
     headings = _headings(content)
-    seen = set()
-    for index, output_id in heading_ids.items():
-        output_id = str(output_id)
-        if not 0 <= index < len(headings) or output_id not in allowed_ids or output_id in seen:
-            raise ValidationError("Choose distinct outputs of this script and valid top-level heading indices.")
-        seen.add(output_id)
-        headings[index]["attrs"]["outputId"] = output_id
+    previous_headings = _headings(previous or {})
+    stored_headings = _headings(stored or {})
+    previous_ids = output_heading_ids(previous or {})
+    allowed = labels.keys() | previous_ids.values()
+    references = {
+        index: ref if isinstance(ref, OutputHeadingReference) else OutputHeadingReference(str(ref))
+        for index, ref in references.items()
+    }
+    available = dict(previous_ids)
+    matches = {}
+    for index, ref in references.items():
+        if not 0 <= index < len(headings) or ref.output_id not in allowed:
+            raise ValidationError("Choose outputs of this script and valid top-level heading indices.")
+        if ref.base_index is not None:
+            if available.pop(ref.base_index, None) != ref.output_id:
+                raise ValidationError("Choose a distinct base heading linked to the same output.")
+            matches[index] = ref.base_index
+
+    titles = {index: {_inline(previous_headings[index]), _inline(stored_headings[index])} for index in previous_ids}
+    candidates = defaultdict(deque)
+    for index, output_id in available.items():
+        for title in titles[index]:
+            candidates[output_id, title].append(index)
+    # UUID-only clients retain the order of identical headings. Clients moving
+    # identical headings can identify the original occurrence with base_index.
+    incoming_titles = {index: _inline(headings[index]) for index in references}
+    pending = {
+        index: candidates[references[index].output_id, incoming_titles[index]]
+        for index in references.keys() - matches.keys()
+    }
+    for index in sorted(pending, key=lambda index: (len(pending[index]) != 1, index)):
+        matches_for_title = pending[index]
+        while matches_for_title and matches_for_title[0] not in available:
+            matches_for_title.popleft()
+        if matches_for_title:
+            matches[index] = matches_for_title.popleft()
+            del available[matches[index]]
+
+    for index, ref in references.items():
+        base_index = matches.get(index)
+        if base_index is None and available.get(index) == ref.output_id:
+            base_index = index
+        title = incoming_titles[index]
+        if base_index is None:
+            automatic = bool(title) and title == labels.get(ref.output_id)
+        else:
+            observed_titles = {ref.base_title} if ref.base_title is not None else titles[base_index]
+            automatic = bool(previous_headings[base_index]["attrs"].get("outputLabel")) and title in observed_titles
+        headings[index]["attrs"].update(outputId=ref.output_id, outputLabel=title if automatic else "")
+
+
+def _adopt_legacy_headings(headings, labels, legacy_labels):
+    tagged = {node.get("attrs", {}).get("outputId") for node in headings}
+    candidates = defaultdict(list)
+    for output_id, label in labels.items():
+        if output_id not in tagged:
+            for title in {label, *legacy_labels[output_id]} - {""}:
+                candidates[title].append(output_id)
+    for heading in headings:
+        attrs = heading.get("attrs", {})
+        if attrs.get("outputId") or attrs.get("level") != 2:
+            continue
+        title = _inline(heading)
+        matches = candidates[title.strip()]
+        if len(matches) == 1 and matches[0] not in tagged:
+            output_id = matches[0]
+            attrs.update(outputId=output_id, outputLabel=title if title == labels[output_id] else "")
+            tagged.add(output_id)
+
+
+def project_output_headings(content, labels, *, legacy_generated=False, legacy_labels=None):
+    """Read existing headings in place. Older browser saves used generated headings."""
+    projected = deepcopy(content)
+    headings = _headings(projected)
+    if legacy_labels is not None:
+        _adopt_legacy_headings(headings, labels, legacy_labels)
+    for heading in headings:
+        attrs = heading.get("attrs", {})
+        output_id = attrs.get("outputId")
+        if not output_id:
+            continue
+        label = labels.get(output_id)
+        baseline = attrs.get("outputLabel")
+        # A single run can be replaced without losing formatting. Preserve custom
+        # legacy headings sent by Markdown clients, including headings with mixed marks.
+        runs = _children(heading)
+        if len(runs) != 1 or runs[0].get("type") != "text":
+            continue
+        run = runs[0]
+        automatic = (
+            run["text"] == baseline
+            if baseline is not None
+            else (run["text"] == label or legacy_generated and attrs.get("level") == 2 and not run.get("marks"))
+        )
+        if automatic:
+            title = label or run["text"]
+            attrs["outputLabel"] = title
+            run["text"] = title
+    return projected
 
 
 def _blocks(nodes):

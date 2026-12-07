@@ -48,7 +48,7 @@ from apps.jrc_production.services import (
     rename_output,
 )
 from apps.jrc_texts import services as text_services
-from apps.jrc_texts.content import MAX_CONTENT_BYTES, normalize_content, output_heading_ids
+from apps.jrc_texts.content import MAX_CONTENT_BYTES, OutputHeadingReference, normalize_content, output_heading_ids
 from apps.jrc_texts.models import TextDocument, TextVersion
 from apps.members.permissions import content_delete_blocker
 
@@ -186,19 +186,28 @@ class ScriptResponse(Schema):
     markdown: str | None = Field(description="The text of `version` as Markdown.")
     versions: list[VersionInfo] = Field(description="All saved versions, newest first.")
     output_sections: list[ScriptOutputSection] = Field(
-        default_factory=list, description="Script headings for active outputs, identified by output UUID."
+        default_factory=list, description="Active outputs available for script headings."
     )
     output_headings: dict[int, uuid.UUID] = Field(
         default_factory=dict, description="Saved script: zero-based index among top-level headings to output UUID."
     )
 
 
+class ScriptHeadingOrigin(Schema):
+    output_id: uuid.UUID
+    base_index: int = Field(ge=0, description="Index of this heading in base_version.")
+    base_title: str | None = Field(
+        None, max_length=MAX_CONTENT_BYTES, description="Heading text when the client read base_version."
+    )
+
+
 class ScriptWrite(Schema):
     markdown: str = Field(description="The whole new script as Markdown.", max_length=MAX_CONTENT_BYTES)
-    output_headings: dict[int, uuid.UUID] | None = Field(
+    output_headings: dict[int, uuid.UUID | ScriptHeadingOrigin] | None = Field(
         None,
         description="Map top-level heading indices (starting at 0) to output UUIDs when editing a script "
-        "with output sections. Move the UUID with its section when reordering headings.",
+        "with output headings. When moving identical headings, send output_id and base_index for each moved heading. "
+        "Use an empty map to remove all links.",
     )
     base_version: uuid.UUID | None = Field(
         None,
@@ -221,10 +230,13 @@ def _script_response(post, membership, selected_id=None, *, kind=TextDocument.Ki
         shown = versions[0]
     content = shown.content if shown else None
     markdown = shown.text if shown else None
+    output_sections = []
     if kind == TextDocument.Kind.SCRIPT and selected_id is None:
-        projected = text_services.project_script(post, content)
-        if shown or output_heading_ids(projected):
-            content, markdown = normalize_content(content=projected)
+        output_sections = text_services.script_output_sections(post)
+        if shown:
+            projected = text_services.project_script(shown, output_sections)
+            if projected != content:
+                content, markdown = normalize_content(content=projected)
     return ScriptResponse(
         post_id=post.pk,
         can_edit=text_services.can_edit_text(post, membership),
@@ -232,11 +244,7 @@ def _script_response(post, membership, selected_id=None, *, kind=TextDocument.Ki
         markdown=markdown,
         versions=[_version_info(v) for v in versions],
         output_headings=output_heading_ids(content) if content and kind == TextDocument.Kind.SCRIPT else {},
-        output_sections=[
-            ScriptOutputSection(id=row["id"], label=row["label"]) for row in text_services.script_output_sections(post)
-        ]
-        if kind == TextDocument.Kind.SCRIPT and selected_id is None
-        else [],
+        output_sections=[ScriptOutputSection(id=row["id"], label=row["label"]) for row in output_sections],
     )
 
 
@@ -280,6 +288,16 @@ def _save_rich_text(request, post_id: uuid.UUID, payload: ScriptWrite, kind: str
     membership = _membership(request, post)
     if not text_services.can_edit_text(post, membership):
         raise HttpError(403, "You cannot edit texts for this post.")
+    output_headings = (
+        {
+            index: OutputHeadingReference(str(origin.output_id), origin.base_index, origin.base_title)
+            if isinstance(origin, ScriptHeadingOrigin)
+            else origin
+            for index, origin in payload.output_headings.items()
+        }
+        if payload.output_headings is not None
+        else None
+    )
     status = 201
     with _http_errors(), transaction.atomic():
         Post.objects.select_for_update().get(pk=post.pk)
@@ -293,7 +311,7 @@ def _save_rich_text(request, post_id: uuid.UUID, payload: ScriptWrite, kind: str
                 kind=kind,
                 markdown=payload.markdown,
                 source="api",
-                output_headings=payload.output_headings,
+                output_headings=output_headings,
             )
         else:
             base = (
@@ -312,7 +330,7 @@ def _save_rich_text(request, post_id: uuid.UUID, payload: ScriptWrite, kind: str
                 request.user,
                 expected_revision=0,
                 markdown=payload.markdown,
-                output_headings=payload.output_headings,
+                output_headings=output_headings,
             )
             if base is not None and saved.pk == base.pk:
                 status = 200

@@ -426,7 +426,7 @@ def _script_doc(*blocks):
     return {"type": "doc", "content": list(blocks)}
 
 
-def test_script_section_deletion_rejected_in_draft_and_autosave(workspace, user):
+def test_script_heading_deletion_keeps_body_and_history(workspace, user):
     from apps.jrc_texts import services as texts
 
     account = create_manual_channel(workspace, "instagram", "Studio")
@@ -437,27 +437,16 @@ def test_script_section_deletion_rejected_in_draft_and_autosave(workspace, user)
     original = _script_doc(_script_heading(first), paragraph, _script_heading(second), paragraph)
     document = texts.create_document(post.pk, user, content=original)
     base = document.versions.get()
-    bad = _script_doc(_script_heading(first), paragraph, paragraph)
+    edited = _script_doc(_script_heading(first), paragraph, paragraph)
     draft = texts.edit(base.pk, user)
-    for writer in (texts.update_draft, texts.save):
-        with pytest.raises(ValidationError, match="cannot be removed"):
-            writer(draft.pk, user, expected_revision=0, content=bad)
-    texts.discard(draft.pk, user, expected_revision=0)
-    with pytest.raises(ValidationError, match="cannot be removed"):
-        texts.autosave_text(
-            post.pk,
-            user,
-            kind="script",
-            content=bad,
-            base_version_id=base.pk,
-            revision=base.revision,
-            device="test-device",
-        )
+    updated = texts.update_draft(draft.pk, user, expected_revision=0, content=edited)
+    saved = texts.save(updated.pk, user, expected_revision=1, content=edited)
+    assert saved.content["content"][1:] == [paragraph, paragraph]
     base.refresh_from_db()
     assert len(base.content["content"]) == 4
 
 
-def test_script_rejects_foreign_duplicate_nested_and_concept_ids(workspace, user):
+def test_script_rejects_foreign_nested_and_concept_ids(workspace, user):
     from apps.jrc_texts import services as texts
 
     account = create_manual_channel(workspace, "instagram", "Studio")
@@ -466,7 +455,6 @@ def test_script_rejects_foreign_duplicate_nested_and_concept_ids(workspace, user
     other = create_content(workspace, "Other", user, social_account_ids=[account.pk]).platform_posts.get()
     for invalid in (
         _script_doc(_script_heading(other)),
-        _script_doc(_script_heading(output), _script_heading(output)),
         _script_doc({"type": "blockquote", "content": [_script_heading(output)]}),
     ):
         with pytest.raises(ValidationError):
@@ -490,17 +478,17 @@ def test_current_script_projection_and_historical_version(workspace, user):
     document = texts.create_document(post.pk, user, content=_script_doc(_script_heading(first)))
     saved = document.versions.get()
     membership = content_membership(workspace, user)
-    second = add_content_channel(post, account.pk, user)
+    add_content_channel(post, account.pk, user)
     rename_output(post, first.pk, user, "Opening")
     response = _script_response(post, membership)
-    assert "Opening" in response.markdown
-    assert set(response.output_headings.values()) == {first.pk, second.pk}
+    assert response.markdown.strip() == "## Section"
+    assert response.output_headings == {0: first.pk}
     historical = _script_response(post, membership, saved.pk)
     assert historical.markdown == saved.text
     assert historical.output_headings == {0: first.pk}
     trash_output(first, user)
     response = _script_response(post, membership)
-    assert "(removed)" in response.markdown
+    assert response.markdown.strip() == "## Section"
     assert first.pk in response.output_headings.values()
     saved.refresh_from_db()
     assert saved.content["content"][0]["content"][0]["text"] == "Section"

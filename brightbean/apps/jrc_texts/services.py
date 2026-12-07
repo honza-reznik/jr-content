@@ -18,6 +18,7 @@ from django.utils import timezone
 from apps.approvals.edits import return_edited_to_review, reviewed_content
 from apps.composer.managers import is_pending_content
 from apps.composer.models import PlatformPost, Post
+from apps.composer.output_formats import OutputFormat, channel_format_name
 from apps.jrc_production.detail_navigation import channel_enabled, ordered_outputs
 from apps.jrc_production.notifications import notify_text_version
 from apps.jrc_production.services import content_membership
@@ -25,7 +26,7 @@ from apps.members.access import effective_workspace_membership
 from apps.members.models import WorkspaceMembership
 from apps.members.permissions import can_manage_trash, can_move_to_trash
 
-from .content import assign_output_headings, normalize_content, output_heading_ids
+from .content import assign_output_headings, normalize_content, output_heading_ids, project_output_headings
 from .models import TextDocument, TextVersion, TextVersionEvent, WorkspaceTextColors
 
 
@@ -51,15 +52,16 @@ def can_edit_text(post, membership):
 
 
 def script_output_sections(post, *, include_trashed=False):
-    from apps.composer.output_formats import OutputFormat
-
     return [
         {
             "id": str(output.pk),
             "label": output.output_title + (" (in Trash)" if output.trashed_at else ""),
-            "legacyLabel": OutputFormat(output.output_format).label
+            "legacyLabels": (
+                OutputFormat(output.output_format).label,
+                channel_format_name(output.social_account, output.output_format),
+            )
             if output.output_format in OutputFormat.values
-            else "",
+            else (),
         }
         for output in ordered_outputs(post, include_trashed=include_trashed)
     ]
@@ -265,6 +267,7 @@ def edit(version_id, user, *, source="editor"):
         based_on=base,
         content=base.content,
         text=base.text,
+        legacy_output_headings=base.legacy_output_headings,
         source=source,
         created_by=user,
         draft_owner=user,
@@ -288,123 +291,87 @@ def _draft(version_id, user, expected_revision, *, recover_orphan=False):
     return draft
 
 
-def _assign_script_headings(document, content, heading_ids, previous_ids=()):
+def _assign_script_headings(document, content, heading_ids, previous=None):
     if document.kind != TextDocument.Kind.SCRIPT:
         raise ValidationError("Only a script can have output headings.")
-    allowed = {str(pk) for pk in PlatformPost.all_objects.filter(post_id=document.post_id).values_list("pk", flat=True)}
-    assign_output_headings(content, heading_ids, allowed.union(previous_ids))
+    outputs = script_output_sections(document.post, include_trashed=True)
+    stored = previous.content if previous is not None else None
+    projected = project_script(previous, outputs) if previous is not None else None
+    assign_output_headings(
+        content,
+        heading_ids,
+        {row["id"]: row["label"] for row in outputs},
+        previous=projected,
+        stored=stored,
+    )
+    return (
+        previous is not None
+        and previous.legacy_output_headings
+        and (output_heading_ids(projected) != output_heading_ids(stored))
+    )
 
 
 def _validate_output_sections(document, content, previous=None):
-    """Validate relationships, not just the syntactic editor schema.
-
-    Removed output IDs may survive only if they were already in a trusted base.
-    Deleting an output heading is not a text edit: without a dedicated confirmed
-    section-removal action it would silently reassign its following paragraphs.
-    """
-    previous_ids = set(output_heading_ids(previous or {}).values())
-    allowed = set()
-    if document.kind == TextDocument.Kind.SCRIPT:
-        allowed = {
-            str(pk)
-            for pk in PlatformPost.all_objects.filter(
-                post_id=document.post_id,
-                social_account__workspace_id=document.post.workspace_id,
-            ).values_list("pk", flat=True)
-        } | previous_ids
-    seen = set()
+    """Only a script can link to its own outputs; a removed output may survive in a trusted base."""
+    linked = set()
+    error = "Choose top-level headings for outputs of this script."
 
     def visit(node, depth):
         output_id = (node.get("attrs") or {}).get("outputId")
         if output_id:
-            if depth != 1 or node.get("type") != "heading" or output_id not in allowed or output_id in seen:
-                raise ValidationError("Choose distinct top-level headings for outputs of this script.")
-            seen.add(output_id)
+            if document.kind != TextDocument.Kind.SCRIPT or depth != 1 or node.get("type") != "heading":
+                raise ValidationError(error)
+            linked.add(output_id)
         for child in node.get("content", []):
             visit(child, depth + 1)
 
     visit(content, 0)
-    if previous_ids - seen:
-        raise ValidationError("Output sections cannot be removed while editing the script.")
+    if not linked:
+        return
+    previous_ids = set(output_heading_ids(previous or {}).values())
+    allowed = {
+        str(pk)
+        for pk in PlatformPost.all_objects.filter(
+            post_id=document.post_id,
+            social_account__workspace_id=document.post.workspace_id,
+            pk__in=linked,
+        ).values_list("pk", flat=True)
+    }
+    if linked - allowed - previous_ids:
+        raise ValidationError(error)
 
 
-def project_script(post, content, *, include_trashed=False):
-    """Project current section labels without modifying saved versions.
-
-    Plain Markdown and historical untagged headings are kept. Only unambiguous
-    exact legacy headings are adopted, never guessed between multiple outputs.
-    """
-    from copy import deepcopy
-
-    content = deepcopy(content or {"type": "doc", "content": [{"type": "paragraph"}]})
-    outputs = script_output_sections(post, include_trashed=include_trashed)
-    blocks = content.get("content", [])
-    tagged = set(output_heading_ids(content).values())
-    candidates = {}
-    for row in outputs:
-        if row["id"] not in tagged:
-            for title in set([row["label"], row["legacyLabel"]]) - {""}:
-                candidates.setdefault(title, []).append(row["id"])
-
-    def title(node):
-        return "".join(child.get("text", "") for child in node.get("content", []))
-
-    def heading(output_id, label):
-        return {
-            "type": "heading",
-            "attrs": {"level": 2, "outputId": output_id},
-            "content": [{"type": "text", "text": label}],
-        }
-
-    introduction = []
-    sections = {}
-    section = introduction
-    for block in blocks:
-        if block.get("type") == "heading":
-            attrs = block.get("attrs", {})
-            output_id = attrs.get("outputId")
-            matches = candidates.get(title(block).strip(), [])
-            if not output_id and attrs.get("level") == 2 and len(matches) == 1:
-                output_id = matches[0]
-            if output_id and output_id not in sections:
-                section = [block]
-                sections[output_id] = section
-                continue
-        section.append(block)
-    current = []
-    for row in outputs:
-        _, *body = sections.pop(row["id"], [None])
-        current.extend([heading(row["id"], row["label"]), *(body or [{"type": "paragraph"}])])
-    for output_id, (original, *body) in sections.items():
-        label = re.sub(r" \((in Trash|removed)\)$", "", title(original))
-        current.extend([heading(output_id, f"{label} (removed)"), *body])
-    if (
-        current
-        and len(introduction) == 1
-        and introduction[0].get("type") == "paragraph"
-        and not introduction[0].get("content")
-    ):
-        introduction = []
-    content["content"] = (introduction + current) or [{"type": "paragraph"}]
-    return content
+def project_script(version, outputs):
+    """Refresh generated titles on read while keeping saved versions and their block order intact."""
+    return project_output_headings(
+        version.content,
+        {row["id"]: row["label"] for row in outputs},
+        legacy_generated=bool(version.device and version.source == TextVersion.Source.EDITOR),
+        legacy_labels={row["id"]: row["legacyLabels"] for row in outputs} if version.legacy_output_headings else None,
+    )
 
 
 def _set_content(draft, content, markdown, output_headings=None):
     normalized, text = normalize_content(
         content=content, markdown=markdown, plain=draft.document.format == TextDocument.Format.PLAIN
     )
+    reference = draft.based_on if draft.based_on and draft.content == draft.based_on.content else draft
+    had_implicit_headings = False
     if output_headings is not None:
-        _assign_script_headings(draft.document, normalized, output_headings, output_heading_ids(draft.content).values())
+        had_implicit_headings = _assign_script_headings(draft.document, normalized, output_headings, reference)
     elif markdown is not None and draft.document.kind == TextDocument.Kind.SCRIPT:
         if text == draft.text:
             normalized = draft.content
-        elif output_heading_ids(draft.content):
-            _, projected_text = normalize_content(content=project_script(draft.document.post, draft.content))
-            if text == projected_text:
+        else:
+            projected = project_script(reference, script_output_sections(draft.document.post))
+            if output_heading_ids(projected):
+                _, projected_text = normalize_content(content=projected)
+                if text != projected_text:
+                    raise ValidationError("Include output_headings when editing Markdown with output headings.")
                 normalized, text = draft.content, draft.text
-            else:
-                raise ValidationError("Include output_headings when editing Markdown with output sections.")
     _validate_output_sections(draft.document, normalized, draft.content)
+    if normalized != draft.content or had_implicit_headings:
+        draft.legacy_output_headings = False
     draft.content, draft.text = normalized, text
     draft.revision += 1
     draft.draft_heartbeat_at = timezone.now()
@@ -414,7 +381,7 @@ def _set_content(draft, content, markdown, output_headings=None):
 def update_draft(version_id, user, *, expected_revision, content=None, markdown=None):
     draft = _draft(version_id, user, expected_revision)
     _set_content(draft, content, markdown)
-    draft.save(update_fields=["content", "text", "revision", "draft_heartbeat_at"])
+    draft.save(update_fields=["content", "text", "legacy_output_headings", "revision", "draft_heartbeat_at"])
     return draft
 
 
@@ -423,7 +390,11 @@ def save(version_id, user, *, expected_revision, content=None, markdown=None, ou
     draft = _draft(version_id, user, expected_revision)
     _set_content(draft, content, markdown, output_headings)
     base = draft.based_on
-    if base is not None and draft.content == base.content:
+    if (
+        base is not None
+        and draft.content == base.content
+        and draft.legacy_output_headings == base.legacy_output_headings
+    ):
         draft.delete()
         return base
     draft.state = TextVersion.State.FINAL
@@ -625,12 +596,20 @@ def _autosave(document, user, *, content, text, base_version_id, revision, devic
     concurrent = latest if latest is not None and (base is None or latest.pk != base.pk) else None
     if base is not None:
         reference = base.content
+        if base.legacy_output_headings and document.kind == TextDocument.Kind.SCRIPT:
+            reference = project_script(base, script_output_sections(document.post))
     else:
         reference, _ = normalize_content(markdown="", plain=document.format == TextDocument.Format.PLAIN)
     _validate_output_sections(document, content, reference)
     if content == reference:
         return AutosaveResult(base, False, False, concurrent, [])
-    if latest is not None and latest.content == content and latest.created_by_id == user.pk and latest.device == device:
+    if (
+        latest is not None
+        and not (document.kind == TextDocument.Kind.SCRIPT and latest.legacy_output_headings)
+        and latest.content == content
+        and latest.created_by_id == user.pk
+        and latest.device == device
+    ):
         # A request repeated after a lost answer (same text, author and device as the newest version):
         # that version already holds it, so nothing is written and nobody is told about a conflict.
         return AutosaveResult(latest, False, False, None, [])
@@ -638,6 +617,8 @@ def _autosave(document, user, *, content, text, base_version_id, revision, devic
     if (
         base is not None
         and concurrent is None
+        # The first edit saves explicit headings in a new version and keeps the legacy base intact.
+        and not (document.kind == TextDocument.Kind.SCRIPT and base.legacy_output_headings)
         and type(revision) is int
         and base.revision == revision
         and is_open_for(base, user, device, now)
@@ -912,6 +893,7 @@ def version_action(version_id, user, action, *, device=None):
             state=TextVersion.State.FINAL,
             content=version.content,
             text=version.text,
+            legacy_output_headings=version.legacy_output_headings,
             based_on=version,
             created_by=user,
             finalized_at=timezone.now(),

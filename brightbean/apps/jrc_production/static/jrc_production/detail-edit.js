@@ -153,23 +153,3 @@ document.addEventListener("submit", async event => {
     } catch (error) { window.jrcUI.message(message, error.message, "error"); }
     finally { button.disabled = false; }
 });
-
-
-// The Script editor loads its headings after the page is rendered.
-if (/^#script-output-[0-9a-f-]+$/.test(location.hash)) {
-    const id = location.hash.slice(1);
-    const panel = document.querySelector("[data-content-panel]");
-    const observer = new MutationObserver(jumpToScript);
-    function jumpToScript() {
-        const heading = document.getElementById(id);
-        if (!heading) return;
-        observer.disconnect();
-        heading.focus({preventScroll: true});
-        heading.scrollIntoView({block: "start"});
-    }
-    observer.observe(panel, {childList: true, subtree: true});
-    document.addEventListener("jrc:panel-ready", event => {
-        if (event.detail.tab !== "script") observer.disconnect();
-    });
-    jumpToScript();
-}
