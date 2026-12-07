@@ -127,6 +127,45 @@ def test_script_tool_reorders_output_sections_by_id(owner_client, owner):
     assert "## Post\n\nSecond" in historical["markdown"]
 
 
+def test_script_tool_preserves_observed_default_heading_across_output_renames(owner_client, owner):
+    from apps.jrc_channels.models import ChannelProfile
+    from apps.jrc_production.services import rename_output
+
+    actor, _, _, account, post, output = owner
+    ChannelProfile.objects.create(social_account=account)
+    args = {"post_id": str(post.pk)}
+    output_id = str(output.pk)
+    _result(
+        _call(
+            owner_client,
+            "jrc_save_script",
+            {
+                **args,
+                "markdown": f"## {output.output_title}",
+                "output_headings": {"0": output_id},
+            },
+        )
+    )
+    middle_title = rename_output(post, output.pk, actor, "Middle name").output_title
+    base = _result(_call(owner_client, "jrc_get_script", args))
+    assert base["markdown"].strip() == f"## {middle_title}"
+
+    latest_title = rename_output(post, output.pk, actor, "Latest name").output_title
+    saved = _result(
+        _call(
+            owner_client,
+            "jrc_save_script",
+            {
+                **args,
+                "markdown": base["markdown"].rstrip() + "\n\nNew scene",
+                "output_headings": {"0": {"output_id": output_id, "base_index": 0, "base_title": middle_title}},
+                "base_version": base["version"]["id"],
+            },
+        )
+    )
+    assert saved["markdown"].strip() == f"## {latest_title}\n\nNew scene"
+
+
 def test_shotlist_comment_tools_respect_the_keys_channel_scope(owner_client, owner):
     from apps.jrc_channels.services import create_manual_channel
     from apps.jrc_production import shotlist

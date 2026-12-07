@@ -25,6 +25,7 @@ from apps.jrc_production import shotlist
 from apps.jrc_production.services import add_content_channel, create_content, rename_output
 from apps.jrc_production.trash import trash_content, trash_output
 from apps.jrc_texts import services as texts
+from apps.jrc_texts.content import normalize_content
 from apps.jrc_texts.models import TextDocument, TextVersion
 from apps.members.models import OrgMembership, WorkspaceMembership
 from apps.workspaces.models import Workspace
@@ -841,6 +842,99 @@ def test_script_markdown_resave_keeps_a_custom_title_matching_the_output_name(ke
     current = api(key, "get", path).json()
     assert current["markdown"].strip() == markdown
     assert current["output_headings"] == heading_ids
+
+
+@pytest.mark.parametrize("reorder", [False, True])
+def test_script_markdown_preserves_each_identical_heading_title_mode(key, content, user, reorder):
+    output = content.platform_posts.get()
+    title = output.output_title
+    path = f"{content.pk}/script"
+    output_id = str(output.pk)
+    document = texts.create_document(
+        content.pk,
+        user,
+        content={
+            "type": "doc",
+            "content": [
+                {
+                    "type": "heading",
+                    "attrs": {"level": 2, "outputId": output_id, "outputLabel": label},
+                    "content": [{"type": "text", "text": title}],
+                }
+                for label in ("", title)
+            ],
+        },
+    )
+    base = api(key, "get", path).json()
+    assert base["output_headings"] == {"0": output_id, "1": output_id}
+    heading_ids = base["output_headings"]
+    if reorder:
+        heading_ids = {str(index): {"output_id": output_id, "base_index": 1 - index} for index in range(2)}
+    updated = api(
+        key,
+        "post",
+        path,
+        {
+            "markdown": f"## {title}\n\n## {title}\n\nNew scene",
+            "output_headings": heading_ids,
+            "base_version": base["version"]["id"],
+        },
+    )
+    assert updated.status_code == 201, updated.content
+    generated = rename_output(content, output.pk, user, "Later name").output_title
+    current = api(key, "get", path).json()["markdown"].strip()
+    first, second = (generated, title) if reorder else (title, generated)
+    assert current == f"## {first}\n\n## {second}\n\nNew scene"
+    assert document.versions.count() == 2
+
+
+def test_script_markdown_body_edit_retains_default_heading_after_output_rename(key, content, user):
+    output = content.platform_posts.get()
+    path = f"{content.pk}/script"
+    heading_ids = {"0": str(output.pk)}
+    response = api(key, "post", path, {"markdown": f"## {output.output_title}", "output_headings": heading_ids})
+    assert response.status_code == 201, response.content
+    base = response.json()
+
+    renamed = rename_output(content, output.pk, user, "New name")
+    response = api(
+        key,
+        "post",
+        path,
+        {
+            "markdown": base["markdown"].rstrip() + "\n\nNew scene",
+            "output_headings": heading_ids,
+            "base_version": base["version"]["id"],
+        },
+    )
+    assert response.status_code == 201, response.content
+    assert response.json()["markdown"].strip() == f"## {renamed.output_title}\n\nNew scene"
+
+
+@pytest.mark.parametrize("implicit_heading", [False, True])
+def test_script_legacy_markdown_empty_map_only_saves_when_it_removes_a_link(key, content, user, implicit_heading):
+    output = content.platform_posts.get()
+    title = output.output_title if implicit_heading else "Outline"
+    markdown = f"## {title}\n\nScene"
+    document = TextDocument.objects.create(post=content, workspace=content.workspace, kind="script")
+    normalized, text = normalize_content(markdown=markdown)
+    base = TextVersion.objects.create(
+        document=document,
+        number=1,
+        state="final",
+        content=normalized,
+        text=text,
+        created_by=user,
+        finalized_at=timezone.now(),
+        legacy_output_headings=True,
+    )
+    path = f"{content.pk}/script"
+    assert api(key, "get", path).json()["output_headings"] == ({"0": str(output.pk)} if implicit_heading else {})
+
+    response = api(key, "post", path, {"markdown": markdown, "base_version": str(base.pk), "output_headings": {}})
+    assert response.status_code == (201 if implicit_heading else 200), response.content
+    assert response.json()["output_headings"] == {}
+    assert response.json()["markdown"].strip() == markdown
 
 
 def test_shotlist_comments_respect_the_keys_channel_scope(key, content, user, workspace):

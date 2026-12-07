@@ -162,6 +162,49 @@ def _paragraphs(text):
     return content(text)["content"]
 
 
+def test_legacy_script_recovers_unambiguous_unlinked_heading_without_moving_blocks(http, post, user):
+    channel = create_manual_channel(post.workspace, "instagram", "Studio")
+    reel = add_content_channel(post, channel.pk, user, "short_form")
+    add_content_channel(post, channel.pk, user, "story")
+    add_content_channel(post, channel.pk, user, "story")
+    doc = TextDocument.objects.create(post=post, workspace=post.workspace, kind="script", format="rich")
+    original = {
+        "type": "doc",
+        "content": [
+            {"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": "Story"}]},
+            *_paragraphs("Ambiguous"),
+            {"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": "Reel"}]},
+            *_paragraphs("Original reel body"),
+            {"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": "Reel"}]},
+            *_paragraphs("Another heading with the same title"),
+        ],
+    }
+    version = TextVersion.objects.create(
+        document=doc,
+        number=1,
+        state="final",
+        content=original,
+        text=content_to_markdown(original),
+        created_by=user,
+        finalized_at=timezone.now(),
+        edited_at=timezone.now(),
+        device="test-editor",
+        legacy_output_headings=True,
+    )
+    current = http.get(url(post)).json()["shown"]["content"]
+    assert output_heading_ids(current) == {1: str(reel.pk)}
+    assert content_to_markdown(current) == version.text
+    version.refresh_from_db()
+    assert version.content == original
+
+    saved = send(http, post, "autosave", base=str(version.pk), revision=0, device="test-editor", content=original)
+    assert saved.status_code == 200, saved.content
+    assert saved.json()["saved"]["created"]
+    assert output_heading_ids(http.get(url(post)).json()["shown"]["content"]) == {}
+    version.refresh_from_db()
+    assert version.legacy_output_headings and version.content == original
+
+
 def test_output_headings_can_be_reordered_repeated_renamed_and_deleted_across_devices(http, post, user):
     channel = create_manual_channel(post.workspace, "instagram", "Studio")
     reel = add_content_channel(post, channel.pk, user, "short_form")
