@@ -1,3 +1,5 @@
+import hashlib
+import json
 from uuid import uuid4
 
 from django.core.exceptions import ValidationError
@@ -15,6 +17,15 @@ MANUAL_PLATFORMS = frozenset(
 class FormatChangeConfirmationError(Exception):
     def __init__(self, output_count):
         self.output_count = output_count
+
+
+class FormatConflictError(Exception):
+    pass
+
+
+def formats_revision(profile):
+    stored = json.dumps(profile.output_formats, sort_keys=True).encode()
+    return hashlib.sha256(stored).hexdigest()
 
 
 def _confirm_image_restriction(account, output_format, confirmed_outputs):
@@ -35,7 +46,9 @@ def _confirm_image_restriction(account, output_format, confirmed_outputs):
 
 
 @transaction.atomic
-def change_channel_format(account, action, value, *, allows_images=None, confirmed_outputs=None, name=""):
+def change_channel_format(
+    account, action, value, *, allows_images=None, confirmed_outputs=None, name="", expected_revision=None
+):
     """Serialize changes on the profile also locked by output creation; never leave it empty."""
     from apps.composer.models import PlatformPost
     from apps.composer.output_formats import (
@@ -47,6 +60,8 @@ def change_channel_format(account, action, value, *, allows_images=None, confirm
     )
 
     profile = ChannelProfile.objects.select_for_update().get(social_account=account)
+    if expected_revision is not None and expected_revision != formats_revision(profile):
+        raise FormatConflictError("Formats changed in another window. Reload the page before editing again.")
     rows = list(channel_settings(profile.social_account))
     removed = [row for row in channel_settings(profile.social_account, include_removed=True) if row.get("removed")]
     index = next((i for i, row in enumerate(rows) if row["format"] == value), None)

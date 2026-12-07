@@ -69,7 +69,8 @@ def test_page_shows_greyed_sections_that_create_the_content(http, workspace):
     html = http.get(reverse(NEW), {"client": workspace.pk, "stage": "script"}).content.decode()
     assert "jrc-content-tabs--new" in html
     for tab in TABS:
-        assert f'form="new-content-form" name="open_tab" value="{tab}"' in html
+        assert f'form="new-content-form" name="open_tab" value="{tab}" formnovalidate' in html
+    assert 'name="title" class="field field-title mt-2" required' in html
     # No simplified copies of the sections (P2-B36) on the page: the concept starts as the Description.
     assert (
         'id="new-tab-' not in html and 'id="new-content-script"' not in html and 'id="new-content-shotlist"' not in html
@@ -96,10 +97,25 @@ def test_opening_a_section_creates_the_content_and_shows_the_detail_section(http
     assert panel["X-JRC-Tab"] == "script" and b"data-new-actions" not in panel.content
 
 
-def test_a_section_needs_the_title_like_create_content(http, workspace):
+def test_a_section_can_start_a_draft_without_a_title(http, workspace):
     response = http.post(
-        reverse(CREATE), {"workspace": workspace.pk, "origin": "page", "title": " ", "open_tab": "concept"}
+        reverse(CREATE),
+        {"workspace": workspace.pk, "origin": "page", "title": " ", "open_tab": "script", "stage": "script"},
     )
+    post = Post.objects.get(workspace=workspace)
+    assert post.title == "Untitled content"
+    assert post.jrc_production.pending_creation is True
+    assert post.jrc_production.stage == "script"
+    assert response.status_code == 302 and response.url == detail(post, "?tab=script#content-tab-script")
+    panel = http.get(detail(post, "?tab=concept"), HTTP_X_JRC_TAB="1")
+    assert panel["X-JRC-Tab"] == "concept"
+    assert http.post(action("finish", post), {"tab": "concept"}).status_code == 302
+    post.jrc_production.refresh_from_db()
+    assert post.jrc_production.pending_creation is False
+
+
+def test_direct_creation_requires_a_title(http, workspace):
+    response = http.post(reverse(CREATE), {"workspace": workspace.pk, "origin": "page", "title": " "})
     assert response.status_code == 400 and "Enter a content title." in response.content.decode()
     assert not Post.objects.filter(workspace=workspace).exists()
 

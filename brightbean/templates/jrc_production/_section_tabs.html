@@ -10,7 +10,7 @@ the sections are greyed until opened; on the page each one submits the form, whi
                 {% endfor %}
             {% else %}
                 {% for tab in tabs %}
-                <button type="submit" form="new-content-form" name="open_tab" value="{{ tab }}" id="content-tab-{{ tab }}" data-tab-link="{{ tab }}" class="jrc-tab" title="Open {{ tab|capfirst }}">{{ tab }}</button>
+                <button type="submit" form="new-content-form" name="open_tab" value="{{ tab }}" formnovalidate id="content-tab-{{ tab }}" data-tab-link="{{ tab }}" class="jrc-tab" title="Open {{ tab|capfirst }}">{{ tab }}</button>
                 {% endfor %}
             {% endif %}
         </div>

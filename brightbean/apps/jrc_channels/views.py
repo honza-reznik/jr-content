@@ -2,8 +2,10 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.http import Http404
+from django.db.models import Count
+from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.template.loader import render_to_string
 from django.urls import reverse
 from django.views.decorators.http import require_http_methods, require_POST
 
@@ -14,7 +16,14 @@ from apps.workspaces.colors import PALETTE
 from .forms import AddChannelForm, ChannelColorForm, ChannelDetailsForm, WorkspaceColorForm
 from .icons import validated_icon
 from .models import ChannelProfile
-from .services import FormatChangeConfirmationError, change_channel_format, create_manual_channel, set_channel_enabled
+from .services import (
+    FormatChangeConfirmationError,
+    FormatConflictError,
+    change_channel_format,
+    create_manual_channel,
+    formats_revision,
+    set_channel_enabled,
+)
 from .tasks import schedule_website_icon
 
 
@@ -43,6 +52,38 @@ def _account(workspace_id, account_id):
     )
 
 
+def _format_fields(account):
+    from apps.composer.models import PlatformPost
+    from apps.composer.output_formats import channel_settings, formats_for
+
+    names = formats_for(account.platform)
+    settings = channel_settings(account)
+    enabled = {row["format"] for row in settings}
+    used = dict(
+        PlatformPost.all_objects.filter(social_account=account)
+        .values("output_format")
+        .annotate(n=Count("pk"))
+        .values_list("output_format", "n")
+    )
+    return {
+        "revision": formats_revision(account.jrc_channel),
+        "formats": [
+            {
+                **row,
+                "custom": "name" in row,
+                "name": row.get("name") or names[row["format"]],
+                "used": used.get(row["format"], 0),
+            }
+            for row in settings
+        ],
+        "available_formats": [
+            {"format": value, "name": name, "used": used.get(value, 0)}
+            for value, name in names.items()
+            if value not in enabled
+        ],
+    }
+
+
 def _profile(
     request,
     membership,
@@ -60,43 +101,11 @@ def _profile(
         .order_by("created_at", "id")
     )
     channels = []
+    can_manage_formats = membership.effective_permissions.get("manage_formats", False)
     for account in accounts:
-        from django.db.models import Count
-
-        from apps.composer.models import PlatformPost
-        from apps.composer.output_formats import channel_formats, channel_settings, default_allows_images, formats_for
-
-        names = formats_for(account.platform)
-        enabled_names = channel_formats(account)
-        settings = channel_settings(account)
-        enabled = {row["format"] for row in settings}
-        used = dict(
-            PlatformPost.all_objects.filter(social_account=account)
-            .values("output_format")
-            .annotate(n=Count("pk"))
-            .values_list("output_format", "n")
-        )
         channels.append(
             {
-                "formats": [
-                    {
-                        **row,
-                        "custom": "name" in row,
-                        "name": enabled_names[row["format"]],
-                        "used": used.get(row["format"], 0),
-                    }
-                    for row in settings
-                ],
-                "available_formats": [
-                    {
-                        "format": value,
-                        "name": name,
-                        "used": used.get(value, 0),
-                        "allows_images": default_allows_images(value),
-                    }
-                    for value, name in names.items()
-                    if value not in enabled
-                ],
+                **(_format_fields(account) if can_manage_formats else {}),
                 "account": account,
                 "profile": account.jrc_channel,
                 "is_editing": account.pk == editing_id,
@@ -127,7 +136,7 @@ def _profile(
             else WorkspaceColorForm(initial={"color": membership.workspace.accent_color}),
             "settings_active": "profile",
             "can_manage_channels": membership.effective_permissions.get("manage_social_accounts", False),
-            "can_manage_formats": membership.effective_permissions.get("manage_formats", False),
+            "can_manage_formats": can_manage_formats,
             "channels": channels,
             "enabled_count": sum(a.jrc_channel.is_enabled for a in accounts),
             "add_form": add_form if add_form is not None else AddChannelForm(auto_id="add-%s"),
@@ -144,17 +153,33 @@ def channel_formats(request, workspace_id, account_id):
     account = _account(workspace_id, account_id)
     action = request.POST.get("action")
     output_format = request.POST.get("format")
+    revision = request.POST.get("revision", "")
+    ajax = request.headers.get("Accept") == "application/json"
     formats_location = reverse("jrc_channels:profile", kwargs={"workspace_id": workspace_id}) + f"#formats-{account.pk}"
     try:
-        change_channel_format(
+        profile = change_channel_format(
             account,
             action,
             output_format,
-            allows_images=request.POST.get("allows_images") == "1",
+            allows_images=request.POST.get("allows_images") == "1" if "allows_images" in request.POST else None,
             confirmed_outputs=request.POST.get("confirmed_outputs"),
             name=request.POST.get("name", ""),
+            expected_revision=revision,
         )
     except FormatChangeConfirmationError as exc:
+        format_name = channel_format_name(account, output_format)
+        count = exc.output_count
+        outputs = "1 saved output" if count == 1 else f"{count} saved outputs"
+        message = (
+            f"{outputs} will keep this format."
+            if action == "remove" and is_custom_format(output_format)
+            else f"{outputs} {'has' if count == 1 else 'have'} images. Existing images will stay. "
+            "You will no longer be able to add images to these outputs."
+        )
+        title = f"Remove {format_name}?" if action == "remove" else f"Turn off images for {format_name}?"
+        confirmation = {"title": title, "message": message, "count": count}
+        if ajax:
+            return JsonResponse({"confirmation": confirmation}, status=409)
         return render(
             request,
             "jrc_channels/confirm_format_change.html",
@@ -164,15 +189,28 @@ def channel_formats(request, workspace_id, account_id):
                 "account": account,
                 "action": action,
                 "output_format": output_format,
-                "format_name": channel_format_name(account, output_format),
-                "custom_removal": action == "remove" and is_custom_format(output_format),
-                "output_count": exc.output_count,
+                "confirmation": confirmation,
                 "formats_location": formats_location,
+                "revision": revision,
             },
         )
+    except FormatConflictError as exc:
+        if ajax:
+            return JsonResponse({"error": str(exc), "reload": True}, status=409)
+        messages.error(request, str(exc))
     except ValidationError as exc:
-        messages.error(request, " ".join(exc.messages))
+        error = " ".join(exc.messages)
+        if ajax:
+            return JsonResponse({"error": error}, status=400)
+        messages.error(request, error)
     else:
+        if ajax:
+            account.jrc_channel = profile
+            channel = {"account": account, **_format_fields(account)}
+            html = render_to_string(
+                "jrc_channels/format_fields.html", {"channel": channel, "workspace": membership.workspace}, request
+            )
+            return JsonResponse({"html": html})
         messages.success(request, "Channel formats saved.")
     return redirect(formats_location)
 

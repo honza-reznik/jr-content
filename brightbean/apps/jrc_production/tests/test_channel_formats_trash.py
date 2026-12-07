@@ -15,7 +15,7 @@ from django.utils import timezone
 
 from apps.composer.models import PlatformPost, Post
 from apps.composer.output_formats import channel_allows_images, channel_default, channel_formats
-from apps.jrc_channels.services import change_channel_format, create_manual_channel
+from apps.jrc_channels.services import change_channel_format, create_manual_channel, formats_revision
 from apps.jrc_production.services import add_content_channel, addable_outputs, create_content, remove_content_channel
 from apps.jrc_production.trash import manage_output_trash, manage_trash, trash_content, trash_output
 from apps.jrc_texts import services as texts
@@ -77,7 +77,7 @@ def test_settings_and_creation_ui_use_channel(client, channel, workspace, user, 
     change_channel_format(channel, "remove", "short_form")
     client.force_login(user)
     response = client.get(reverse("jrc_channels:profile", args=[workspace.pk]))
-    assert b"used by 1 outputs" in response.content
+    assert b"Reel (1 existing output)" in response.content
     assert b"Content type" in response.content and b"Video + images" in response.content
     assert b"Allows images" not in response.content
     calendar = client.get(reverse("calendar:calendar", args=[workspace.pk]), {"mode": "list", "tab": "drafts"})
@@ -115,7 +115,7 @@ def test_format_change_requires_current_count_of_outputs_with_images(client, cha
     new_output("No images")
     client.force_login(user)
     url = reverse("jrc_channels:formats", args=[workspace.pk, channel.pk])
-    data = {"action": action, "format": "post"}
+    data = {"action": action, "format": "post", "revision": formats_revision(channel.jrc_channel)}
     response = client.post(url, data)
     assert b"1 saved output has images" in response.content
     assert b"Existing images will stay" in response.content
@@ -350,7 +350,12 @@ def test_channel_api_uses_configuration(client, workspace, user, org_owner, chan
 def test_formats_endpoint_permissions(client, workspace, channel, user, django_user_model):
     url = reverse("jrc_channels:formats", args=[workspace.pk, channel.pk])
     client.force_login(user)
-    assert client.post(url, {"action": "default", "format": "post"}).status_code == 302
+    assert (
+        client.post(
+            url, {"action": "default", "format": "post", "revision": formats_revision(channel.jrc_channel)}
+        ).status_code
+        == 302
+    )
     channel.refresh_from_db()
     assert channel_default(channel) == "post"
     membership = WorkspaceMembership.objects.get(workspace=workspace, user=user)
@@ -362,6 +367,72 @@ def test_formats_endpoint_permissions(client, workspace, channel, user, django_u
     )
     client.force_login(outsider)
     assert client.post(url, {"action": "remove", "format": "post"}).status_code == 404
+
+
+def test_format_autosave_rejects_another_windows_stale_revision(client, workspace, channel, user):
+    profile_url = reverse("jrc_channels:profile", args=[workspace.pk])
+    url = reverse("jrc_channels:formats", args=[workspace.pk, channel.pk])
+    client.force_login(user)
+    original = formats_revision(channel.jrc_channel)
+    headers = {"Accept": "application/json"}
+    response = client.get(profile_url)
+    assert f'name="revision" value="{original}"'.encode() in response.content
+
+    data = {"action": "add_custom", "name": "Live <Q&A>", "revision": original}
+    response = client.post(url, data, headers=headers)
+    assert response.status_code == 200
+    channel.refresh_from_db()
+    current = formats_revision(channel.jrc_channel)
+    assert f'name="revision" value="{current}"' in response.json()["html"]
+    assert "Live &lt;Q&amp;A&gt;" in response.json()["html"]
+
+    custom = next(key for key in channel_formats(channel) if key.startswith("custom_"))
+    rename = {"action": "rename_custom", "format": custom, "name": "Interview", "revision": current}
+    response = client.post(url, rename, headers=headers)
+    assert response.status_code == 200
+    for data in ({**rename, "name": "Stale edit"}, {"action": "remove", "format": custom}):
+        response = client.post(url, data, headers=headers)
+        assert response.status_code == 409 and response.json()["reload"] is True
+    channel.refresh_from_db()
+    assert channel_formats(channel)[custom] == "Interview"
+
+    response = client.post(
+        url, {**rename, "name": "Reel", "revision": formats_revision(channel.jrc_channel)}, headers=headers
+    )
+    assert response.status_code == 400
+    assert "already has a format with that name" in response.json()["error"]
+
+
+def test_format_autosave_does_not_apply_stale_confirmation(client, workspace, channel, user):
+    output = create_content(workspace, "With photos", user, social_account_ids=[f"{channel.pk}:post"])
+    ContentItem.objects.create(platform_post=output.platform_posts.get(), kind=ContentItem.Kind.IMAGE)
+    client.force_login(user)
+    url = reverse("jrc_channels:formats", args=[workspace.pk, channel.pk])
+    headers = {"Accept": "application/json"}
+    revision = formats_revision(channel.jrc_channel)
+    restriction = {"action": "images", "format": "post", "allows_images": "0", "revision": revision}
+
+    response = client.post(url, restriction, headers=headers)
+    assert response.status_code == 409
+    assert response.json()["confirmation"]["count"] == 1
+    assert (
+        client.post(url, {"action": "default", "format": "post", "revision": revision}, headers=headers).status_code
+        == 200
+    )
+    response = client.post(url, {**restriction, "confirmed_outputs": "1"}, headers=headers)
+    assert response.status_code == 409 and response.json()["reload"] is True
+
+    channel.refresh_from_db()
+    assert channel_default(channel) == "post"
+    assert channel_allows_images(channel, "post")
+    response = client.post(
+        url,
+        {**restriction, "confirmed_outputs": "1", "revision": formats_revision(channel.jrc_channel)},
+        headers=headers,
+    )
+    assert response.status_code == 200
+    channel.refresh_from_db()
+    assert not channel_allows_images(channel, "post")
 
 
 @pytest.mark.parametrize("retry", [False, True])
