@@ -636,17 +636,16 @@ def test_new_channel_caption_respects_the_channel_character_limit(client, worksp
     assert not TextDocument.objects.filter(platform_post=copy).exists()
 
 
-def test_new_channel_copy_is_refused_once_content_left_drafting(client, workspace, user, content):
-    post, variant, instagram = content
+def test_new_channel_copy_keeps_the_existing_outputs_approval(client, workspace, user, content):
+    post, variant, _instagram = content
     PlatformPost.objects.filter(pk=variant.pk).update(status=PlatformPost.Status.APPROVED)
     linkedin = create_manual_channel(workspace, "linkedin_personal", "Ella LinkedIn")
     client.force_login(user)
 
     response = client.post(_detail(post), {"action": "add_channel", "channel": str(linkedin.pk)})
 
-    assert response.status_code == 200
-    assert "back to Editing" in response.context["channel_error"]
-    assert not PlatformPost.objects.filter(post=post, social_account=linkedin).exists()
+    assert response.status_code == 302
+    assert post.platform_posts.get(social_account=linkedin).status == PlatformPost.Status.DRAFT
     variant.refresh_from_db()
     assert variant.status == PlatformPost.Status.APPROVED
 

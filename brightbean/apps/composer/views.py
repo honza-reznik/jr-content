@@ -1214,7 +1214,8 @@ def _capture_proposed_publish_at(request, post, workspace, form, *, clear_when_b
     scoped_ids = _scoped_platform_post_ids(request, post)
     if scoped_ids is not None:
         outputs = outputs.filter(pk__in=scoped_ids)
-    stored = min((value for value in outputs.values_list("proposed_publish_at", flat=True) if value), default=None)
+    dated_outputs = list(outputs.filter(proposed_publish_at__isnull=False).select_related("post"))
+    stored = min((output.proposed_publish_at for output in dated_outputs), default=None)
     # The datetime-local field contains only the workspace's wall-clock value
     # to minute precision. It has no way to distinguish the two occurrences
     # of an ambiguous time during the autumn DST change, so compare in the
@@ -1231,6 +1232,8 @@ def _capture_proposed_publish_at(request, post, workspace, form, *, clear_when_b
         return
     if not can_change_dates(request.workspace_membership, post):
         raise PermissionDenied("You cannot change this publication date.")
+    for output in dated_outputs:
+        require_output_date_change(request.workspace_membership, output, proposed)
     outputs.update(proposed_publish_at=proposed, updated_at=timezone.now())
 
 

@@ -178,8 +178,8 @@ class ProposedPublishAtSaveTests(TestCase):
         )
 
     def test_unchanged_panel_keeps_the_outputs_own_dates(self):
-        # P2-B42: the panel is pre-filled with the shared proposal. Saving it untouched must not
-        # clear a date moved for one output alone (e.g. Instagram dragged to Friday in the calendar).
+        # The panel is pre-filled with the output's proposal. Saving it untouched
+        # keeps a date moved for the output and preserves the legacy target date.
         self.ws.approval_workflow_mode = "optional"
         self.ws.save(update_fields=["approval_workflow_mode"])
         for action in ("save_draft", "submit_for_approval"):

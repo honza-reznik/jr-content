@@ -103,7 +103,7 @@ _rules(
 # comment. They check action, author, draft owner, workflow stage and role.
 _rules(
     "jrc_production",
-    "create move content_detail rename proposed_date shotlist_action mark_published approval_decision "
+    "create move content_detail rename shotlist_action mark_published approval_decision "
     "channels caption_autosave save_board_preset finish_new_content discard_new_content",
     domain="service",
 )

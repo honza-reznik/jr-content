@@ -753,7 +753,8 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
                     to_attr="thumbnail_previews",
                 )
             )
-            .order_by("-post__scheduled_at", "-post__created_at")
+            .annotate(effective_at=calendar_output_date_expression())
+            .order_by(F("effective_at").desc(nulls_last=True), "-post__created_at")
         )
         platform_posts = _apply_pp_publish_filters(platform_posts, request)
         return {**base_ctx, "platform_posts": platform_posts[:200]}
@@ -786,6 +787,11 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
         pp_match = pp_match.none()
     if channels:
         pp_match = pp_match.filter(social_account_id__in=channels)
+    first_approval_date = (
+        pp_match.annotate(effective_at=calendar_output_date_expression())
+        .order_by(F("effective_at").asc(nulls_last=True))
+        .values("effective_at")[:1]
+    )
 
     posts_qs = (
         Post.objects.for_workspace(workspace.id)
@@ -793,7 +799,8 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
         .filter(Exists(pp_match))
         .select_related("author")
         .prefetch_related("platform_posts__social_account", "media_attachments__media_asset", "versions")
-        .order_by("scheduled_at", "-created_at")
+        .alias(first_approval_date=Subquery(first_approval_date))
+        .order_by(F("first_approval_date").asc(nulls_last=True), "-created_at")
     )
     # Tag is a Post-level attribute (can't cross child rows) — apply it directly.
     tag = request.GET.get("tag")
