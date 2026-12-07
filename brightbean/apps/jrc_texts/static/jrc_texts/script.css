@@ -90,7 +90,11 @@
 .script-sections { margin: 0 0 1rem; padding: .75rem 1rem; border: 1px dashed #d6d3d1; border-radius: .75rem; background: #fafaf9; }
 .script-sections-help { margin: 0 0 .5rem; font-size: .875rem; color: #57534e; }
 .script-sections-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
-#script-panel .script-sections-actions button:disabled { opacity: 1; color: #047857; border-color: #a7f3d0; background: #ecfdf5; }
+#script-sections { padding: .5rem; }
+#script-sections-menu { margin-top: .5rem; }
+#script-section-add { margin: .5rem 0; }
+#script-sections .script-sections-actions[hidden] { display: none; }
+#script-sections .script-sections-actions button { min-width: 0; overflow-wrap: anywhere; text-align: left; }
 
 /* P2-B16: shared version conversation, including captions on narrow screens. */
 .version-comments { margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid #e7e5e4; min-width: 0; }

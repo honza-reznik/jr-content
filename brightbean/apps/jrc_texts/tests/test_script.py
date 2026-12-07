@@ -11,6 +11,9 @@ from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.composer.models import Post
+from apps.jrc_channels.services import create_manual_channel
+from apps.jrc_production.services import add_content_channel, rename_output
+from apps.jrc_texts.content import content_to_markdown, output_heading_ids
 from apps.jrc_texts.models import TextDocument, TextVersion
 from apps.members.models import WorkspaceMembership
 from apps.workspaces.models import Workspace
@@ -107,6 +110,167 @@ def test_noop_autosave_does_not_add_version(http, post):
     result = autosave(http, post, "Same text").json()
     assert result["saved"]["changed"] is False
     assert len(result["versions"]) == 1
+
+
+def _output_heading(output, title, *, generated=False):
+    attrs = {"level": 2, "outputId": str(output.pk)}
+    if generated:
+        attrs["outputLabel"] = output.output_title
+    return {"type": "heading", "attrs": attrs, "content": [{"type": "text", "text": title}]}
+
+
+def test_legacy_script_is_projected_in_place_and_history_keeps_original_blocks(http, post, user):
+    channel = create_manual_channel(post.workspace, "instagram", "Studio")
+    reel = add_content_channel(post, channel.pk, user, "short_form")
+    story = add_content_channel(post, channel.pk, user, "story")
+    doc = TextDocument.objects.create(post=post, workspace=post.workspace, kind="script", format="rich")
+    old_title = story.output_title
+    original = {
+        "type": "doc",
+        "content": [
+            *_paragraphs("Introduction"),
+            _output_heading(story, old_title),
+            {"type": "paragraph", "content": [{"type": "text", "text": "Stage note", "marks": [{"type": "bold"}]}]},
+            _output_heading(reel, reel.output_title),
+            *_paragraphs("Reel text"),
+        ],
+    }
+    legacy = TextVersion.objects.create(
+        document=doc,
+        number=1,
+        state="final",
+        content=original,
+        text=content_to_markdown(original),
+        created_by=user,
+        finalized_at=timezone.now(),
+        device="legacy-browser",
+    )
+    rename_output(post, story.pk, user, "Opening")
+    story.refresh_from_db()
+    current = http.get(url(post)).json()["shown"]["content"]
+    assert output_heading_ids(current) == {0: str(story.pk), 1: str(reel.pk)}
+    assert current["content"][1]["content"][0]["text"] == story.output_title
+    assert current["content"][1]["attrs"]["outputLabel"] == story.output_title
+    for index in (0, 2, 4):
+        assert current["content"][index] == original["content"][index]
+    legacy.refresh_from_db()
+    assert legacy.content == original
+    assert http.get(url(post), {"version": legacy.pk}).json()["shown"]["content"] == original
+
+
+def _paragraphs(text):
+    return content(text)["content"]
+
+
+def test_legacy_script_recovers_unambiguous_unlinked_heading_without_moving_blocks(http, post, user):
+    channel = create_manual_channel(post.workspace, "instagram", "Studio")
+    reel = add_content_channel(post, channel.pk, user, "short_form")
+    add_content_channel(post, channel.pk, user, "story")
+    add_content_channel(post, channel.pk, user, "story")
+    doc = TextDocument.objects.create(post=post, workspace=post.workspace, kind="script", format="rich")
+    original = {
+        "type": "doc",
+        "content": [
+            {"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": "Story"}]},
+            *_paragraphs("Ambiguous"),
+            {"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": "Reel"}]},
+            *_paragraphs("Original reel body"),
+            {"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": "Reel"}]},
+            *_paragraphs("Another heading with the same title"),
+        ],
+    }
+    version = TextVersion.objects.create(
+        document=doc,
+        number=1,
+        state="final",
+        content=original,
+        text=content_to_markdown(original),
+        created_by=user,
+        finalized_at=timezone.now(),
+        edited_at=timezone.now(),
+        device="test-editor",
+        legacy_output_headings=True,
+    )
+    current = http.get(url(post)).json()["shown"]["content"]
+    assert output_heading_ids(current) == {1: str(reel.pk)}
+    assert content_to_markdown(current) == version.text
+    version.refresh_from_db()
+    assert version.content == original
+
+    saved = send(http, post, "autosave", base=str(version.pk), revision=0, device="test-editor", content=original)
+    assert saved.status_code == 200, saved.content
+    assert saved.json()["saved"]["created"]
+    assert output_heading_ids(http.get(url(post)).json()["shown"]["content"]) == {}
+    version.refresh_from_db()
+    assert version.legacy_output_headings and version.content == original
+
+
+def test_output_headings_can_be_reordered_repeated_renamed_and_deleted_across_devices(http, post, user):
+    channel = create_manual_channel(post.workspace, "instagram", "Studio")
+    reel = add_content_channel(post, channel.pk, user, "short_form")
+    story = add_content_channel(post, channel.pk, user, "story")
+
+    def save(blocks, device, base=None):
+        response = send(
+            http,
+            post,
+            "autosave",
+            base=base["id"] if base else None,
+            revision=base["revision"] if base else 0,
+            device=device,
+            content={"type": "doc", "content": blocks},
+        )
+        assert response.status_code == 200, response.content
+        return response.json()
+
+    base = save(
+        [
+            _output_heading(reel, reel.output_title, generated=True),
+            _output_heading(story, story.output_title, generated=True),
+        ],
+        "initial-browser",
+    )["saved"]["version"]
+    deleted = save(_paragraphs("A copy without headings"), "second-browser", base)["saved"]["version"]
+    edited = save(
+        [
+            _output_heading(story, story.output_title, generated=True),
+            *_paragraphs("Story body"),
+            _output_heading(reel, "Custom title", generated=True),
+            *_paragraphs("Reel body"),
+            _output_heading(reel, reel.output_title, generated=True),
+        ],
+        "first-browser",
+        base,
+    )
+    assert edited["saved"]["concurrent"]["number"] == deleted["number"]
+    assert TextVersion.objects.get(pk=deleted["id"]).content == content("A copy without headings")
+    assert output_heading_ids(edited["shown"]["content"]) == {0: str(story.pk), 1: str(reel.pk), 2: str(reel.pk)}
+
+    rename_output(post, reel.pk, user, "New output name")
+    reel.refresh_from_db()
+    latest = http.get(url(post)).json()["shown"]["content"]["content"]
+    assert latest[2]["content"][0]["text"] == "Custom title"
+    assert latest[4]["content"][0]["text"] == reel.output_title
+    saved = save(_paragraphs("Keep only the text"), "third-browser", edited["saved"]["version"])
+    assert saved["shown"]["content"] == content("Keep only the text")
+    assert http.get(url(post)).json()["shown"]["content"] == content("Keep only the text")
+
+
+def test_output_heading_cannot_link_to_another_posts_output(http, post, user):
+    other = Post.objects.create(workspace=post.workspace, author=user, title="Another post")
+    channel = create_manual_channel(post.workspace, "instagram", "Studio")
+    reel = add_content_channel(other, channel.pk, user, "short_form")
+    response = send(
+        http,
+        post,
+        "autosave",
+        base=None,
+        revision=0,
+        device="test-browser",
+        content={"type": "doc", "content": [_output_heading(reel, reel.output_title, generated=True)]},
+    )
+    assert response.status_code == 400
+    assert not TextDocument.objects.filter(post=post).exists()
 
 
 def test_comparison_is_read_only_and_rejects_other_posts(http, post, workspace):

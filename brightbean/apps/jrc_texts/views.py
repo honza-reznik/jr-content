@@ -57,6 +57,8 @@ def _snapshot(
         "shown": None,
         "custom_colors": services.workspace_text_colors(post.workspace_id),
     }
+    if kind == TextDocument.Kind.SCRIPT:
+        result["output_choices"] = services.script_output_sections(post)
     document = TextDocument.objects.filter(post=post, kind=kind, platform_post=platform_post).first()
     if document is None:
         if selected or compare_old or compare_new:
@@ -77,6 +79,8 @@ def _snapshot(
         result["latest"] = str(versions[0].pk)
         shown = get_object_or_404(document.versions.filter(state="final"), pk=selected) if selected else versions[0]
         result["shown"] = _version(shown, content=True)
+        if kind == TextDocument.Kind.SCRIPT and not selected:
+            result["shown"]["content"] = services.project_script(shown, result["output_choices"])
         if compare_old or compare_new:
             old = get_object_or_404(
                 document.versions.filter(state="final").select_related("created_by", "label"), pk=compare_old

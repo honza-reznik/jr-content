@@ -447,21 +447,21 @@ def test_first_output_takes_the_shotlist_written_before_it(workspace, user, inst
 
 
 def test_script_lists_every_output_by_id_even_a_single_one(client, two_outputs, user, workspace, youtube):
-    import json
-    import re
-
     post, video, shorts = two_outputs
     client.force_login(user)
     extra = add_content_channel(post, youtube.pk, user, "short_form")
-    html = _tab(client, post, "script").content.decode()
-    data = re.search(r'<script id="script-output-data" type="application/json">(.*?)</script>', html).group(1)
-    assert [(row["id"], row["label"]) for row in json.loads(data)] == [
+    html = _tab(client, post, "script").content
+    assert b'id="script-sections-toggle"' in html
+    state = client.get(reverse("jrc_texts:script", args=[workspace.pk, post.pk])).json()
+    assert state["shown"] is None
+    assert [(row["id"], row["label"]) for row in state["output_choices"]] == [
         (str(video.pk), "YouTube · Video · Ella YT"),
         (str(shorts.pk), "YouTube · Shorts 1 · Ella YT"),
         (str(extra.pk), "YouTube · Shorts 2 · Ella YT"),
     ]
     single = create_content(workspace, "One format", user, social_account_ids=[youtube.pk])
-    assert str(single.platform_posts.get().pk) in _tab(client, single, "script").content.decode()
+    single_state = client.get(reverse("jrc_texts:script", args=[workspace.pk, single.pk])).json()
+    assert [row["id"] for row in single_state["output_choices"]] == [str(single.platform_posts.get().pk)]
 
 
 # ---------------------------------------------------------------------------

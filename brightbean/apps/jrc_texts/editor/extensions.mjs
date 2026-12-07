@@ -69,9 +69,21 @@ const OutputHeading = Extension.create({
       attributes: {
         outputId: {
           default: null,
+          keepOnSplit: false,
+          parseHTML: element => {
+            const id = element.getAttribute('data-output-heading')
+            return validOutputID(id) ? id : null
+          },
           renderHTML: attrs => validOutputID(attrs.outputId)
-            ? { id: `script-output-${attrs.outputId}`, 'data-output-heading': attrs.outputId, contenteditable: 'false', tabindex: '-1' }
+            ? { 'data-output-heading': attrs.outputId, tabindex: '-1' }
             : {},
+        },
+        outputLabel: {
+          default: null,
+          keepOnSplit: false,
+          parseHTML: element => element.getAttribute('data-output-label'),
+          renderHTML: attrs => validOutputID(attrs.outputId) && attrs.outputLabel != null
+            ? { 'data-output-label': attrs.outputLabel } : {},
         },
       },
     }]

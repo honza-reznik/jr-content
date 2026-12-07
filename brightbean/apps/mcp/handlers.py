@@ -332,6 +332,7 @@ def _save_script(args: dict, context: dict[str, Any], kind: str = "script") -> d
 
     from apps.api.routers.content import _script_response
     from apps.jrc_texts import services as text_services
+    from apps.jrc_texts.content import OutputHeadingReference
     from apps.jrc_texts.models import TextDocument, TextVersion
 
     _content_write_key(context)
@@ -339,7 +340,14 @@ def _save_script(args: dict, context: dict[str, Any], kind: str = "script") -> d
     _content_editable(post, context)
     base_id = _parse_uuid(args["base_version"], "base_version") if args.get("base_version") else None
     output_headings = (
-        {int(index): _parse_uuid(output_id, "output_headings") for index, output_id in args["output_headings"].items()}
+        {
+            int(index): OutputHeadingReference(
+                str(_parse_uuid(heading["output_id"], "output_id")), heading["base_index"], heading.get("base_title")
+            )
+            if isinstance(heading, dict)
+            else _parse_uuid(heading, "output_headings")
+            for index, heading in args["output_headings"].items()
+        }
         if "output_headings" in args
         else None
     )
@@ -582,9 +590,25 @@ def _register_content_tools() -> None:
                     "output_headings": {
                         "type": "object",
                         "propertyNames": {"pattern": "^(0|[1-9][0-9]{0,6})$"},
-                        "additionalProperties": {"type": "string", "format": "uuid"},
+                        "additionalProperties": {
+                            "oneOf": [
+                                {"type": "string", "format": "uuid"},
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "output_id": {"type": "string", "format": "uuid"},
+                                        "base_index": {"type": "integer", "minimum": 0},
+                                        "base_title": {"type": ["string", "null"], "maxLength": 1000000},
+                                    },
+                                    "required": ["output_id", "base_index"],
+                                    "additionalProperties": False,
+                                },
+                            ],
+                        },
                         "description": "Mapa indexu nadpisu první úrovně struktury dokumentu (od 0) na ID výstupu. "
-                        "Při přesunu sekce přesuň i její ID. Povinné při změně scénáře s výstupy.",
+                        "Při přesunu stejných nadpisů pošli output_id a base_index z výchozí verze. "
+                        "Volitelný base_title je text nadpisu při načtení výchozí verze. "
+                        "Při odstranění všech vazeb pošli prázdnou mapu.",
                     },
                     "base_version": {
                         "type": ["string", "null"],

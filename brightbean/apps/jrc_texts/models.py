@@ -94,6 +94,8 @@ class TextVersion(models.Model):
     # (``services.AMEND_WINDOW``); versions saved any other way have no device and stay closed.
     device = models.CharField(max_length=64, blank=True, default="")
     edited_at = models.DateTimeField(null=True, blank=True)
+    # Versions saved before free headings can still have implicit format sections.
+    legacy_output_headings = models.BooleanField(default=False)
 
     trashed_at = models.DateTimeField(null=True, blank=True, db_index=True)
     objects = ActiveTextVersions()
