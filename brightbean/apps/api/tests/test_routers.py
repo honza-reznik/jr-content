@@ -834,3 +834,55 @@ class TestProposedPublishAt:
         assert outputs[str(first.pk)]["publication_state"] == "no_date"
         assert outputs[str(second.pk)]["publication_state"] == "proposed"
         assert outputs[str(second.pk)]["publication_at"] == self._WHEN
+
+
+@pytest.mark.django_db
+def test_patch_reschedules_only_the_selected_output_unless_explicitly_bulk(
+    client_with_token, social_account, workspace, user
+):
+    from apps.calendar.models import Queue, QueueEntry
+    from apps.composer.services import add_platform_post
+
+    post = Post.objects.create(workspace=workspace, author=user)
+    first, second, draft = [add_platform_post(post, social_account) for _ in range(3)]
+    initial = timezone.now() + timedelta(days=2)
+    later = initial + timedelta(days=1)
+    for output, date in ((first, initial), (second, later)):
+        output.status = PlatformPost.Status.SCHEDULED
+        output.scheduled_at = output.manual_schedule_for = date
+        output.manual_schedule_recorded_at = timezone.now()
+        output.save()
+    queue = Queue.objects.create(workspace=workspace, social_account=social_account, name="Test queue")
+    entry = QueueEntry.objects.create(queue=queue, post=post, platform_post=first, assigned_slot_datetime=initial)
+    draft.status = PlatformPost.Status.PENDING_REVIEW
+    draft.proposed_publish_at = later
+    draft.save()
+
+    new = later + timedelta(days=1)
+    url = f"/api/v1/posts/{post.pk}"
+
+    def patch(**fields):
+        return client_with_token.patch(url, data=json.dumps(fields), content_type="application/json")
+
+    assert patch(scheduled_at=new.isoformat()).status_code == 422
+    assert patch(scheduled_at=new.isoformat(), output_id=str(draft.pk)).status_code == 409
+    first.refresh_from_db()
+    second.refresh_from_db()
+    assert first.scheduled_at == first.manual_schedule_for == initial
+    assert second.scheduled_at == second.manual_schedule_for == later
+
+    response = patch(scheduled_at=new.isoformat(), output_id=str(first.pk))
+    assert response.status_code == 200, response.content
+    for row in (post, first, second, entry):
+        row.refresh_from_db()
+    assert first.scheduled_at == entry.assigned_slot_datetime == new
+    assert first.manual_schedule_for is None
+    assert post.scheduled_at == second.scheduled_at == second.manual_schedule_for == later
+
+    assert patch(scheduled_at=new.isoformat(), output_id=str(first.pk), reschedule_all=True).status_code == 422
+    response = patch(scheduled_at=new.isoformat(), reschedule_all=True)
+    assert response.status_code == 200, response.content
+    second.refresh_from_db()
+    draft.refresh_from_db()
+    assert second.scheduled_at == new and second.manual_schedule_for is None
+    assert draft.proposed_publish_at == later and draft.scheduled_at is None

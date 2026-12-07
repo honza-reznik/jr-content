@@ -10,7 +10,7 @@ from apps.approvals.models import ApprovalAction
 from apps.composer.managers import is_pending_content
 from apps.members.permissions import client_approval_required, decides_for_client, review_available
 
-from .detail_navigation import selected_output, tab_query
+from .detail_navigation import channel_enabled, selected_output, tab_query
 from .output_dates import output_date
 from .services import (
     approval_revisions,
@@ -172,6 +172,7 @@ def _output_panel(post, user, membership, output, return_to, thumbnail, revision
         "caption": caption,
         "caption_url": tab_query("caption", output=output.pk, return_to=return_to),
         "content_url": tab_query("content", output=output.pk, return_to=return_to),
+        "channel_disabled": not channel_enabled(output.social_account),
         "thumbnail": thumbnail if output.is_manual_output else None,
         "revision": revision,
         "status_text": status_text(post, membership, statuses),

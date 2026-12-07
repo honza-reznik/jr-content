@@ -34,6 +34,7 @@ from apps.members.permissions import (
     review_available,
 )
 
+from .detail_navigation import channel_enabled
 from .models import ContentRename, ManualPublication, PipelineStage, PostProduction, ProductionStage, StageChange
 
 _STATUS_TO_STAGE = {
@@ -1052,6 +1053,7 @@ def may_resubmit_output(output, membership):
 
     return (
         output.status in {"draft", "changes_requested", "rejected"}
+        and channel_enabled(output.social_account)
         and membership.workspace_role != "viewer"
         and review_available(membership.workspace)
         and membership.effective_permissions.get("move_stage", False)

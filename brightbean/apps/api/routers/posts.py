@@ -40,6 +40,7 @@ from apps.api.schemas import (
     ScheduleRequest,
     UpdatePostRequest,
 )
+from apps.calendar.drag import change_output_dates
 from apps.composer.managers import pending_content, prefetch_labeled_outputs
 from apps.composer.models import PlatformPost, Post
 from apps.composer.services import (
@@ -362,10 +363,16 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
         raise _reject_unversioned_caption(post.id)
 
     changes_proposal = "proposed_publish_at" in payload.model_fields_set
+    changes_schedule = payload.scheduled_at is not None
     proposal_only = changes_proposal and payload.model_fields_set <= {"proposed_publish_at", "output_id"}
-    if payload.output_id is not None and not changes_proposal:
-        raise HttpError(422, "Send proposed_publish_at with output_id.")
-    if not post.is_editable and not proposal_only:
+    schedule_only = changes_schedule and payload.model_fields_set <= {"scheduled_at", "output_id", "reschedule_all"}
+    if changes_proposal and changes_schedule:
+        raise HttpError(422, "Send either proposed_publish_at or scheduled_at.")
+    if payload.output_id is not None and not (changes_proposal or changes_schedule):
+        raise HttpError(422, "Send proposed_publish_at or scheduled_at with output_id.")
+    if payload.reschedule_all and (not changes_schedule or payload.output_id is not None):
+        raise HttpError(422, "Send scheduled_at without output_id when using reschedule_all.")
+    if not post.is_editable and not (proposal_only or schedule_only):
         raise HttpError(409, f"Post is not editable in status {post.status}.")
 
     # ---- Validate-everything-first.
@@ -407,32 +414,35 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
     from apps.approvals.edits import return_edited_to_review, review_return_notice, reviewed_content
 
     with transaction.atomic():
-        if proposal_only:
+        if proposal_only or schedule_only:
             lock_copies([post.pk])
             before = None
         else:
             before = reviewed_content(post)
-        if payload.scheduled_at is not None or changes_proposal:
+        if changes_schedule or changes_proposal:
             post = _get_workspace_post(request, post_id, for_write=True)
-        if payload.scheduled_at is not None:
-            has_schedule = bool(post.scheduled_at) or any(
-                pp.status == PlatformPost.Status.SCHEDULED or pp.scheduled_at for pp in post.platform_posts.all()
-            )
-            if has_schedule:
-                # A key with an edit scope alone cannot re-time a publisher job.
-                _require_schedule(request)
-            _require_date_change(request, post, output=has_schedule)
-        if changes_proposal:
-            _require_date_change(request, post)
-            outputs = post.platform_posts.all()
+            outputs = list(post.platform_posts.all())
             if payload.output_id is not None:
-                outputs = outputs.filter(pk=payload.output_id)
-            selected = list(outputs[:2])
-            if len(selected) != 1:
-                if payload.output_id is not None:
+                outputs = [output for output in outputs if output.pk == payload.output_id]
+                if not outputs:
                     raise HttpError(404, "Output not found.")
+        if changes_schedule:
+            scheduled = [output for output in outputs if output.status == PlatformPost.Status.SCHEDULED]
+            if not scheduled and (payload.output_id is not None or payload.reschedule_all):
+                raise HttpError(409, "No selected output is scheduled.")
+            if len(scheduled) > 1 and not payload.reschedule_all:
+                raise HttpError(422, "Choose one scheduled output or send reschedule_all to re-time all of them.")
+            if scheduled:
+                _require_schedule(request)
+            _require_date_change(request, post, output=bool(scheduled))
+            change_output_dates(
+                [output for output in scheduled if output.scheduled_at != payload.scheduled_at], payload.scheduled_at
+            )
+        if changes_proposal:
+            _require_date_change(request, post, output=True)
+            if len(outputs) != 1:
                 raise HttpError(422, "Choose one output for this proposed publication date.")
-            output = selected[0]
+            output = outputs[0]
             if not output.is_reschedulable or output.scheduled_at or output.status == PlatformPost.Status.SCHEDULED:
                 raise HttpError(409, "This output cannot change its proposed date in its current state.")
             if output.proposed_publish_at != payload.proposed_publish_at:
@@ -454,20 +464,6 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
             update_fields.append("internal_notes")
         if changes_proposal:
             update_fields.append("updated_at")
-        if payload.scheduled_at is not None:
-            # Re-time any currently-scheduled child. Drafts are unaffected.
-            # ``QuerySet.update()`` bypasses ``auto_now``, so we include
-            # ``updated_at=timezone.now()`` explicitly. Otherwise each
-            # child's ``updated_at`` would freeze at its creation time
-            # despite an effective state change.
-            from django.utils import timezone as _tz
-
-            scheduled_children = post.platform_posts.filter(status="scheduled")
-            scheduled_children.exclude(scheduled_at=payload.scheduled_at).update(
-                scheduled_at=payload.scheduled_at, manual_schedule_for=None, updated_at=_tz.now()
-            )
-            post.scheduled_at = payload.scheduled_at
-            update_fields.append("scheduled_at")
         if payload.media_asset_ids is not None:
             # Replace the attachment set in order. Validated above, so
             # the only remaining failure modes are DB-level — the atomic

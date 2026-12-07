@@ -10,6 +10,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import User
+from apps.calendar.drag import date_revision
 from apps.calendar.models import QueueEntry
 from apps.calendar.services import create_default_queue_and_slots
 from apps.composer.models import PlatformPost, Post
@@ -802,14 +803,21 @@ def test_date_grant_is_checked_by_detail_calendar_publish_and_rest(organization,
     old = (timezone.now() + timedelta(days=4)).replace(second=0, microsecond=0)
     new = old + timedelta(days=1)
     post = Post.objects.create(workspace=workspace, author=manager_user, title="Scheduled", scheduled_at=old)
-    draft = Post.objects.create(workspace=workspace, author=manager_user, title="Proposal", proposed_publish_at=old)
+    draft = Post.objects.create(workspace=workspace, author=manager_user, title="Proposal")
     channel = create_manual_channel(workspace, "instagram", "Instagram")
     output = PlatformPost.objects.create(post=post, social_account=channel, status="scheduled", scheduled_at=old)
+    proposed = PlatformPost.objects.create(post=draft, social_account=channel, proposed_publish_at=old)
     api = _api(workspace, [channel], manager_user)
-    header = reverse("jrc_production:proposed_date", args=[workspace.pk, draft.pk])
+    header = reverse("jrc_production:content_detail", args=[workspace.pk, draft.pk])
     publish = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk]) + "?tab=publish"
     calendar = reverse("calendar:reschedule", args=[workspace.pk])
-    header_data = {"proposed_publish_at": new.strftime("%Y-%m-%dT%H:%M")}
+    header_data = {
+        "action": "change_proposed_output_date",
+        "platform_post": proposed.pk,
+        "scheduled_at": new.strftime("%Y-%m-%dT%H:%M"),
+        "from_header": "1",
+        "date_revision": date_revision(proposed),
+    }
     publish_data = {"platform_post": output.pk, "scheduled_at": new.strftime("%Y-%m-%dT%H:%M")}
     calendar_data = {"platform_post_id": output.pk, "new_datetime": new.isoformat(), "date_only": "1"}
 
@@ -826,12 +834,14 @@ def test_date_grant_is_checked_by_detail_calendar_publish_and_rest(organization,
     assert manager.post(calendar, {**calendar_data, "date_only": "0"}).status_code == 403
     response = api.patch(f"/api/v1/posts/{post.pk}", {"scheduled_at": new.isoformat()}, content_type="application/json")
     assert response.status_code == 403 and "change_dates" in response.json()["detail"]
-    draft.refresh_from_db()
+    proposed.refresh_from_db()
     output.refresh_from_db()
-    assert draft.proposed_publish_at == output.scheduled_at == old
+    assert proposed.proposed_publish_at == output.scheduled_at == old
 
     assert admin.post(matrix_url(organization), {"action": "reset", "role": "manager"}).status_code == 302
-    assert manager.post(header, header_data).status_code == 200
+    assert manager.post(header, header_data).status_code == 302
+    proposed.refresh_from_db()
+    assert proposed.proposed_publish_at == new
     assert manager.post(calendar, calendar_data).status_code == 204
     assert manager.post(publish, dict(publish_data, action="change_output_date")).status_code == 302
     rest_date = new + timedelta(days=1)
@@ -841,6 +851,34 @@ def test_date_grant_is_checked_by_detail_calendar_publish_and_rest(organization,
     assert response.status_code == 200
     output.refresh_from_db()
     assert output.scheduled_at == rest_date
+
+
+def test_editor_without_planning_cannot_change_an_output_proposal_in_detail_or_rest(organization, workspace):
+    from apps.jrc_production.tests.test_review_import_unschedule import _api
+
+    editor = user("proposal-editor", organization, workspace, "editor")
+    membership = effective_workspace_membership(editor, workspace)
+    assert membership.effective_permissions["change_dates"] and not membership.effective_permissions["publish_directly"]
+    channel = create_manual_channel(workspace, "instagram", "Instagram")
+    post = Post.objects.create(workspace=workspace, author=editor)
+    old = timezone.now() + timedelta(days=3)
+    new = old + timedelta(days=1)
+    output = PlatformPost.objects.create(post=post, social_account=channel, proposed_publish_at=old)
+    detail = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
+
+    response = browser(editor).post(
+        detail,
+        {"action": "change_proposed_output_date", "platform_post": output.pk, "scheduled_at": new.isoformat()},
+    )
+    assert response.status_code == 403
+    response = _api(workspace, [channel], editor).patch(
+        f"/api/v1/posts/{post.pk}",
+        {"proposed_publish_at": new.isoformat(), "output_id": str(output.pk)},
+        content_type="application/json",
+    )
+    assert response.status_code == 403 and "change_dates" in response.json()["detail"]
+    output.refresh_from_db()
+    assert output.proposed_publish_at == old
 
 
 def test_queue_cannot_move_scheduled_dates_without_the_date_grant(organization, workspace):

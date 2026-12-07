@@ -1035,11 +1035,6 @@ def content_detail(request, workspace_id, post_id):
             )
     elif active_tab in ("publish", "content"):
         outputs = enabled_outputs(post)
-        if active_tab == "content":
-            from apps.jrc_video.presentation import opening_content_output
-
-            output_key = opening_content_output(outputs, output_key, request.GET.get("item", ""))
-
     elif active_tab == "thumbnails":
         from apps.jrc_thumbnails.services import video_outputs
 
@@ -1051,9 +1046,18 @@ def content_detail(request, workspace_id, post_id):
         and _UUID_RE.fullmatch(output_key)
         and not any(str(item.pk) == output_key for item in outputs)
     ):
-        unavailable_output = post.platform_posts.filter(
-            pk=output_key, social_account__workspace_id=workspace.pk
-        ).first()
+        unavailable_output = (
+            post.platform_posts.filter(pk=output_key, social_account__workspace_id=workspace.pk)
+            .select_related("social_account__jrc_channel")
+            .first()
+        )
+    if active_tab == "content":
+        if unavailable_output is None:
+            from apps.jrc_video.presentation import opening_content_output
+
+            output_key = opening_content_output(outputs, output_key, request.GET.get("item", ""))
+        else:
+            outputs = sorted([*outputs, unavailable_output], key=lambda item: item.output_sort_key)
     output = unavailable_output or selected_output(outputs, output_key)
     can_view_internal_notes = membership.workspace_role not in ("client", "viewer")
     visible_comments = comment_services.get_comments_for_post(post, request.user)

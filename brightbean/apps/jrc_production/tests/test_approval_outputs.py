@@ -528,6 +528,31 @@ def test_review_includes_outputs_of_a_disabled_channel(workspace, user, three):
     assert set(statuses(post).values()) == {"approved"}
 
 
+def test_content_link_keeps_the_disabled_format_and_explains_how_to_submit(workspace, user, three):
+    set_mode(workspace, SINGLE)
+    post, story = three["post"], three["story"]
+    channel = story.social_account.jrc_channel
+    channel.is_enabled = False
+    channel.save(update_fields=["is_enabled"])
+    browser = login(user)
+
+    page = browser.get(detail(post, story))
+    panel = page.context["approval_panel"]
+    assert panel["output"] == story and not panel["can_submit"]
+    assert b"Enable the channel to open" in page.content
+    assert b"Ready for approval" not in page.content
+
+    content = browser.get(detail(post).split("?")[0] + panel["content_url"])
+    assert content.context["selected_output"] == story
+    assert content.context["unavailable_output"] == story
+    assert [item["id"] for item in content.context["output_links"] if item["selected"]] == [story.pk]
+    assert b"Enable the channel to open" in content.content
+    assert b"Ready for approval" not in content.content
+    form = {"decision": "resubmit", "platform_post": story.pk, "expected_status": "draft"}
+    assert browser.post(decide_url(post), form).status_code == 403
+    assert set(statuses(post).values()) == {"draft"}
+
+
 def test_client_board_includes_content_with_a_mixed_review_state(workspace, user, ella, three):
     set_mode(workspace, TWO_STAGE)
     post = three["post"]

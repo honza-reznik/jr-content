@@ -259,7 +259,7 @@ class UpdatePostRequest(Schema):
     media_asset_ids: list[uuid.UUID] | None = None
     scheduled_at: dt.datetime | None = Field(
         None,
-        description="If the post is currently scheduled, this re-times it. Ignored for drafts.",
+        description="Re-time a scheduled output (UTC). For multiple scheduled outputs, select one or use reschedule_all.",
     )
     proposed_publish_at: dt.datetime | None = Field(
         None,
@@ -267,7 +267,10 @@ class UpdatePostRequest(Schema):
     )
 
     output_id: uuid.UUID | None = Field(
-        None, description="Format whose proposed date is being changed. Required when the post has multiple outputs."
+        None, description="Format whose proposed or scheduled publication time is being changed."
+    )
+    reschedule_all: bool = Field(
+        False, description="Re-time all currently scheduled outputs. Use with scheduled_at and omit output_id."
     )
 
 

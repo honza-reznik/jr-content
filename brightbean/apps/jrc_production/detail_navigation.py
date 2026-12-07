@@ -98,7 +98,7 @@ def selected_output(outputs, key):
 
 
 def output_tabs(outputs, selected, tab, return_to, marks=None):
-    """Build navigation for a tab that shows one enabled output at a time.
+    """Build navigation for a tab that shows one output at a time.
 
     ``marks``: an optional short state per output id shown in its tab (Approval, P2-B49).
     """

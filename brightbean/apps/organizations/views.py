@@ -14,6 +14,7 @@ from django.views.decorators.http import require_http_methods, require_POST
 
 from apps.accounts.signup_links import custom_signup_url, signup_allowed
 from apps.common.validators import clean_display_name
+from apps.composer.managers import pending_content
 from apps.composer.models import PlatformPost, Post, Tag
 from apps.members.access import has_full_org_access
 from apps.members.decorators import require_org_role
@@ -326,6 +327,7 @@ def cross_workspace_calendar(request):
 
     base_pps = (
         PlatformPost.objects.filter(post__workspace__in=filtered_workspaces)
+        .exclude(pending_content(prefix="post__"))
         .select_related(
             "post__workspace",
             "post__author",

@@ -20,7 +20,8 @@ for that output and "Approve all" for every output waiting for this member. Conc
         <h3 id="approval-output-title" class="min-w-0 break-words font-semibold text-stone-900">{% include "jrc_channels/icon.html" with account=panel.output.social_account %} {{ panel.output.output_title }}</h3>
         <span class="w-fit rounded-full {% if panel.can_approve or panel.can_request_changes %}bg-accent-100 text-accent-900{% else %}bg-stone-100 text-stone-700{% endif %} px-3 py-1 text-xs font-medium" data-approval-output-status>{{ panel.status_text|default:panel.output.get_status_display }}</span>
         <div class="text-xs">{% timezone workspace.effective_timezone %}{% include "jrc_production/_output_date_text.html" with date=panel.date %}{% endtimezone %}</div>
-        {% if panel.can_submit %}<p class="text-sm text-stone-600">When this format is ready, open <a class="text-accent-700 underline" href="{{ panel.content_url }}">Content</a> and select <strong>Ready for approval</strong>.</p>{% endif %}
+        {% if panel.can_submit %}<p class="text-sm text-stone-600">When this format is ready, open <a class="text-accent-700 underline" href="{{ panel.content_url }}">Content</a> and select <strong>Ready for approval</strong>.</p>
+        {% elif panel.channel_disabled %}<p class="text-sm text-stone-600">Enable the channel to open <a class="text-accent-700 underline" href="{{ panel.content_url }}">Content</a> for this format.</p>{% endif %}
     </div>
 
     <section class="mt-4" aria-label="Content for {{ panel.output.output_title }}" data-approval-content>
@@ -67,7 +68,7 @@ for that output and "Approve all" for every output waiting for this member. Conc
             </li>
             {% endfor %}
         </ol>
-        <p class="mt-2 text-xs text-stone-500">{% if panel.media.can_comment %}Comment on the video right in the player. Comments on images and earlier versions are in <a href="{{ panel.content_url }}" class="text-accent-700 underline">Content</a>.{% else %}All versions are in <a href="{{ panel.content_url }}" class="text-accent-700 underline">Content</a>.{% endif %}</p>
+        {% if not panel.channel_disabled %}<p class="mt-2 text-xs text-stone-500">{% if panel.media.can_comment %}Comment on the video right in the player. Comments on images and earlier versions are in <a href="{{ panel.content_url }}" class="text-accent-700 underline">Content</a>.{% else %}All versions are in <a href="{{ panel.content_url }}" class="text-accent-700 underline">Content</a>.{% endif %}</p>{% endif %}
         {% else %}
         <p class="text-sm text-stone-500" data-approval-no-content>No content item yet. This output goes out with its caption only.</p>
         {% endif %}
