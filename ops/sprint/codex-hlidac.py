@@ -11,7 +11,7 @@ výkon (tempo % za minutu běhu). Při ukončení Codex vždy rozmrazí. Log: op
 import glob, json, os, signal, subprocess, sys, time
 
 LOG = "/home/honza/jr-content/ops/logs/codex-hlidac.log"
-MARGIN = 2.0
+MARGIN = 1.0
 MAX_PAUSE = 50 * 60
 TEST = "--test" in sys.argv  # jednorázový test: zmrazit 90 s a rozmrazit
 
@@ -93,10 +93,10 @@ while True:
     if used is None:
         time.sleep(60)
         continue
-    start, target = reset - 300 * 60, reset - 55 * 60
+    start, target = reset - 300 * 60, reset - 52 * 60  # 3 min rezerva k limitu 55 min
     stale = now > reset  # okno se obnovilo, data čekají na první událost Codexu
     plan = 100.0 if (stale or now >= target) else max(0.0, min(100.0, 100 * (now - start) / (target - start)))
-    should_run = stale or now >= target or used <= plan + MARGIN or now < force_run_until
+    should_run = stale or now >= target or used < plan + MARGIN or now < force_run_until
     if not should_run and pause_since and now - pause_since >= MAX_PAUSE:
         force_run_until = now + 60
         should_run = True
