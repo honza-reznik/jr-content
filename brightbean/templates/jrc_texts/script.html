@@ -28,9 +28,13 @@ The element ids stay script-* because the built editor (dist/script.js) looks th
         <button id="script-reload" type="button">Reload {% if text_kind == "concept" %}concept{% else %}script{% endif %}</button>
     </div>
     {% if text_kind == "script" %}
-    {{ script_sections|json_script:"script-output-data" }}
     <nav id="script-sections" class="script-sections" aria-label="Script contents" hidden>
-        <div class="script-sections-actions"></div>
+        <button id="script-sections-toggle" type="button" aria-expanded="false" aria-controls="script-sections-menu">Format headings</button>
+        <div id="script-sections-menu" hidden>
+            <div id="script-section-links" class="script-sections-actions" role="group" aria-label="Jump to heading"></div>
+            <button id="script-section-add" type="button" aria-expanded="false" aria-controls="script-section-choices">Add format heading</button>
+            <div id="script-section-choices" class="script-sections-actions" role="group" aria-label="Choose a format" hidden></div>
+        </div>
     </nav>
     {% endif %}
     <noscript><p>Enable JavaScript to read and edit the {% if text_kind == "concept" %}concept{% else %}script{% endif %}.</p></noscript>

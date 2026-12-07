@@ -584,7 +584,7 @@ def _register_content_tools() -> None:
                         "propertyNames": {"pattern": "^(0|[1-9][0-9]{0,6})$"},
                         "additionalProperties": {"type": "string", "format": "uuid"},
                         "description": "Mapa indexu nadpisu první úrovně struktury dokumentu (od 0) na ID výstupu. "
-                        "Při přesunu sekce přesuň i její ID. Povinné při změně scénáře s výstupy.",
+                        "Při přesunu nadpisu přesuň i jeho ID. Při odstranění všech vazeb pošli prázdnou mapu.",
                     },
                     "base_version": {
                         "type": ["string", "null"],

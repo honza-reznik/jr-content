@@ -1,10 +1,9 @@
-import { Editor, Extension } from '@tiptap/core'
-import { Plugin } from '@tiptap/pm/state'
+import { Editor } from '@tiptap/core'
 import { Placeholder } from '@tiptap/extensions'
 import { editorExtensions } from './extensions.mjs'
 import { renderVersions as versionTiles, compareVersions, syncVersionComments, versionLabel, versionDate as date } from './version-controls.mjs'
 import { mountCaptions } from './captions.mjs'
-import { preservesOutputBoundaries, syncOutputSections } from './output-sections.mjs'
+import { ScriptOutputHeadings, filterPastedOutputs, outputHeadings } from './output-sections.mjs'
 
 // Script and Concept tabs (P1-B08). P2-B08: the text is edited right in place and saves automatically
 // (window.jrcAutosave, jrc_production/autosave.js); the server applies the version rule: the first edit
@@ -30,20 +29,11 @@ function mount(panel) {
   let base = null, revision = 0, initialRead = true
 
   const editable = () => !!state?.can_edit && !selected && !busy && !destroyed
-  const sections = panel.querySelector('#script-sections')
-  const outputs = sections ? JSON.parse(panel.querySelector('#script-output-data').textContent) : []
-  let loadingDocument = false
-  const ProtectSections = Extension.create({
-    name: 'protectOutputSections',
-    addProseMirrorPlugins() {
-      return [new Plugin({
-        filterTransaction(tr, state) {
-          if (loadingDocument || !tr.docChanged) return true
-          return preservesOutputBoundaries(tr, state)
-        },
-      })]
-    },
-  })
+  const sections = $('sections')
+  const sectionMenu = $('sections-menu'), sectionToggle = $('sections-toggle')
+  const sectionLinks = $('section-links'), sectionAdd = $('section-add'), sectionChoices = $('section-choices')
+  let choosingOutput = false, renderedLinks = '', renderedChoices = '', loadedOutputChoices = ''
+  let knownOutputs = new Set()
   // Created before the editor: TipTap may report its first transaction while being constructed.
   const saver = autosave.create({
     root: panel,
@@ -66,12 +56,18 @@ function mount(panel) {
   })
   const editor = new Editor({
     element: $('editor'),
-    extensions: [...editorExtensions(), ...(sections ? [ProtectSections] : []), Placeholder.configure({ placeholder: panel.dataset.empty || `Write the ${noun}…` })],
+    extensions: [...editorExtensions(), ...(sections ? [ScriptOutputHeadings] : []), Placeholder.configure({ placeholder: panel.dataset.empty || `Write the ${noun}…` })],
     content: empty,
     editable: false,
-    editorProps: { attributes: { role: 'textbox', 'aria-label': `${Noun} text`, 'aria-multiline': 'true' } },
+    editorProps: {
+      attributes: { role: 'textbox', 'aria-label': `${Noun} text`, 'aria-multiline': 'true' },
+      transformPasted: slice => {
+        const available = (state?.output_choices || []).map(output => output.id)
+        return filterPastedOutputs(slice, new Set([...knownOutputs, ...available]))
+      },
+    },
     onUpdate() { if (editable()) saver.changed() },
-    onTransaction({ editor: current }) {
+    onTransaction({ editor: current, transaction }) {
       for (const button of toolbar.querySelectorAll('[data-command]')) {
         const command = button.dataset.command
         if (command === 'undo' || command === 'redo') continue
@@ -86,25 +82,65 @@ function mount(panel) {
           choice.setAttribute('aria-pressed', String(color === choice.dataset.color || (!color && !choice.dataset.color)))
         }
       }
-      renderSections(current)
+      if (transaction.docChanged) renderSections(current)
     },
   })
 
   function renderSections(current) {
-    if (!sections || !current) return
-    const entries = []
-    current.state.doc.forEach(node => {
-      if (node.type.name !== 'heading' || !node.attrs.outputId) return
-      const button = document.createElement('button')
-      button.type = 'button'
-      button.dataset.output = node.attrs.outputId
-      button.textContent = node.textContent
-      entries.push(button)
-    })
-    const list = sections.querySelector('.script-sections-actions')
-    if (entries.map(button => button.dataset.output + button.textContent).join('\n')
-        !== [...list.children].map(button => button.dataset.output + button.textContent).join('\n')) list.replaceChildren(...entries)
-    sections.hidden = !entries.length
+    if (!sections) return
+    const headings = outputHeadings(current.state.doc).map(({ node, pos }) => ({
+      pos, label: node.textContent.trim() || 'Untitled heading',
+    }))
+    const choices = editable() ? state.output_choices : []
+    const linksJSON = JSON.stringify(headings), choicesJSON = JSON.stringify(choices)
+    if (renderedLinks !== linksJSON) {
+      renderedLinks = linksJSON
+      const counts = new Map(), occurrences = new Map()
+      for (const { label } of headings) counts.set(label, (counts.get(label) || 0) + 1)
+      sectionLinks.replaceChildren(...headings.map(({ pos, label }) => {
+        const number = (occurrences.get(label) || 0) + 1
+        occurrences.set(label, number)
+        const title = counts.get(label) > 1 ? `${label} (${number} of ${counts.get(label)})` : label
+        return sectionButton(title, 'headingPosition', pos)
+      }))
+    }
+    if (renderedChoices !== choicesJSON) {
+      renderedChoices = choicesJSON
+      sectionChoices.replaceChildren(...choices.map(({ id, label }) => sectionButton(label, 'insertOutput', id)))
+    }
+    sectionAdd.hidden = !headings.length || !choices.length
+    sectionAdd.setAttribute('aria-expanded', String(choosingOutput))
+    sectionChoices.hidden = !choices.length || (!choosingOutput && !!headings.length)
+    sections.hidden = !headings.length && !choices.length
+  }
+
+  function sectionButton(label, key, value) {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.dataset[key] = value
+    button.textContent = label
+    return button
+  }
+
+  function openSectionMenu(open) {
+    if (!open) choosingOutput = false
+    sectionMenu.hidden = !open
+    sectionToggle.setAttribute('aria-expanded', String(open))
+    renderSections(editor)
+  }
+
+  function jumpToHeading(target) {
+    if (!target) return
+    target.focus({ preventScroll: true })
+    target.scrollIntoView({ block: 'start' })
+  }
+
+  function jumpToFormatLink() {
+    const id = location.hash.slice(1)
+    if (id.startsWith('script-output-')) {
+      const target = document.getElementById(id)
+      if (panel.contains(target)) jumpToHeading(target)
+    }
   }
 
   function message(text, tone = 'info') {
@@ -254,10 +290,14 @@ function mount(panel) {
     base = latest ? latest.id : null
     revision = latest ? latest.revision : 0
     const content = state.shown?.content || empty
-    loadingDocument = true
-    try {
-      editor.commands.setContent(sections && !selected ? syncOutputSections(content, outputs) : content, { emitUpdate: false })
-    } finally { loadingDocument = false }
+    if (sections) {
+      loadedOutputChoices = JSON.stringify(state.output_choices)
+      knownOutputs = new Set(state.output_choices.map(output => output.id))
+      for (const block of content.content || []) {
+        if (block.attrs?.outputId) knownOutputs.add(block.attrs.outputId)
+      }
+    }
+    editor.chain().setMeta('addToHistory', false).setContent(content, { emitUpdate: false }).run()
     $('editor').setAttribute('aria-busy', 'false')
     $('message').textContent = selected ? 'Reading an older saved version. Choose “Back to latest” to keep editing.'
       : (state.can_edit ? 'Click in the text to edit. Changes save automatically.' : 'Read only. You can browse saved versions.')
@@ -413,14 +453,48 @@ function mount(panel) {
     const palette = toolbar.querySelector('[data-palette-content]:not([hidden])')
     if (palette) positionPalette(palette)
   })
-  if (sections) on(sections, 'click', event => {
-    const button = event.target.closest('button[data-output]')
-    if (!button) return
-    const target = panel.querySelector(`#script-output-${button.dataset.output}`)
-    if (!target) return
-    target.focus({ preventScroll: true })
-    target.scrollIntoView({ block: 'start' })
-  })
+  if (sections) {
+    on(sections, 'mousedown', event => {
+      if (editable() && event.target.closest('button')) event.preventDefault()
+    })
+    on(sections, 'click', event => {
+      if (event.target === sectionToggle) openSectionMenu(sectionMenu.hidden)
+      if (event.target === sectionAdd) {
+        choosingOutput = !choosingOutput
+        renderSections(editor)
+      }
+      const link = event.target.closest('[data-heading-position]')
+      if (link) {
+        openSectionMenu(false)
+        jumpToHeading(editor.view.nodeDOM(Number(link.dataset.headingPosition)))
+      }
+      const choice = event.target.closest('[data-insert-output]')
+      if (choice && editable()) {
+        const output = state.output_choices.find(item => item.id === choice.dataset.insertOutput)
+        if (!output) return
+        const { $from } = editor.state.selection
+        const start = $from.depth ? $from.before(1) : $from.pos
+        const end = $from.depth ? $from.after(1) : $from.pos
+        const emptyParagraph = $from.depth === 1 && $from.parent.type.name === 'paragraph' && !$from.parent.content.size
+        const position = emptyParagraph ? { from: start, to: end }
+          : $from.depth === 1 && $from.parentOffset === 0 ? start : end
+        knownOutputs.add(output.id)
+        editor.chain().insertContentAt(position, [
+          { type: 'heading', attrs: { level: 2, outputId: output.id, outputLabel: output.label },
+            content: [{ type: 'text', text: output.label }] },
+          { type: 'paragraph' },
+        ]).focus().run()
+        openSectionMenu(false)
+      }
+    })
+    on(sections, 'keydown', event => {
+      if (event.key === 'Escape' && !sectionMenu.hidden) {
+        openSectionMenu(false)
+        sectionToggle.focus()
+      }
+    })
+    on(window, 'hashchange', jumpToFormatLink)
+  }
   // "Use as script draft" leaves the page: the concept reaches the server first.
   const toScript = panel.querySelector('.script-to-script')
   if (toScript) on(toScript, 'submit', async event => {
@@ -438,9 +512,12 @@ function mount(panel) {
       if (destroyed || saver.dirty()) return
       const latest = next.versions.find(version => version.id === next.latest)
       const changed = (latest?.id || null) !== base || (latest && latest.revision !== revision)
-      if (!changed || selected) { state = next; renderMeta(); return }
+      const outputsChanged = sections && loadedOutputChoices !== JSON.stringify(next.output_choices)
+      if ((!changed && !outputsChanged) || selected) { state = next; renderMeta(); return }
       if ($('editor').contains(document.activeElement)) {
-        notice(`${latest.author} saved ${versionLabel(latest)}. Reload the ${noun} to see it; your next change starts a new version.`)
+        if (changed && latest) {
+          notice(`${latest.author} saved ${versionLabel(latest)}. Reload the ${noun} to see it; your next change starts a new version.`)
+        }
         state = next
         renderMeta()
         return
@@ -460,6 +537,7 @@ function mount(panel) {
   api().then(next => {
     if (destroyed) return
     showText(next)
+    if (sections) jumpToFormatLink()
   }).catch(error => { $('editor').setAttribute('aria-busy', 'false'); $('message').textContent = ''; message(error.message, 'error') })
   return destroy
 }

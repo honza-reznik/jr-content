@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from copy import deepcopy
 
 from django.core.exceptions import ValidationError
 
@@ -93,15 +94,44 @@ def output_heading_ids(content):
     }
 
 
-def assign_output_headings(content, heading_ids, allowed_ids):
+def assign_output_headings(content, heading_ids, labels, previous_ids):
     headings = _headings(content)
-    seen = set()
     for index, output_id in heading_ids.items():
         output_id = str(output_id)
-        if not 0 <= index < len(headings) or output_id not in allowed_ids or output_id in seen:
-            raise ValidationError("Choose distinct outputs of this script and valid top-level heading indices.")
-        seen.add(output_id)
-        headings[index]["attrs"]["outputId"] = output_id
+        if not 0 <= index < len(headings) or (output_id not in labels and output_id not in previous_ids):
+            raise ValidationError("Choose outputs of this script and valid top-level heading indices.")
+        heading = headings[index]
+        heading["attrs"]["outputId"] = output_id
+        label = labels.get(output_id)
+        heading["attrs"]["outputLabel"] = label if label and _inline(heading) == label else ""
+
+
+def project_output_headings(content, labels, *, legacy_generated=False):
+    """Read existing headings in place. Older browser saves used generated headings."""
+    projected = deepcopy(content)
+    for heading in _headings(projected):
+        attrs = heading.get("attrs", {})
+        output_id = attrs.get("outputId")
+        if not output_id:
+            continue
+        label = labels.get(output_id)
+        baseline = attrs.get("outputLabel")
+        # A single run can be replaced without losing formatting. Preserve custom
+        # legacy headings sent by Markdown clients, including headings with mixed marks.
+        runs = _children(heading)
+        if len(runs) != 1 or runs[0].get("type") != "text":
+            continue
+        run = runs[0]
+        automatic = (
+            run["text"] == baseline
+            if baseline is not None
+            else (run["text"] == label or legacy_generated and attrs.get("level") == 2 and not run.get("marks"))
+        )
+        if automatic:
+            title = label or run["text"]
+            attrs["outputLabel"] = title
+            run["text"] = title
+    return projected
 
 
 def _blocks(nodes):

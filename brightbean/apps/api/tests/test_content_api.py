@@ -126,9 +126,8 @@ def test_script_versions_and_conflicts(key, content):
 
     listing = api(key, "get", f"{content.pk}/script").json()
     assert [v["number"] for v in listing["versions"]] == [2, 1]
-    output = content.platform_posts.get()
-    assert listing["markdown"].strip() == f"Second take\n\n## {output.output_title}"
-    assert listing["output_headings"] == {"0": str(output.pk)}
+    assert listing["markdown"].strip() == "Second take"
+    assert listing["output_headings"] == {}
     # The old version is still there, unchanged.
     old = api(key, "get", f"{content.pk}/script?version={v1['id']}").json()
     assert "First take" in old["markdown"]
@@ -797,7 +796,8 @@ def test_script_markdown_edit_preserves_output_heading_identity(key, content, us
     new_ids = {"0": str(second.pk), "1": str(first.pk)}
     edited = api(key, "post", path, {**edit, "output_headings": new_ids})
     assert edited.status_code == 201, edited.content
-    assert edited.json()["output_headings"] == first_ids
+    assert edited.json()["output_headings"] == new_ids
+    assert edited.json()["markdown"].strip() == edit["markdown"]
     historical = api(key, "get", f"{path}?version={edited.json()['version']['id']}")
     assert historical.json()["output_headings"] == new_ids
     saved = TextVersion.objects.get(pk=edited.json()["version"]["id"])
@@ -807,6 +807,15 @@ def test_script_markdown_edit_preserves_output_heading_identity(key, content, us
         "New title",
         "Original take",
     ]
+    removed = api(
+        key,
+        "post",
+        path,
+        {"markdown": "Original take", "base_version": edited.json()["version"]["id"], "output_headings": {}},
+    )
+    assert removed.status_code == 201
+    assert removed.json()["output_headings"] == {}
+    assert removed.json()["markdown"].strip() == "Original take"
 
 
 def test_shotlist_comments_respect_the_keys_channel_scope(key, content, user, workspace):

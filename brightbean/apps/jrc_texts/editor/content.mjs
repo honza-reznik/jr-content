@@ -19,10 +19,21 @@ export function validateContent(json) {
     node.check()
     const normalized = node.toJSON()
     const sanitize = value => {
-      if (value.type === 'heading' && value.attrs?.outputId != null && !validOutputID(value.attrs.outputId)) {
-        throw new ContentError('Invalid output heading ID.')
+      if (value.type === 'heading') {
+        const attrs = value.attrs
+        if (attrs.outputId == null) {
+          delete attrs.outputId
+          delete attrs.outputLabel
+        } else {
+          if (!validOutputID(attrs.outputId)) throw new ContentError('Invalid output heading ID.')
+          if (attrs.outputLabel != null && typeof attrs.outputLabel !== 'string') {
+            throw new ContentError('Invalid default output heading label.')
+          }
+          const text = (value.content || []).map(child => child.type === 'hardBreak' ? '\n' : child.text || '').join('')
+          // An edited title is permanent, even if a future format name equals its old title.
+          if (attrs.outputLabel !== text) attrs.outputLabel = ''
+        }
       }
-      if (value.type === 'heading' && value.attrs?.outputId == null) delete value.attrs.outputId
       if (value.marks) value.marks = value.marks.filter(mark =>
         mark.type === 'textColor' ? isTextColor(mark.attrs?.color)
           : mark.type === 'highlightColor' ? HIGHLIGHT_COLORS.includes(mark.attrs?.color) : true)

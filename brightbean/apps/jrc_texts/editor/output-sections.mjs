@@ -1,67 +1,60 @@
-const paragraph = { type: 'paragraph' }
-const headingText = node => (node?.content || []).map(child => child.text || '').join('')
-const heading = (id, title) => ({
-  type: 'heading', attrs: { level: 2, outputId: id }, content: [{ type: 'text', text: title }],
-})
+import { Extension } from '@tiptap/core'
+import { Fragment, Slice } from '@tiptap/pm/model'
+import { Plugin } from '@tiptap/pm/state'
+import { Decoration, DecorationSet } from '@tiptap/pm/view'
 
-export function syncOutputSections(document, outputs) {
-  const blocks = document.content || []
-  const tagged = new Set(blocks.map(block => block.attrs?.outputId).filter(Boolean))
-  const titles = new Map()
-  for (const { id, label, legacyLabel } of outputs) {
-    if (tagged.has(id)) continue
-    for (const title of new Set([label, legacyLabel].filter(Boolean))) {
-      titles.set(title, [...(titles.get(title) || []), id])
-    }
-  }
-  const introduction = []
-  const sections = new Map()
-  let section = introduction
-  for (const block of blocks) {
-    if (block.type === 'heading') {
-      const title = headingText(block).trim()
-      const sameTitle = block.attrs?.level === 2 ? titles.get(title) : undefined
-      const id = block.attrs?.outputId || (sameTitle?.length === 1 ? sameTitle[0] : null)
-      if (id && !sections.has(id)) {
-        section = [block]
-        sections.set(id, section)
-        continue
-      }
-    }
-    section.push(block)
-  }
-  const current = []
-  for (const { id, label } of outputs) {
-    const [, ...body] = sections.get(id) || []
-    current.push(heading(id, label), ...(body.length ? body : [paragraph]))
-    sections.delete(id)
-  }
-  for (const [id, [original, ...body]] of sections) {
-    const label = headingText(original).replace(/ \((in Trash|removed)\)$/, '')
-    current.push(heading(id, `${label} (removed)`), ...body)
-  }
-  const emptyIntro = introduction.length === 1 && introduction[0].type === 'paragraph'
-    && !introduction[0].content?.length
-  const content = [...(emptyIntro && current.length ? [] : introduction), ...current]
-  return { ...document, content: content.length ? content : [paragraph] }
-}
-
-// Compare the actual transaction mapping, not just the set of IDs: a cut/paste
-// of a boundary must not be mistaken for an edit of one section's body.
-export function preservesOutputBoundaries(tr, state) {
-  const boundaries = doc => {
-    const result = []
-    doc.forEach((node, pos) => {
-      if (node.type.name === 'heading' && node.attrs.outputId) result.push({ node, pos })
-    })
-    return result
-  }
-  const before = boundaries(state.doc), after = boundaries(tr.doc)
-  if (before.length !== after.length) return false
-  return before.every(({ node, pos }, index) => {
-    const start = tr.mapping.mapResult(pos, 1)
-    const end = tr.mapping.mapResult(pos + node.nodeSize, -1)
-    return !start.deleted && !end.deleted && after[index].pos === start.pos
-      && end.pos === start.pos + node.nodeSize && node.eq(after[index].node)
+export function outputHeadings(doc) {
+  const headings = []
+  doc.forEach((node, pos) => {
+    if (node.type.name === 'heading' && node.attrs.outputId) headings.push({ node, pos })
   })
+  return headings
 }
+
+export function outputHeadingDecorations(doc) {
+  const seen = new Set()
+  const anchors = []
+  for (const { node, pos } of outputHeadings(doc)) {
+    const id = node.attrs.outputId
+    // A format link selects its first heading in document order. The contents can address each one.
+    if (seen.has(id)) continue
+    seen.add(id)
+    anchors.push(Decoration.node(pos, pos + node.nodeSize, { id: `script-output-${id}` }))
+  }
+  return DecorationSet.create(doc, anchors)
+}
+
+export function filterPastedOutputs(slice, allowed) {
+  function copy(fragment) {
+    const children = []
+    fragment.forEach(node => {
+      if (node.type.name === 'heading' && node.attrs.outputId && !allowed.has(node.attrs.outputId)) {
+        node = node.type.create({ ...node.attrs, outputId: null, outputLabel: null }, node.content, node.marks)
+      }
+      children.push(node.isLeaf ? node : node.copy(copy(node.content)))
+    })
+    return Fragment.fromArray(children)
+  }
+  return new Slice(copy(slice.content), slice.openStart, slice.openEnd)
+}
+
+export const ScriptOutputHeadings = Extension.create({
+  name: 'scriptOutputHeadings',
+  addProseMirrorPlugins() {
+    return [new Plugin({
+      props: { decorations: state => outputHeadingDecorations(state.doc) },
+      appendTransaction(transactions, _, state) {
+        if (!transactions.some(transaction => transaction.docChanged)) return null
+        const tr = state.tr
+        // Paste and block wrapping can place a heading inside a list or quote.
+        // Its text stays there. Output links address top-level blocks in the script.
+        state.doc.descendants((node, pos, parent) => {
+          if (node.type.name === 'heading' && node.attrs.outputId && parent !== state.doc) {
+            tr.setNodeMarkup(pos, undefined, { ...node.attrs, outputId: null, outputLabel: null })
+          }
+        })
+        return tr.docChanged ? tr : null
+      },
+    })]
+  },
+})

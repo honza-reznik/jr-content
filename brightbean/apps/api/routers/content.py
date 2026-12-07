@@ -186,7 +186,7 @@ class ScriptResponse(Schema):
     markdown: str | None = Field(description="The text of `version` as Markdown.")
     versions: list[VersionInfo] = Field(description="All saved versions, newest first.")
     output_sections: list[ScriptOutputSection] = Field(
-        default_factory=list, description="Script headings for active outputs, identified by output UUID."
+        default_factory=list, description="Active outputs available for script headings."
     )
     output_headings: dict[int, uuid.UUID] = Field(
         default_factory=dict, description="Saved script: zero-based index among top-level headings to output UUID."
@@ -198,7 +198,7 @@ class ScriptWrite(Schema):
     output_headings: dict[int, uuid.UUID] | None = Field(
         None,
         description="Map top-level heading indices (starting at 0) to output UUIDs when editing a script "
-        "with output sections. Move the UUID with its section when reordering headings.",
+        "with output headings. Move the UUID with its heading when reordering. Use an empty map to remove all links.",
     )
     base_version: uuid.UUID | None = Field(
         None,
@@ -221,10 +221,13 @@ def _script_response(post, membership, selected_id=None, *, kind=TextDocument.Ki
         shown = versions[0]
     content = shown.content if shown else None
     markdown = shown.text if shown else None
+    output_sections = []
     if kind == TextDocument.Kind.SCRIPT and selected_id is None:
-        projected = text_services.project_script(post, content)
-        if shown or output_heading_ids(projected):
-            content, markdown = normalize_content(content=projected)
+        output_sections = text_services.script_output_sections(post)
+        if shown:
+            projected = text_services.project_script(shown, output_sections)
+            if projected != content:
+                content, markdown = normalize_content(content=projected)
     return ScriptResponse(
         post_id=post.pk,
         can_edit=text_services.can_edit_text(post, membership),
@@ -232,11 +235,7 @@ def _script_response(post, membership, selected_id=None, *, kind=TextDocument.Ki
         markdown=markdown,
         versions=[_version_info(v) for v in versions],
         output_headings=output_heading_ids(content) if content and kind == TextDocument.Kind.SCRIPT else {},
-        output_sections=[
-            ScriptOutputSection(id=row["id"], label=row["label"]) for row in text_services.script_output_sections(post)
-        ]
-        if kind == TextDocument.Kind.SCRIPT and selected_id is None
-        else [],
+        output_sections=[ScriptOutputSection(id=row["id"], label=row["label"]) for row in output_sections],
     )
 
 
