@@ -39,12 +39,15 @@
         <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div class="min-w-0">
                 <p class="text-xs font-semibold uppercase tracking-wide text-stone-400">{{ workspace.name }} · {% if new_draft %}New content{% else %}Content{% endif %}</p>
-                <h1 class="mt-2 break-words text-2xl sm:text-3xl font-semibold tracking-tight text-stone-900" data-content-heading>{% if can_rename %}<button type="button" data-rename-start title="Rename content" class="content-title-button">{{ post.title|default:"Untitled content" }}</button>{% else %}{{ post.title|default:"Untitled content" }}{% endif %}</h1>
+                <h1 class="{% if new_draft and not can_rename %}sr-only{% else %}mt-2 break-words text-2xl sm:text-3xl font-semibold tracking-tight text-stone-900{% endif %}" data-content-heading>{% if can_rename %}<button type="button" data-rename-start title="Rename content" class="content-title-button">{{ post.title|default:"Untitled content" }}</button>{% else %}{{ post.title|default:"Untitled content" }}{% endif %}</h1>
                 {% if can_rename %}
                 <form id="content-rename" data-inline-rename data-workspace-name="{{ workspace.name }}" hidden action="{% url 'jrc_production:rename' workspace_id=workspace.id post_id=post.id %}">{% csrf_token %}
                     <label for="content-title" class="sr-only">Content title</label>
                     <input id="content-title" name="title" required maxlength="255" value="{{ post.title }}" class="content-title-input" autocomplete="off">
                 </form>
+                {% elif new_draft %}
+                <label for="content-title" class="block mt-2 text-sm font-medium text-stone-700">Content title</label>
+                <input id="content-title" name="title" form="finish-new-content" required maxlength="255" value="{{ post.title }}" class="content-title-input" autocomplete="off">
                 {% endif %}
                 <p role="status" aria-live="polite" data-detail-status class="mt-2 text-sm text-stone-500"></p>
                 {% if not new_draft %}<p class="content-created mt-2 text-sm text-stone-500">Created {{ post.created_at|date:"M j, Y" }}{% if post.author %} by {{ post.author.display_name }}{% endif %}</p>{% endif %}
@@ -101,7 +104,7 @@
     {% if new_draft %}
     {# P2-B51 (JRC-66): the content exists so its sections work; Create content keeps it, Cancel removes it. #}
     <div class="jrc-new-actions" data-new-actions>
-        <form method="post" action="{% url 'jrc_production:finish_new_content' workspace_id=workspace.id post_id=post.id %}" data-new-finish>{% csrf_token %}
+        <form id="finish-new-content" method="post" action="{% url 'jrc_production:finish_new_content' workspace_id=workspace.id post_id=post.id %}" data-new-finish>{% csrf_token %}
             <input type="hidden" name="tab" value="{{ active_tab }}" data-new-tab>
             <button type="submit" class="jrc-new-create">Create content</button>
         </form>

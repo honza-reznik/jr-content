@@ -22,7 +22,7 @@ from apps.composer.models import Post
 from apps.members.access import effective_workspace_membership
 
 from .models import PipelineStage, PostProduction, ProductionStage
-from .services import can_create_content, initial_stages, move_content, pipeline_stage
+from .services import can_create_content, initial_stages, move_content, pipeline_stage, validate_content_title
 from .trash import discard_content_draft
 from .trash_views import trash_message, trash_ticket
 
@@ -100,6 +100,9 @@ def finish(request, workspace_id, post_id):
     tab = request.POST.get("tab", "")
     try:
         with transaction.atomic():
+            if "title" in request.POST:
+                post.title = validate_content_title(post.workspace, request.POST["title"], request.user)
+                post.save(update_fields=["title", "updated_at"])
             stage = production.pending_stage
             production.pending_creation = False
             production.pending_stage = ""
