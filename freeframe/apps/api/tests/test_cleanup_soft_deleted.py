@@ -15,6 +15,7 @@ from apps.api.models.share import ShareLink, ShareLinkItem, ShareLinkActivity, A
 from apps.api.models.metadata import MetadataField, AssetMetadata, Collection, CollectionShare, FieldType
 from apps.api.models.branding import ProjectBranding, WatermarkSettings
 from apps.api.models.activity import Mention, ActivityLog, Notification, NotificationType
+from apps.api.models.background_upload import BackgroundUpload
 
 
 # ── seed helpers (module-level; extended by later tasks) ─────────────────────────
@@ -92,6 +93,26 @@ def test_purge_comment_removes_subtree_and_attachment_s3(real_db, monkeypatch):
     real_db.commit()  # storage deletes run after the commit
     assert "att/x" in deleted
     assert counts.comments == 2  # parent + reply
+
+
+def test_purge_version_removes_background_upload_receipt(real_db):
+    owner = _user(real_db)
+    project = _project(real_db, owner)
+    asset = _asset(real_db, project, owner)
+    version = _version(real_db, asset, owner)
+    upload = BackgroundUpload(
+        project_id=project.id,
+        user_id=owner.id,
+        job_id=uuid.uuid4(),
+        version_id=version.id,
+    )
+    real_db.add(upload)
+    real_db.flush()
+
+    ct._purge_version(real_db, version.id, ct.PurgeCounts())
+
+    assert real_db.query(AssetVersion).filter_by(id=version.id).count() == 0
+    assert real_db.query(BackgroundUpload).filter_by(job_id=upload.job_id).count() == 0
 
 
 def _media(db, version, ftype=FileType.video, processed="processed/x/", thumb="thumb/x",
@@ -452,6 +473,7 @@ def test_gc_covers_all_inbound_fks_to_purged_tables():
         # -> asset_versions.id
         ("media_files", "version_id"), ("carousel_items", "version_id"),
         ("comments", "version_id"), ("approvals", "version_id"),
+        ("jrc_background_uploads", "version_id"),
         # PostgreSQL ON DELETE CASCADE; verified by test_pending_transcode_is_removed_with_its_version.
         ("pending_transcodes", "version_id"),
         # -> media_files.id
