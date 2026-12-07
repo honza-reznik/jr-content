@@ -664,6 +664,22 @@ def test_overview_calendar_shows_all_clients_read_only(org_owner, org, posts, se
     assert "Planned secret" not in filtered
 
 
+@pytest.mark.parametrize("view", ["month", "week", "day"])
+def test_overview_calendar_hides_a_dated_creation_draft_from_another_admin(org, org_admin, ella, view):
+    other_admin = member(make_user("other-admin@example.invalid"), org, org_role="admin")
+    channel = create_manual_channel(ella, "instagram", "Ella IG")
+    when = timezone.now().replace(hour=10, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    options = {"social_account_ids": [channel.pk], "publish_at": when}
+    pending = create_content(ella, "Private creation draft", org_admin, pending=True, **options)
+    visible = create_content(ella, "Visible proposed format", org_admin, **options)
+
+    response = login(other_admin).get(CALENDAR, {"date": when.date().isoformat(), "view": view})
+    assert response.status_code == 200
+    html = response.content.decode()
+    assert visible.title in html and overview_url(visible) in html
+    assert pending.title not in html and overview_url(pending) not in html
+
+
 def test_org_member_without_admin_role_has_no_all_calendars_in_settings(editor):
     html = login(editor).get(reverse("accounts:settings")).content.decode()
     assert f'href="{CALENDAR}"' not in html

@@ -19,10 +19,12 @@ defence against spending DB cycles for unauthorized callers.
 from __future__ import annotations
 
 import uuid
+from zoneinfo import ZoneInfo
 
 from django.core.exceptions import PermissionDenied
 from django.http import Http404, HttpRequest
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from ninja import Router
 from ninja.errors import HttpError
 
@@ -40,6 +42,7 @@ from apps.api.schemas import (
     ScheduleRequest,
     UpdatePostRequest,
 )
+from apps.calendar.drag import change_output_dates, date_target_refusal
 from apps.composer.managers import pending_content, prefetch_labeled_outputs
 from apps.composer.models import PlatformPost, Post
 from apps.composer.services import (
@@ -48,11 +51,11 @@ from apps.composer.services import (
     lock_copies,
     media_change_blocker,
     record_title_change,
-    set_post_proposal,
     sync_post_scheduled_at,
     transition_platform_post,
     usable_media_types,
 )
+from apps.jrc_production.detail_navigation import channel_enabled
 from apps.members.access import effective_workspace_membership
 from apps.members.permissions import can_change_dates, require_output_date_change
 from apps.social_accounts.models import SocialAccount
@@ -89,6 +92,15 @@ def _require_date_change(request, post, *, output=False):
     membership = effective_workspace_membership(request.user, post.workspace)
     if not can_change_dates(membership, post, output=output):
         raise HttpError(403, "Permission denied: change_dates")
+
+
+def _validate_output_date_target(post, outputs, target):
+    if any(not channel_enabled(output.social_account) for output in outputs):
+        raise HttpError(422, "Choose an output on an enabled channel.")
+    if target is not None and (
+        reason := date_target_refusal(outputs, target, timezone.now(), ZoneInfo(post.workspace.effective_timezone))
+    ):
+        raise HttpError(422, reason)
 
 
 def _resolve_account(request: HttpRequest, social_account_id: uuid.UUID) -> SocialAccount:
@@ -253,6 +265,8 @@ def create(request, payload: CreatePostRequest):
     # ignoring it would silently break the "retry-safe" contract Codex
     # review (PR #53) flagged. The body field still wins when both are
     # present, so a deliberate caller can override.
+    if payload.proposed_publish_at is not None and (not accounts or payload.action != "draft"):
+        raise HttpError(422, "Choose at least one draft output for a proposed publication date.")
     idempotency_key = payload.idempotency_key or request.headers.get("Idempotency-Key") or None
     try:
         disposition, replay_status, replay_body = claim_idempotency_slot(
@@ -263,7 +277,7 @@ def create(request, payload: CreatePostRequest):
     except ValueError as exc:
         raise HttpError(422, str(exc)) from exc
     if disposition == "replay":
-        return replay_status, replay_body
+        return replay_status, PostResponse.restore_cached_dates(replay_body)
     if disposition == "in_flight":
         raise HttpError(
             409,
@@ -304,7 +318,7 @@ def create(request, payload: CreatePostRequest):
             first_comment=payload.first_comment,
             internal_notes=payload.internal_notes,
             scheduled_at=payload.scheduled_at,
-            proposed_publish_at=payload.proposed_publish_at,
+            output_proposed_at=payload.proposed_publish_at,
             author=request.user if not request.user.is_anonymous else None,
             status="scheduled" if payload.action == "schedule" else "draft",
             platform_overrides=platform_overrides,
@@ -360,9 +374,20 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
     if payload.caption is not None and any(_is_jrc_channel(pp.social_account) for pp in post.platform_posts.all()):
         raise _reject_unversioned_caption(post.id)
 
-    # A target-only edit does not change the text, media or publishing state.
-    target_only = payload.model_fields_set == {"proposed_publish_at"}
-    if not post.is_editable and not target_only:
+    changes_proposal = "proposed_publish_at" in payload.model_fields_set
+    changes_schedule = payload.scheduled_at is not None
+    date_target = payload.scheduled_at if changes_schedule else payload.proposed_publish_at
+    if date_target is not None and timezone.is_naive(date_target):
+        date_target = timezone.make_aware(date_target, timezone.get_default_timezone())
+    proposal_only = changes_proposal and payload.model_fields_set <= {"proposed_publish_at", "output_id"}
+    schedule_only = changes_schedule and payload.model_fields_set <= {"scheduled_at", "output_id", "reschedule_all"}
+    if changes_proposal and changes_schedule:
+        raise HttpError(422, "Send either proposed_publish_at or scheduled_at.")
+    if payload.output_id is not None and not (changes_proposal or changes_schedule):
+        raise HttpError(422, "Send proposed_publish_at or scheduled_at with output_id.")
+    if payload.reschedule_all and (not changes_schedule or payload.output_id is not None):
+        raise HttpError(422, "Send scheduled_at without output_id when using reschedule_all.")
+    if not post.is_editable and not (proposal_only or schedule_only):
         raise HttpError(409, f"Post is not editable in status {post.status}.")
 
     # ---- Validate-everything-first.
@@ -404,23 +429,42 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
     from apps.approvals.edits import return_edited_to_review, review_return_notice, reviewed_content
 
     with transaction.atomic():
-        if target_only:
+        if proposal_only or schedule_only:
             lock_copies([post.pk])
             before = None
         else:
             before = reviewed_content(post)
-        if payload.scheduled_at is not None or "proposed_publish_at" in payload.model_fields_set:
+        if changes_schedule or changes_proposal:
             post = _get_workspace_post(request, post_id, for_write=True)
-        if payload.scheduled_at is not None:
-            has_schedule = bool(post.scheduled_at) or any(
-                pp.status == PlatformPost.Status.SCHEDULED or pp.scheduled_at for pp in post.platform_posts.all()
-            )
-            if has_schedule:
-                # A key with an edit scope alone cannot re-time a publisher job.
+            outputs = list(post.platform_posts.all())
+            if payload.output_id is not None:
+                outputs = [output for output in outputs if output.pk == payload.output_id]
+                if not outputs:
+                    raise HttpError(404, "Output not found.")
+        if changes_schedule:
+            scheduled = [output for output in outputs if output.status == PlatformPost.Status.SCHEDULED]
+            if not scheduled and (payload.output_id is not None or payload.reschedule_all):
+                raise HttpError(409, "No selected output is scheduled.")
+            if len(scheduled) > 1 and not payload.reschedule_all:
+                raise HttpError(422, "Choose one scheduled output or send reschedule_all to re-time all of them.")
+            if scheduled:
                 _require_schedule(request)
-            _require_date_change(request, post, output=has_schedule)
-        if "proposed_publish_at" in payload.model_fields_set:
-            _require_date_change(request, post)
+            _require_date_change(request, post, output=bool(scheduled))
+            changed = [output for output in scheduled if output.scheduled_at != date_target]
+            if changed:
+                _validate_output_date_target(post, changed, date_target)
+                change_output_dates(changed, date_target)
+        if changes_proposal:
+            _require_date_change(request, post, output=True)
+            if len(outputs) != 1:
+                raise HttpError(422, "Choose one output for this proposed publication date.")
+            output = outputs[0]
+            if not output.is_reschedulable or output.scheduled_at or output.status == PlatformPost.Status.SCHEDULED:
+                raise HttpError(409, "This output cannot change its proposed date in its current state.")
+            if output.proposed_publish_at != date_target:
+                _validate_output_date_target(post, [output], date_target)
+                output.proposed_publish_at = date_target
+                output.save(update_fields=["proposed_publish_at", "updated_at"])
         old_title = post.title
         update_fields: list[str] = []
         if payload.caption is not None:
@@ -435,21 +479,8 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
         if payload.internal_notes is not None:
             post.internal_notes = payload.internal_notes
             update_fields.append("internal_notes")
-        if "proposed_publish_at" in payload.model_fields_set:
-            set_post_proposal(post, payload.proposed_publish_at)
-            update_fields.append("proposed_publish_at")
-        if payload.scheduled_at is not None:
-            # Re-time any currently-scheduled child. Drafts are unaffected.
-            # ``QuerySet.update()`` bypasses ``auto_now``, so we include
-            # ``updated_at=timezone.now()`` explicitly. Otherwise each
-            # child's ``updated_at`` would freeze at its creation time
-            # despite an effective state change.
-            from django.utils import timezone as _tz
-
-            scheduled_children = post.platform_posts.filter(status="scheduled")
-            scheduled_children.update(scheduled_at=payload.scheduled_at, updated_at=_tz.now())
-            post.scheduled_at = payload.scheduled_at
-            update_fields.append("scheduled_at")
+        if changes_proposal:
+            update_fields.append("updated_at")
         if payload.media_asset_ids is not None:
             # Replace the attachment set in order. Validated above, so
             # the only remaining failure modes are DB-level — the atomic
@@ -464,13 +495,13 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
                 )
 
         if update_fields:
-            post.save(update_fields=[*update_fields, "updated_at"])
+            post.save(update_fields=set(update_fields) | {"updated_at"})
 
         # P-025: a copy carrying an approval whose text or media changed goes back to review where the mode
         # requires it; a planned one leaves the plan (P1-B37).
         returned = return_edited_to_review(post, before)
         record_title_change(post, old_title, None if request.user.is_anonymous else request.user)
-        if not target_only:
+        if not proposal_only:
             sync_post_scheduled_at(post)
 
     post.refresh_from_db()

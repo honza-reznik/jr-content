@@ -1,3 +1,4 @@
+{% load tz %}
 {% comment %}
 List view - table format of posts.
 Context: posts, workspace.
@@ -26,12 +27,11 @@ Context: posts, workspace.
                     </span>
                 </td>
                 <td class="px-4 py-3 text-xs text-stone-500 tabular-nums whitespace-nowrap">
-                    {% with timing=post.publication_timing %}{% if timing.at %}
-                    {{ timing.at|date:"M d, Y" }}<br>
-                    <span class="text-stone-400">{{ timing.at|date:"H:i" }}</span>
-                    {% else %}
-                    <span class="text-stone-300">Not scheduled</span>
-                    {% endif %}{% endwith %}
+                    {% timezone workspace.effective_timezone %}
+                    {% for date in post.output_dates %}
+                    <div class="mb-1"><span class="font-medium text-stone-700">{{ date.output.display_name }}</span>{% include "jrc_production/_output_date_text.html" %}</div>
+                    {% empty %}<span>No formats</span>{% endfor %}
+                    {% endtimezone %}
                 </td>
                 <td class="px-4 py-3 text-sm text-stone-600 max-w-xs truncate">
                     <a href="{% url 'jrc_production:content_detail' workspace_id=workspace.id post_id=post.id %}"
@@ -41,11 +41,11 @@ Context: posts, workspace.
                 </td>
                 <td class="px-4 py-3">
                     <div class="flex flex-wrap gap-x-3 gap-y-1">
-                        {% for pp in post.platform_posts.all %}
+                        {% for date in post.output_dates %}{% with pp=date.output %}
                         <span class="inline-flex items-center gap-1 rounded-[5px] px-1 text-xs" style="background:{{ pp.social_account.jrc_accent_color }};color:{{ pp.social_account.jrc_accent_text_color }}" title="{{ pp.output_title }}{% if pp.content_item_count %} · {{ pp.content_item_count }} item{{ pp.content_item_count|pluralize }}{% endif %}">
                             {% include "jrc_channels/icon.html" with account=pp.social_account %}{{ pp.display_name }}{% if pp.content_item_count %} · {{ pp.content_item_count }} item{{ pp.content_item_count|pluralize }}{% endif %}
                         </span>
-                        {% empty %}<span class="text-xs text-stone-500">No channel</span>{% endfor %}
+                        {% endwith %}{% empty %}<span class="text-xs text-stone-500">No channel</span>{% endfor %}
                     </div>
                 </td>
                 <td class="px-4 py-3 text-xs text-stone-500">

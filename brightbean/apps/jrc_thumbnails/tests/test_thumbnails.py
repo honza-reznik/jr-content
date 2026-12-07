@@ -751,7 +751,8 @@ def test_thumbnail_tab_video_outputs_selection_and_caption_separation(client, po
     assert f'data-output-link="{variant.pk}"' in page  # Legacy image without a video remains accessible.
     assert f'data-output-link="{empty.pk}"' not in page
     assert "No thumbnail yet." in page
-    assert "Upload version" in page and "+ Add" not in page
+    panel = page.split('id="content-tabpanel"', 1)[1]
+    assert "Upload version" in panel and "+ Add" not in panel
     assert b"data-copy-tab-link" in response.content
     assert b"data-channel-thumbnail" not in client.get(detail(post), {"tab": "caption"}).content
     assert b"data-thumbnail" not in client.get(detail(post), {"tab": "approval"}).content

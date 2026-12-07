@@ -1,8 +1,9 @@
+{% load calendar_drag tz %}{% with date=pp|publication_date %}
 {% comment %}JR Content: přidáno 2026-11-14 (blok P2-B13), AGPL-3.0. Položka kalendáře admin přehledu: barva a název klienta,
 kanál a název obsahu; otevře souhrn obsahu jen ke čtení. Context: pp (PlatformPost).{% endcomment %}
 <a href="{% url 'jrc_production:overview_content' post_id=pp.post_id %}"
    class="cross-post-chip status-{{ pp.status }}" style="background:{{ pp.social_account.jrc_accent_color }};color:{{ pp.social_account.jrc_accent_text_color }};border-left:3px solid {{ pp.post.workspace.accent_color }}"
-   title="{{ pp.post.workspace.name }}: {{ pp.post.title|default:pp.post.caption_snippet }} · {{ pp.output_title }} ({{ pp.get_status_display }})">
+   title="{{ pp.post.workspace.name }}: {{ pp.post.title|default:pp.post.caption_snippet }} · {{ pp.output_title }} · {{ date.label }}{% if date.recorded_at %} · By {{ date.recorded_by.display_name|default:'Former member' }} · {{ date.recorded_at|timezone:pp.post.workspace.effective_timezone|date:'M j, H:i' }}{% endif %}">
     <span class="ws-dot" style="background: {{ pp.post.workspace.accent_color }};"></span>
     <span class="sr-only">{{ pp.post.workspace.name }}:</span>
     <span class="w-4 h-4 rounded flex items-center justify-center pi-{{ pp.social_account.platform }} flex-shrink-0 text-white">
@@ -10,4 +11,6 @@ kanál a název obsahu; otevře souhrn obsahu jen ke čtení. Context: pp (Platf
     </span>
     <span class="font-semibold truncate">{{ pp.display_name }}</span>
     <span class="truncate">{{ pp.post.title|default:pp.post.caption_snippet|truncatechars:40 }}</span>
+    <span class="truncate">{{ date.label }}</span>
 </a>
+{% endwith %}

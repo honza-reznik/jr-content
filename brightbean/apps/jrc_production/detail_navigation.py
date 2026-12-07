@@ -77,8 +77,8 @@ def tab_query(tab, *, output=None, return_to="", output_format="", item=None, ve
     return "?" + urlencode(params)
 
 
-def channel_enabled(account):
-    return getattr(getattr(account, "jrc_channel", None), "is_enabled", True)
+def channel_enabled(account, *, require_profile=False):
+    return getattr(getattr(account, "jrc_channel", None), "is_enabled", not require_profile)
 
 
 def ordered_outputs(post, *, include_trashed=False):
@@ -98,7 +98,7 @@ def selected_output(outputs, key):
 
 
 def output_tabs(outputs, selected, tab, return_to, marks=None):
-    """Build navigation for a tab that shows one enabled output at a time.
+    """Build navigation for a tab that shows one output at a time.
 
     ``marks``: an optional short state per output id shown in its tab (Approval, P2-B49).
     """

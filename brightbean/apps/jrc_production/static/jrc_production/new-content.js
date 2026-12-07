@@ -20,6 +20,17 @@
         });
     }
 
+    const stage = document.querySelector("[data-pending-stage]");
+    if (stage?.elements.publish_at) {
+        const dateLabel = stage.querySelector("[data-pending-date-label]");
+        const updateDate = () => {
+            dateLabel.hidden = stage.elements.stage.value !== "ready";
+            stage.elements.publish_at.required = !dateLabel.hidden;
+        };
+        stage.elements.stage.addEventListener("change", updateDate);
+        updateDate();
+    }
+
     const actions = document.querySelector("[data-new-actions]");
     if (!actions) return;
     const finish = actions.querySelector("[data-new-finish]");

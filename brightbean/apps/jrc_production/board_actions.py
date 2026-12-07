@@ -144,6 +144,10 @@ def undo_stage(post, user, token):
             raise ValidationError("The outputs had different publication times. Plan them on the Publish tab.")
         scheduled_at = parse_datetime(dates[0])
     moved = move_content(post, stage, user, expected_stage=change["revision"][0], scheduled_at=scheduled_at)
+    if scheduled_at and (confirmed := change.get("confirmed_outputs")):
+        moved.platform_posts.filter(pk__in=confirmed, scheduled_at=scheduled_at).update(
+            manual_schedule_for=scheduled_at
+        )
     return f"Content moved back to {PipelineStage(pipeline_stage(moved)).label}."
 
 
@@ -231,6 +235,9 @@ def batch(request):
                         copies = lock_copies([post.pk])
                         previous_revision = stage_revision(post)
                         dates = {copy.scheduled_at for copy in copies} if previous == PipelineStage.READY else set()
+                        confirmed_outputs = (
+                            [str(copy.pk) for copy in copies if copy.manually_scheduled] if dates else []
+                        )
                         scheduled_at = _publish_at(post.workspace, data.get("scheduled_at", ""))
                         target = PipelineStage.APPROVED if action == "approve" else stage
                         try:
@@ -264,6 +271,7 @@ def batch(request):
                                     "from": previous,
                                     "revision": revision,
                                     "dates": [value.isoformat() for value in dates],
+                                    "confirmed_outputs": confirmed_outputs,
                                 },
                             )
                 result.update(ok=True, message=message)

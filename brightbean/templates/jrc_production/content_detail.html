@@ -58,25 +58,28 @@
                 </form>
                 {% endif %}
             </div>
-            <div class="flex flex-wrap gap-2">
-                <span class="rounded-full bg-stone-100 px-3 py-1.5 text-sm font-medium text-stone-700">{{ post.get_status_display }}</span>
-            </div>
-        </div>
-        <div class="mt-5 grid grid-cols-1 gap-3 border-t border-stone-100 pt-4 sm:grid-cols-3">
-            {# P2-B48 (JRC-91): the outputs with their own dates and states (AK1); the content's optional Target date (AK2) only when set or without outputs. #}
-            <div class="min-w-0{% if not show_target_date %} content-outputs-wide{% endif %}" data-content-outputs>
-                <div class="output-heading">
-                    <p class="text-xs text-stone-400" id="content-channels-label">Outputs</p>
-                    {% if can_edit_proposal %}<button type="button" class="target-date-start" data-set-target-date{% if show_target_date %} hidden{% endif %}>Set target date</button>{% endif %}
+            <div class="content-header-actions">
+                {% if new_draft %}
+                {% timezone workspace.effective_timezone %}
+                <form method="post" action="{{ detail_tab_query }}" class="pending-stage-form" data-pending-stage>{% csrf_token %}
+                    <input type="hidden" name="action" value="change_pending_stage">
+                    <label class="sr-only" for="content-stage">Stage</label>
+                    <select id="content-stage" name="stage" class="content-field">{% for value, label in pending_stage_choices %}<option value="{{ value }}"{% if value == pending_stage %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+                    {% if can_plan_pending %}
+                    <label class="pending-stage-date" data-pending-date-label>Publication date ({{ workspace.effective_timezone }})
+                        <input type="datetime-local" name="publish_at" value="{{ pending_date|date:'Y-m-d\TH:i' }}" class="content-field">
+                    </label>
+                    {% endif %}
+                    <button class="detail-button" type="submit">Save stage</button>
+                </form>
+                {% endtimezone %}
+                {% else %}
+                <div data-stage-field data-url="{% url 'jrc_production:board_actions' %}" data-post="{{ post.id }}" data-stage="{{ pipeline_stage }}" data-can-approve="{{ can_approve_stage|yesno:'1,0' }}" data-moves="{{ stage_moves|join:' ' }}" data-title="{{ post.title|default:'Untitled content' }}">
+                    {% if stage_moves %}<label for="content-stage" class="sr-only">Stage</label>
+                    <select id="content-stage" class="content-field">{% for value, label in stage_choices %}<option value="{{ value }}" {% if value == pipeline_stage %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+                    {% else %}<p class="content-stage-label" data-stage-label>{{ pipeline_stage_label }}</p>{% endif %}
                 </div>
-                <div id="content-channels" data-channel-tags data-url="{% url 'jrc_production:channels' workspace_id=workspace.id post_id=post.id %}">{% include "jrc_production/_channel_tags.html" %}</div>
-            </div>
-            {% include "jrc_production/_target_date.html" %}
-            {# P2-B25 (JRC-48): Stage in place of Category; a change is a move like a drag on the board (stage-move.js). #}
-            <div class="min-w-0" data-stage-field data-url="{% url 'jrc_production:board_actions' %}" data-post="{{ post.id }}" data-stage="{{ pipeline_stage }}" data-can-approve="{{ can_approve_stage|yesno:'1,0' }}" data-moves="{{ stage_moves|join:' ' }}" data-title="{{ post.title|default:'Untitled content' }}">
-                {% if stage_moves %}<label for="content-stage" class="block text-xs text-stone-400">Stage</label>
-                <select id="content-stage" class="content-field">{% for value, label in stage_choices %}<option value="{{ value }}" {% if value == pipeline_stage %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
-                {% else %}<p class="text-xs text-stone-400">Stage</p><p class="mt-1 text-sm font-medium text-stone-700" data-stage-label>{{ pipeline_stage_label }}</p>{% endif %}
+                {% endif %}
                 {% if can_view_trash %}
                 {% url 'jrc_production:trash' as trash_url %}
                 <a class="content-trash-link" href="{{ trash_url }}?client={{ workspace.pk }}&amp;post={{ post.pk }}" data-open-trash aria-haspopup="dialog" hx-get="{{ trash_url }}?client={{ workspace.pk }}&amp;post={{ post.pk }}&amp;dialog=1" hx-target="#trash-dialog-body">
@@ -85,6 +88,9 @@
                 </a>
                 {% endif %}
             </div>
+        </div>
+        <div class="mt-5 border-t border-stone-100 pt-4" data-content-outputs>
+            <div id="content-channels" data-channel-tags data-url="{% url 'jrc_production:channels' workspace_id=workspace.id post_id=post.id %}">{% include "jrc_production/_channel_tags.html" %}</div>
         </div>
     </header>
 

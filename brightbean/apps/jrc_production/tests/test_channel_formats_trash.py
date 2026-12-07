@@ -177,10 +177,12 @@ def test_remove_last_output_and_add_same_format_before_restore(content, channel,
     assert Post.objects.filter(pk=content.pk).exists()
     assert not content.platform_posts.exists()
     new_output = add_content_channel(content, channel.pk, user)
+    assert new_output.display_name == "Reel 1"
     manage_output_trash(output.pk, user)
     output.refresh_from_db()
-    assert output.display_name == "Reel 1"
-    assert new_output.display_name == "Reel 2"
+    new_output.refresh_from_db()
+    assert output.display_name == "Reel"
+    assert new_output.display_name == "Reel 1"
     assert set(content.platform_posts.values_list("pk", flat=True)) == {output.pk, new_output.pk}
 
 

@@ -47,7 +47,6 @@ from apps.members.permissions import (
     can_publish_directly,
     can_schedule,
     can_view_trash,
-    is_client,
 )
 from apps.social_accounts.models import SocialAccount
 from apps.workspaces.models import Workspace
@@ -66,17 +65,16 @@ from .detail_navigation import (
     selected_output,
     tab_query,
 )
-from .forms import ProposedDateForm, PublicationDateForm
+from .forms import PublicationDateForm
 from .models import (
     ContentCategoryChange,
-    ContentProposalChange,
     ContentRename,
     ManualPublication,
     PipelineStage,
     ProductionStage,
     ShotlistChange,
 )
-from .output_dates import card_date, content_output_dates
+from .output_dates import card_date, content_output_dates, output_date
 from .services import (
     add_content_channel,
     addable_outputs,
@@ -84,14 +82,11 @@ from .services import (
     can_create_content,
     can_manage_channels,
     can_rename_content,
-    change_proposed_date,
-    content_membership,
     create_content,
     decide_output,
     initial_stages,
     latest_phase_tab,
     mark_published_manually,
-    may_edit_shared_proposal,
     output_options,
     parse_output_choice,
     pipeline_stage,
@@ -102,7 +97,6 @@ from .services import (
     rename_output,
     require_created,
     set_publication_date,
-    shows_target_date,
 )
 from .trash import can_trash_content
 from .trash_views import content_trash_count, trash_message, trash_ticket
@@ -254,7 +248,7 @@ def _board_card(post, membership, comment_count=0):
         # Ready needs a date; offered from Approved, and from a draft where approval is not required (P1-B27).
         "can_plan": PipelineStage.READY in moves,
         "client_review": any(pp.status == "pending_client" for pp in variants),
-        # P2-B48 (AK3): the nearest unpublished output date, "+N" other dated outputs, else the Target date.
+        # The nearest upcoming format date and the count of other dated formats.
         "date": dates.at,
         "date_label": dates.label,
         "date_more": dates.more,
@@ -262,14 +256,15 @@ def _board_card(post, membership, comment_count=0):
         "upcoming_date": dates.upcoming_at,
         "comment_count": comment_count,
         "content_item_count": sum(v.content_item_count for v in variants),
-        "channels": _card_channels(variants),
+        "channels": _card_channels(dates.formats),
     }
 
 
-def _card_channels(variants):
+def _card_channels(dates):
     """The board shows the content as a whole (P2-B14): each channel once, with its outputs' formats."""
     channels = {}
-    for variant in sorted(variants, key=lambda item: item.output_sort_key):
+    for date in dates:
+        variant = date.output
         account = variant.social_account
         entry = channels.setdefault(
             account.pk,
@@ -277,9 +272,12 @@ def _card_channels(variants):
                 "account": account,
                 "name": account.jrc_channel_name or account.jrc_platform_name,
                 "formats": [],
+                "dates": [],
             },
         )
-        entry["formats"].append(variant.display_name)
+        name = variant.display_name
+        entry["formats"].append(name)
+        entry["dates"].append({"name": name, "date": date})
     return list(channels.values())
 
 
@@ -343,7 +341,9 @@ def _board_context(request):
             Prefetch(
                 "platform_posts",
                 queryset=with_content_item_counts(
-                    PlatformPost.objects.select_related("social_account__jrc_channel", "jrc_publication")
+                    PlatformPost.objects.select_related(
+                        "social_account__jrc_channel", "jrc_publication", "manual_schedule_recorded_by"
+                    )
                 ),
             ),
             Prefetch("jrc_thumbnails", queryset=_thumbnail_previews(), to_attr="thumbnail_previews"),
@@ -359,9 +359,12 @@ def _board_context(request):
     start, end = filters["date_from"], filters["date_to"]
     if posts and (start or end):
         zone = ZoneInfo(membership.workspace.effective_timezone)
-        dated = ((post, post.publication_timing.at) for post in posts)
-        days = ((post, timezone.localdate(when, zone)) for post, when in dated if when)
-        posts = [post for post, day in days if (not start or start <= day) and (not end or day <= end)]
+
+        def in_range(post):
+            days = (timezone.localdate(row.at, zone) for row in content_output_dates(post) if row.at)
+            return any((not start or start <= day) and (not end or day <= end) for day in days)
+
+        posts = [post for post in posts if in_range(post)]
     search_warning = ""
     if query:
         from .search import search_content
@@ -557,7 +560,9 @@ def _card_for(post, membership):
             Prefetch(
                 "platform_posts",
                 queryset=with_content_item_counts(
-                    PlatformPost.objects.select_related("social_account__jrc_channel", "jrc_publication")
+                    PlatformPost.objects.select_related(
+                        "social_account__jrc_channel", "jrc_publication", "manual_schedule_recorded_by"
+                    )
                 ),
             )
         )
@@ -705,48 +710,6 @@ def rename(request, workspace_id, post_id):
     return redirect(reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.pk, "post_id": post.pk}))
 
 
-@login_required
-@require_POST
-def proposed_date(request, workspace_id, post_id):
-    post = get_object_or_404(Post, pk=post_id, workspace_id=workspace_id)
-    membership = content_membership(post.workspace, request.user)
-    if not may_edit_shared_proposal(post, membership):
-        raise PermissionDenied("You cannot change this publication date.")
-    form = ProposedDateForm(request.POST)
-    with timezone.override(ZoneInfo(post.workspace.effective_timezone)):
-        if not form.is_valid():
-            return JsonResponse({"error": " ".join(form.errors["proposed_publish_at"])}, status=400)
-        value = form.cleaned_data["proposed_publish_at"]
-        try:
-            change_proposed_date(post, value, request.user)
-            post.refresh_from_db(fields=["proposed_publish_at"])
-        except ValidationError as exc:
-            return JsonResponse({"error": " ".join(exc.messages)}, status=400)
-        return JsonResponse(
-            {
-                "proposed_publish_at": timezone.localtime(value).strftime("%Y-%m-%dT%H:%M") if value else "",
-                "target_date_html": _target_date_html(request, post, membership),
-            }
-        )
-
-
-def _target_date_context(post, membership):
-    can_edit = may_edit_shared_proposal(post, membership)
-    return {
-        "can_edit_proposal": can_edit,
-        "can_clear_proposal": can_edit and not is_client(membership) and post.proposed_publish_at is not None,
-        "show_target_date": shows_target_date(post),
-    }
-
-
-def _target_date_html(request, post, membership):
-    return render_to_string(
-        "jrc_production/_target_date.html",
-        {"post": post, "workspace": post.workspace, **_target_date_context(post, membership)},
-        request=request,
-    )
-
-
 # P1-B08: Concept (the idea worked out in versions) comes before the Script.
 TABS = (
     "concept",
@@ -859,7 +822,9 @@ def content_detail(request, workspace_id, post_id):
         .prefetch_related(
             Prefetch(
                 "platform_posts",
-                queryset=PlatformPost.objects.select_related("social_account__jrc_channel", "jrc_publication"),
+                queryset=PlatformPost.objects.select_related(
+                    "social_account__jrc_channel", "jrc_publication", "manual_schedule_recorded_by"
+                ),
             )
         ),
         pk=post_id,
@@ -890,6 +855,12 @@ def content_detail(request, workspace_id, post_id):
     date_error = ""
     action = request.POST.get("action")
     date_actions = {"set_date", "change_proposed_output_date", "change_output_date", "propose_output_date"}
+    if request.method == "POST" and action == "change_pending_stage":
+        try:
+            new_content_drafts.change_stage(request, workspace_id, post_id)
+        except ValidationError as exc:
+            messages.error(request, " ".join(exc.messages))
+        return redirect(request.path + tab_query(active_tab, output=output_key, return_to=return_to))
     if request.method == "POST" and action in date_actions:
         require_created(post)
         if action == "set_date" and not can_schedule(membership):
@@ -919,7 +890,12 @@ def content_detail(request, workspace_id, post_id):
                 value = date_form.cleaned_data["scheduled_at"]
                 if action == "set_date":
                     set_publication_date(
-                        post, variant.pk, request.user, value, revision=request.POST.get("date_revision")
+                        post,
+                        variant.pk,
+                        request.user,
+                        value,
+                        revision=request.POST.get("date_revision"),
+                        confirm_manual=True,
                     )
                 else:
                     change_output_date(
@@ -935,7 +911,7 @@ def content_detail(request, workspace_id, post_id):
             else:
                 messages.success(
                     request,
-                    "Publication date saved. Publish this channel manually at the planned time."
+                    "Manual scheduling recorded."
                     if action == "set_date"
                     else f"Publication date of {variant.output_title} updated."
                     if from_header
@@ -1059,16 +1035,30 @@ def content_detail(request, workspace_id, post_id):
             )
     elif active_tab in ("publish", "content"):
         outputs = enabled_outputs(post)
-        if active_tab == "content":
-            from apps.jrc_video.presentation import opening_content_output
-
-            output_key = opening_content_output(outputs, output_key, request.GET.get("item", ""))
-
     elif active_tab == "thumbnails":
         from apps.jrc_thumbnails.services import video_outputs
 
         outputs = video_outputs(post)
-    output = selected_output(outputs, output_key)
+    unavailable_output = None
+    if (
+        output_key
+        and active_tab in {"content", "thumbnails", "publish"}
+        and _UUID_RE.fullmatch(output_key)
+        and not any(str(item.pk) == output_key for item in outputs)
+    ):
+        unavailable_output = (
+            post.platform_posts.filter(pk=output_key, social_account__workspace_id=workspace.pk)
+            .select_related("social_account__jrc_channel")
+            .first()
+        )
+    if active_tab == "content":
+        if unavailable_output is None:
+            from apps.jrc_video.presentation import opening_content_output
+
+            output_key = opening_content_output(outputs, output_key, request.GET.get("item", ""))
+        else:
+            outputs = sorted([*outputs, unavailable_output], key=lambda item: item.output_sort_key)
+    output = unavailable_output or selected_output(outputs, output_key)
     can_view_internal_notes = membership.workspace_role not in ("client", "viewer")
     visible_comments = comment_services.get_comments_for_post(post, request.user)
     comments = [c for c in visible_comments if comment_services.section_key(c)[0] == "discussion"]
@@ -1231,22 +1221,6 @@ def content_detail(request, workspace_id, post_id):
         for event in ContentCategoryChange.objects.filter(post=post).select_related("user")
     )
 
-    def proposal_label(value):
-        if value is None:
-            return "None"
-        return timezone.localtime(value, ZoneInfo(workspace.effective_timezone)).strftime("%b %d, %Y · %H:%M %Z")
-
-    history.extend(
-        {
-            "kind": "proposal",
-            "created_at": event.created_at,
-            "actor": event.user,
-            "label": f"Target date changed from “{proposal_label(event.old_at)}” to “{proposal_label(event.new_at)}”",
-            "note": "",
-            "can_view_note": True,
-        }
-        for event in ContentProposalChange.objects.filter(post=post).select_related("user")
-    )
     version_actions = {
         "duplicate": "Created new",
         "latest": "Made latest",
@@ -1269,10 +1243,13 @@ def content_detail(request, workspace_id, post_id):
     history.sort(key=lambda item: item["created_at"], reverse=True)
 
     video_context = {}
-    if active_tab == "content" and output:
+    if active_tab == "content" and output and not unavailable_output:
         from apps.jrc_video.presentation import content_panel
 
+        from .services import may_resubmit_output
+
         video_context = content_panel(post, request.user, membership, output, request.GET, return_to)
+        video_context["can_submit_output"] = not pending and may_resubmit_output(output, membership)
     approval_ctx = {}
     if active_tab == "approval":
         try:
@@ -1318,7 +1295,8 @@ def content_detail(request, workspace_id, post_id):
             for item in VideoAsset.objects.filter(platform_post__post=post).select_related("final_version")
         }
         publications = {
-            item.platform_post_id: item for item in ManualPublication.objects.filter(platform_post__post=post)
+            item.platform_post_id: item
+            for item in ManualPublication.objects.filter(platform_post__post=post).select_related("published_by")
         }
         for variant in outputs:
             account = variant.social_account
@@ -1328,8 +1306,8 @@ def content_detail(request, workspace_id, post_id):
             caption = carousel_output["caption"]
             content = [row["item"] for row in carousel_output["items"]]
             timing = variant.publication_timing
-            proposed_date = not publication and timing.proposed
-            scheduled_at = publication.published_at if publication else timing.at
+            publication_date = output_date(variant)
+            scheduled_at = publication_date.at
             if scheduled_at:
                 scheduled_at = timezone.localtime(scheduled_at, ZoneInfo(workspace.effective_timezone or "UTC"))
             video_final = bool(
@@ -1345,17 +1323,19 @@ def content_detail(request, workspace_id, post_id):
             posting_queues = list(account.queues.filter(workspace=workspace, is_active=True)) if may_queue else []
             slot_blocker = posting_slot_blocker(variant, membership) if posting_queues else ""
             date_action = ""
-            can_commit_proposed_date = proposed_date and may_schedule and not schedule_blocker
-            if not pending and scheduled_at and drop_refusal(variant, membership, date_only=True) is None:
-                date_action = "change_proposed_output_date" if proposed_date else "change_output_date"
-            if (
-                not date_action
-                and (not scheduled_at or (can_commit_proposed_date and scheduled_at > timezone.now()))
-                and variant.status != "scheduled"
-                and may_schedule
+            if not pending and drop_refusal(variant, membership, date_only=True) is None:
+                if not scheduled_at:
+                    date_action = "propose_output_date"
+                elif timing.proposed and not publication_date.published:
+                    date_action = "change_proposed_output_date"
+                else:
+                    date_action = "change_output_date"
+            can_confirm_manual = (
+                may_schedule
                 and not schedule_blocker
-            ):
-                date_action = "set_date"
+                and not publication_date.published
+                and (bool(date_action) or not variant.manually_scheduled)
+            )
             missing = missing_for_publication(
                 variant, caption=caption, video=video, content=content, membership=membership
             )
@@ -1369,12 +1349,11 @@ def content_detail(request, workspace_id, post_id):
                     "label": variant.output_title,
                     "caption": caption,
                     "scheduled_at": scheduled_at,
-                    "scheduled_label": (scheduled_at.strftime("%b %-d, %Y · %-I:%M %p %Z") if scheduled_at else ""),
-                    "can_schedule": bool(date_action),
+                    "can_schedule": bool(date_action) or can_confirm_manual,
                     "date_action": date_action,
                     "date_revision": date_revision(variant),
-                    "proposed_date": proposed_date,
-                    "can_commit_proposed_date": can_commit_proposed_date and date_action != "set_date",
+                    "date": publication_date,
+                    "can_confirm_manual": can_confirm_manual,
                     "schedule_blocker": schedule_blocker if may_schedule and publication is None else "",
                     "posting_queues": posting_queues if not slot_blocker else (),
                     "slot_blocker": slot_blocker if not variant.is_manual_output and publication is None else "",
@@ -1402,7 +1381,8 @@ def content_detail(request, workspace_id, post_id):
                     "video_final": video_final,
                     "video_number": video.final_version.number if video_final else None,
                     "has_video": bool(video),
-                    "published": publication is not None,
+                    "published": publication_date.published,
+                    "manual_publication": publication,
                     "publication_url": publication.post_url if publication else "",
                     "can_mark": can_publish and not schedule_blocker and not missing,
                     "can_publish": can_publish,
@@ -1437,6 +1417,12 @@ def content_detail(request, workspace_id, post_id):
             if pending
             else PipelineStage(pipeline_stage(post)).label,
             "stage_choices": PipelineStage.choices,
+            "can_plan_pending": pending and PipelineStage.READY in initial_stages(membership),
+            "pending_stage_choices": [(value, PipelineStage(value).label) for value in initial_stages(membership)]
+            if pending and not fragment
+            else [],
+            "pending_stage": (post.jrc_production.pending_stage or pipeline_stage(post)) if pending else "",
+            "pending_date": post.publication_timing.at if pending else None,
             "stage_moves": stage_moves,
             "can_approve_stage": not pending and can_approve_now(post, membership, stage_moves),
             "active_tab": active_tab,
@@ -1450,6 +1436,7 @@ def content_detail(request, workspace_id, post_id):
             ],
             "output_tab_names": OUTPUT_TABS,
             "return_to": return_to,
+            "detail_url": request.path,
             "detail_tab_query": tab_query(active_tab, output=output.pk if output else None, return_to=return_to),
             "tab_outputs": outputs,
             "output_links": output_tabs(
@@ -1460,6 +1447,8 @@ def content_detail(request, workspace_id, post_id):
                 marks=output_marks(outputs) if active_tab == "approval" else None,
             ),
             "selected_output": output,
+            "unavailable_output": unavailable_output,
+            "unavailable_enabled": unavailable_output and channel_enabled(unavailable_output.social_account),
             "history": history[:100],
             "empty_initial_text": TextVersion.objects.filter(
                 document__post=post, document__kind=active_tab, state=TextVersion.State.FINAL, number=1, text=""
@@ -1468,7 +1457,6 @@ def content_detail(request, workspace_id, post_id):
             else False,
             "can_view_internal_notes": can_view_internal_notes,
             "can_edit_posts": text_services.can_edit_text(post, membership),
-            **_target_date_context(post, membership),
             "comments": comments,
             "visible_comments": visible_comments,
             "can_resolve_comments": can_moderate_comments(membership),
@@ -1493,7 +1481,7 @@ def content_detail(request, workspace_id, post_id):
             "trash_count": content_trash_count(post, membership) if not fragment else 0,
             # P2-B51: started on the New content page, not created yet (Create content / Cancel).
             "new_draft": not fragment and new_content_drafts.is_draft(request, post),
-            **_channel_tags_context(post, membership),
+            **_channel_tags_context(post, membership, return_to),
         },
     )
     # The panel and the page share one address: a cache must never answer one with the other.
@@ -1505,25 +1493,20 @@ def content_detail(request, workspace_id, post_id):
     return response
 
 
-def _channel_tags_context(post, membership):
-    """The channel tags in the detail header (P2-B08); the same rules as the services that change them."""
+def _channel_tags_context(post, membership, return_to):
+    """The formats table and its controls in the detail header."""
     return {
         "can_trash_outputs": can_move_to_trash(post, membership),
         "can_manage_channels": can_manage_channels(post, membership),
-        # ``_lock_channel_content``: channels change only while every copy is still in Editing.
-        "channels_locked": post.platform_posts.exclude(status=PlatformPost.Status.DRAFT).exists(),
+        "can_add_outputs": pipeline_stage(post) != PipelineStage.PUBLISHED,
         "addable_outputs": addable_outputs(post),
         "content_outputs": sorted(post.platform_posts.all(), key=lambda variant: variant.output_sort_key),
-        "output_date_tags": _output_date_tags(post, membership),
+        "format_rows": _format_rows(post, membership, return_to),
     }
 
 
-def _output_date_tags(post, membership):
-    """P2-B48 (JRC-91, AK1): each output tag's date and state, and which date change it offers.
-
-    The same rights as a calendar drop and the Publish date (``drop_refusal``): a dated output changes
-    its date, an undated one gets a first proposed date. Manual publications can be corrected.
-    """
+def _format_rows(post, membership, return_to):
+    """Each format's destinations, date state and permitted date change."""
     tags = []
     for row in content_output_dates(post):
         action = ""
@@ -1534,7 +1517,14 @@ def _output_date_tags(post, membership):
                 action = "change_proposed_output_date"
             else:
                 action = "change_output_date"
-        tags.append({"output": row.output, "date": row, "action": action, "revision": date_revision(row.output)})
+        links = {
+            tab: tab_query(tab, output=row.output.pk if tab != "script" else None, return_to=return_to)
+            for tab in ("script", "content", "thumbnails", "approval", "publish")
+        }
+        links["script"] += f"#script-output-{row.output.pk}"
+        tags.append(
+            {"output": row.output, "date": row, "action": action, "revision": date_revision(row.output), "links": links}
+        )
     return tags
 
 
@@ -1599,10 +1589,13 @@ def channels(request, workspace_id, post_id):
     post = Post.objects.prefetch_related(
         Prefetch(
             "platform_posts",
-            queryset=PlatformPost.objects.select_related("social_account__jrc_channel", "jrc_publication"),
+            queryset=PlatformPost.objects.select_related(
+                "social_account__jrc_channel", "jrc_publication", "manual_schedule_recorded_by"
+            ),
         )
     ).get(pk=post.pk)
     detail_url = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.pk, "post_id": post.pk})
+    return_to = detail_return_to(request, detail_url)
     html = render_to_string(
         "jrc_production/_channel_tags.html",
         {
@@ -1612,9 +1605,9 @@ def channels(request, workspace_id, post_id):
             "detail_tab_query": tab_query(
                 request.POST.get("tab", ""),
                 output=request.POST.get("output"),
-                return_to=detail_return_to(request, detail_url),
+                return_to=return_to,
             ),
-            **_channel_tags_context(post, membership),
+            **_channel_tags_context(post, membership, return_to),
         },
         request=request,
     )
@@ -1622,7 +1615,6 @@ def channels(request, workspace_id, post_id):
     return JsonResponse(
         {
             "html": html,
-            "target_date_html": _target_date_html(request, post, membership),
             "trash_count": content_trash_count(post, membership),
             "undo": undo,
             key: message,
@@ -2027,7 +2019,10 @@ def approval_decision(request, workspace_id, post_id):
         raise Http404 from exc
     except ValidationError as exc:
         messages.error(request, " ".join(exc.messages))
-    query = tab_query("approval", output=output_query if _UUID_RE.fullmatch(output_query) else None)
-    return redirect(
-        reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.id, "post_id": post.id}) + query
+    detail_url = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.id, "post_id": post.id})
+    query = tab_query(
+        "approval",
+        output=output_query if _UUID_RE.fullmatch(output_query) else None,
+        return_to=detail_return_to(request, detail_url),
     )
+    return redirect(detail_url + query)

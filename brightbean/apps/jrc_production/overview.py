@@ -25,7 +25,7 @@ from apps.members.models import OrgMembership, WorkspaceMembership
 from apps.workspaces.models import Workspace
 
 from .models import PipelineStage
-from .output_dates import card_date
+from .output_dates import card_date, output_date
 from .services import pipeline_stage
 from .shotlist import with_shotlist_progress
 
@@ -89,7 +89,9 @@ def overview_board(request):
         .prefetch_related(
             Prefetch(
                 "platform_posts",
-                queryset=PlatformPost.objects.select_related("social_account__jrc_channel", "jrc_publication"),
+                queryset=PlatformPost.objects.select_related(
+                    "social_account__jrc_channel", "jrc_publication", "manual_schedule_recorded_by"
+                ),
             )
         )
         .order_by("-updated_at", "id")
@@ -110,7 +112,7 @@ def overview_board(request):
                 "upcoming_date": dates.upcoming_at,
                 "client_review": any(pp.status == "pending_client" for pp in post.platform_posts.all()),
                 # P2-B14 outputs: each channel once with its outputs' formats, as on the board.
-                "channels": _card_channels(post.platform_posts.all()),
+                "channels": _card_channels(dates.formats),
             }
         )
     for column in columns.values():
@@ -196,7 +198,7 @@ def overview_content(request, post_id):
             "post": post,
             "workspace": workspace,
             "stage_label": PipelineStage(pipeline_stage(post)).label,
-            "variants": variants,
+            "format_dates": [output_date(variant) for variant in variants],
             "concept": _latest_text(post, TextDocument.Kind.CONCEPT),
             "script": _latest_text(post, TextDocument.Kind.SCRIPT),
             "captions": captions,

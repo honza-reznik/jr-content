@@ -600,6 +600,42 @@ class SentTabCheckboxTests(BulkActionBase):
         # `failed` is not protected — bulk retry (publish) and delete both work.
         self.assertIn(f"$store.sel.toggle('{pp.id}')", self._sent_html())
 
+    def test_sent_rows_use_each_outputs_actual_date(self):
+        today = timezone.now()
+        published = self._pp("published", scheduled_at=today - timedelta(days=5))
+        published.published_at = today - timedelta(days=1)
+        published.save(update_fields=["published_at"])
+        failed = self._pp("failed", scheduled_at=today - timedelta(days=3))
+
+        response = self.client.get(reverse("calendar:publish_tab_sent", args=[self.workspace.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(list(response.context["platform_posts"]), [published, failed])
+        self.assertEqual(response.context["platform_posts"][0].effective_at, published.published_at)
+
+
+class ApprovalTabOrderTests(BulkActionBase):
+    def test_approvals_use_dates_of_the_matching_outputs(self):
+        today = timezone.now()
+        earlier = self._pp("pending_review")
+        earlier.proposed_publish_at = today + timedelta(days=2)
+        earlier.save(update_fields=["proposed_publish_at"])
+        later = self._pp("pending_review")
+        later.proposed_publish_at = today + timedelta(days=4)
+        later.save(update_fields=["proposed_publish_at"])
+        unrelated = self._pp("pending_review", account=self.other_account, post=later.post)
+        unrelated.proposed_publish_at = today + timedelta(days=1)
+        unrelated.save(update_fields=["proposed_publish_at"])
+
+        self.client.force_login(self.owner)
+        response = self.client.get(
+            reverse("calendar:publish_tab_approvals", args=[self.workspace.pk]),
+            {"channel": self.account.pk},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["posts"], [earlier.post, later.post])
+
 
 class ReschedulePermissionTests(BulkActionBase):
     """Drag-and-drop promotes draft/failed chips to ``scheduled``."""

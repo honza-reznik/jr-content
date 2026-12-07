@@ -1,5 +1,5 @@
 # JR Content: přidáno 2026-11-29 (blok P2-B48, JRC-91, JRC-85), AGPL-3.0.
-"""Publication dates per output: header tags, the optional Target date, board cards, calendar chips."""
+"""Publication dates per output: format table, legacy dates, board cards, calendar chips."""
 
 import re
 from datetime import datetime, timedelta
@@ -50,7 +50,7 @@ def _detail(client, workspace, post, **params):
 
 
 def _tag(html, output):
-    match = re.search(rf'<li class="channel-tag"[^>]*data-output-tag="{output.pk}".*?</li>', html, re.S)
+    match = re.search(rf'<tr[^>]*data-output-tag="{output.pk}".*?</tr>', html, re.S)
     assert match, f"no tag for {output.pk}"
     return match.group(0)
 
@@ -61,7 +61,7 @@ def test_header_shows_each_output_with_its_own_date_and_state(client, workspace,
     client.force_login(user)
     html = _detail(client, workspace, post).content.decode()
     assert "Proposed publish date" not in html
-    assert "data-target-date hidden" in html  # no Target date set and the content has outputs (AK2)
+    assert "data-target-date" not in html
     assert reel_1.display_name != reel_2.display_name  # Reel 1, Reel 2
     reel_1_tag = _tag(html, reel_1)
     assert reel_1.display_name in reel_1_tag and "May 12, 09:00" in reel_1_tag and "Proposed" in reel_1_tag
@@ -298,13 +298,13 @@ def test_published_tags_say_how_the_output_went_out(client, workspace, user, fou
     PlatformPost.objects.filter(pk=reel_2.pk).update(status="published", published_at=sent, proposed_publish_at=None)
     client.force_login(user)
     html = _detail(client, workspace, post).content.decode()
-    assert "Published (manually)" in _tag(html, reel_1)
+    assert "Published" in _tag(html, reel_1)
     auto = _tag(html, reel_2)
     assert "Published" in auto and "manually" not in auto and "data-output-date-form" not in auto
     for output in (reel_1, reel_2, story):
         output.refresh_from_db()
-    assert output_stage(reel_1)[1] == "Published (manually)"
-    assert output_stage(reel_2)[1] == "Published (automatically)"
+    assert output_stage(reel_1)[1] == "Published"
+    assert output_stage(reel_2)[1] == "Published"
     assert output_stage(story)[1] == "Proposed"
 
 
@@ -343,32 +343,56 @@ def test_header_corrects_manual_publication_to_a_past_date(client, workspace, us
 
 
 @pytest.mark.django_db
-def test_target_date_is_optional_and_not_an_output_date(client, workspace, user):
+def test_legacy_target_date_survives_without_becoming_a_format_date(client, workspace, user):
     client.force_login(user)
     idea = create_content(workspace, "Idea without outputs", user)
-    html = _detail(client, workspace, idea).content.decode()
-    assert "data-target-date" in html and "Target date" in html  # no outputs: shown even when empty
-    header = reverse("jrc_production:proposed_date", args=[workspace.pk, idea.pk])
-    assert client.post(header, {"proposed_publish_at": "2035-07-01T09:00"}).status_code == 200
+    old = _at(workspace, 2035, 7, 1, 9)
+    Post.objects.filter(pk=idea.pk).update(proposed_publish_at=old, scheduled_at=old)
     idea.refresh_from_db()
-    assert idea.proposed_publish_at == _at(workspace, 2035, 7, 1, 9)
-    assert card_date(idea).label == "Target" and card_date(idea).at == idea.proposed_publish_at
+    html = _detail(client, workspace, idea).content.decode()
+    assert "Target date" not in html and "data-target-date" not in html
+    assert card_date(idea).at is None
+    calendar = client.get(
+        reverse("calendar:calendar", args=[workspace.pk]),
+        {"mode": "calendar", "view": "day", "date": "2035-07-01"},
+    )
+    assert b"Idea without outputs" not in calendar.content
 
-    # A new output starts at the Target date as its own date; changing the Target date later leaves it.
     instagram = create_manual_channel(workspace, "instagram", "Instagram")
     reel = add_content_channel(idea, instagram.pk, user)
-    reel.refresh_from_db()
-    assert reel.proposed_publish_at == _at(workspace, 2035, 7, 1, 9)
-    assert client.post(header, {"proposed_publish_at": "2035-07-05T09:00"}).status_code == 200
-    reel.refresh_from_db()
-    assert reel.proposed_publish_at == _at(workspace, 2035, 7, 1, 9)
-    html = _detail(client, workspace, idea).content.decode()
-    assert "data-target-date" in html  # set: still shown next to the outputs
-    assert client.post(header, {"proposed_publish_at": ""}).status_code == 200
-    html = _detail(client, workspace, idea).content.decode()
-    assert "data-target-date hidden" in html
-    reel.refresh_from_db()
-    assert reel.proposed_publish_at == _at(workspace, 2035, 7, 1, 9)
+    assert reel.proposed_publish_at is None
+    assert card_date(idea).at is None
+    idea.refresh_from_db()
+    assert idea.proposed_publish_at == old
+
+
+@pytest.mark.django_db
+def test_calendar_list_filters_by_individual_format_dates(client, workspace, user, four_outputs):
+    post, _, reel_2, story, forendors = four_outputs
+    old = _at(workspace, 2035, 5, 11, 9)
+    Post.objects.filter(pk=post.pk).update(proposed_publish_at=old, scheduled_at=old)
+    same_day = _at(workspace, 2035, 5, 10, 9)
+    PlatformPost.objects.filter(pk=forendors.pk).update(proposed_publish_at=same_day)
+    competitor = create_content(workspace, "Another post", user, social_account_ids=[reel_2.social_account_id])
+    competitor.platform_posts.update(proposed_publish_at=_at(workspace, 2035, 5, 10, 14))
+    client.force_login(user)
+    url = reverse("calendar:calendar", args=[workspace.pk])
+    for channel, day, expected in [
+        (reel_2.social_account_id, "2035-05-10", [post.pk, competitor.pk]),
+        (forendors.social_account_id, "2035-05-12", []),
+        (reel_2.social_account_id, "2035-05-11", []),
+    ]:
+        response = client.get(
+            url, {"mode": "calendar", "view": "list", "channel": channel, "start_date": day, "end_date": day}
+        )
+        assert response.status_code == 200
+        posts = response.context["posts"]
+        assert [row.pk for row in posts] == expected
+        if expected:
+            assert [date.output.pk for date in posts[0].output_dates] == [reel_2.pk]
+            assert b"May 10, 18:00" in response.content
+            assert b"May 10, 09:00" not in response.content
+            assert f'title="{story.output_title}"'.encode() not in response.content
 
 
 @pytest.mark.django_db
@@ -381,14 +405,12 @@ def test_target_date_survives_scheduling_unscheduling_and_publication(client, wo
     output.platform_specific_caption = "Test caption"
     output.save(update_fields=["platform_specific_caption"])
     client.force_login(user)
-    target = reverse("jrc_production:proposed_date", args=[workspace.pk, post.pk])
-    assert client.post(target, {"proposed_publish_at": "2035-07-01T09:00"}).status_code == 200
+    expected = _at(workspace, 2035, 7, 3, 9)
+    Post.objects.filter(pk=post.pk).update(proposed_publish_at=expected)
     scheduled = _at(workspace, 2035, 7, 8, 18)
     set_publication_date(post, output.pk, user, scheduled)
-    assert client.post(target, {"proposed_publish_at": "2035-07-03T09:00"}).status_code == 200
     post.refresh_from_db()
     output.refresh_from_db()
-    expected = _at(workspace, 2035, 7, 3, 9)
     assert post.proposed_publish_at == expected and output.scheduled_at == scheduled
     bulk = reverse("calendar:bulk_platform_action", args=[workspace.pk])
     assert client.post(bulk, {"action": "draft", "platform_post_ids": output.pk}).status_code == 200
@@ -411,7 +433,7 @@ def test_an_output_without_its_own_date_does_not_follow_the_target_date(workspac
     reel = post.platform_posts.get()
     assert reel.publication_timing.at is None
     dates = card_date(post)
-    assert dates.label == "Target" and dates.at == _at(workspace, 2035, 8, 1, 9) and dates.more == 0
+    assert dates.at is None and dates.more == 0
 
 
 @pytest.mark.django_db
@@ -519,7 +541,7 @@ def test_moving_every_output_together_keeps_their_own_dates_and_the_target_date(
     post = create_content(workspace, "All at once", user, publish_at=target, social_account_ids=[instagram.pk])
     reel = post.platform_posts.get()
     reel.refresh_from_db()
-    assert reel.proposed_publish_at == target  # created with the Target date as its own date
+    assert reel.proposed_publish_at == target
     client.force_login(user)
     moved = client.post(
         reverse("calendar:reschedule", args=[workspace.pk]),
@@ -529,7 +551,7 @@ def test_moving_every_output_together_keeps_their_own_dates_and_the_target_date(
     reel.refresh_from_db()
     post.refresh_from_db()
     assert reel.proposed_publish_at == _at(workspace, 2035, 5, 11, 10)
-    assert post.proposed_publish_at == target  # the Target date is not an output date
+    assert post.proposed_publish_at is None
 
 
 @pytest.mark.django_db
@@ -547,10 +569,10 @@ def test_calendar_chip_shows_the_output_state_not_the_content_phase(client, work
     html = page.content.decode()
     manual = re.search(rf'data-calendar-output="{reel_1.pk}".*?⋯', html, re.S)
     auto = re.search(rf'data-calendar-output="{reel_2.pk}".*?⋯', html, re.S)
-    assert manual and "Published (manually)" in manual.group(0)
-    assert auto and "Published (manually)" not in auto.group(0) and "Published" in auto.group(0)
+    assert manual and "Published" in manual.group(0)
+    assert auto and "Published" in auto.group(0)
     story.refresh_from_db()
-    assert output_stage(story) == ("ready", "Scheduled")
+    assert output_stage(story) == ("ready", "Proposed")
 
 
 @pytest.mark.django_db
@@ -592,7 +614,7 @@ def test_migration_gives_outputs_the_content_date_they_followed(workspace, user)
     own = datetime(2035, 4, 3, 9, tzinfo=ZoneInfo("UTC"))
     planned = datetime(2035, 4, 5, 9, tzinfo=ZoneInfo("UTC"))
     old = [("composer", "0029_remove_platformpost_uniq_pp_post_account_format_and_more")]
-    new = [("composer", "0031_output_dates_from_legacy_schedule")]
+    new = [("composer", "0032_live_output_numbers_and_manual_schedule")]
     executor = MigrationExecutor(connection)
     try:
         executor.migrate(old)
@@ -634,6 +656,9 @@ def test_migration_gives_outputs_the_content_date_they_followed(workspace, user)
         assert rows[legacy_draft].proposed_publish_at == planned
         assert rows[owns_schedule].scheduled_at == planned
         assert rows[undated_sibling].publication_timing.at is None
+        assert rows[follows].format_number == 1 and rows[keeps_own].format_number == 2
+        assert rows[follows_schedule].manual_schedule_recorded_at is None
+        assert output_stage(rows[follows_schedule])[1] == "Proposed"
         assert Post.all_objects.get(pk=post.pk).proposed_publish_at == proposal  # kept as the Target date
         assert Post.all_objects.get(pk=idea.pk).proposed_publish_at == proposal
         # Reversal is lossless: the copies equal the content's date the old code fell back to.
@@ -641,3 +666,93 @@ def test_migration_gives_outputs_the_content_date_they_followed(workspace, user)
     finally:
         latest = MigrationExecutor(connection)
         latest.migrate(latest.loader.graph.leaf_nodes())
+
+
+@pytest.mark.django_db
+def test_manually_scheduled_needs_confirmation_and_keeps_actor(client, workspace, user, four_outputs):
+    from apps.jrc_production.output_dates import output_date
+    from apps.jrc_production.services import set_publication_date
+
+    post, reel_1, reel_2, _, _ = four_outputs
+    when = _at(workspace, 2035, 6, 8, 18)
+    set_publication_date(post, reel_1.pk, user, when)
+    reel_1.refresh_from_db()
+    assert output_date(reel_1).label == "Proposed"
+    assert reel_1.manual_schedule_recorded_by is None
+
+    client.force_login(user)
+    detail = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
+    response = client.post(
+        detail + "?tab=publish",
+        {
+            "action": "set_date",
+            "platform_post": reel_1.pk,
+            "date_revision": date_revision(reel_1),
+            "scheduled_at": "2035-06-08T18:00",
+        },
+    )
+    assert response.status_code == 302
+    reel_1.refresh_from_db()
+    assert reel_1.manual_schedule_recorded_by == user
+    assert reel_1.manual_schedule_recorded_at <= timezone.now()
+    assert output_stage(reel_1) == ("ready", "Scheduled manually")
+    reel_2.refresh_from_db()
+    assert output_stage(reel_2)[1] == "Proposed"
+    for tab in ("content", "approval", "publish"):
+        page = _detail(client, workspace, post, tab=tab, output=reel_1.pk)
+        assert b"Scheduled manually" in page.content
+    assert user.display_name in _tag(_detail(client, workspace, post).content.decode(), reel_1)
+
+    for day in (9, 8):
+        response = client.post(
+            detail + "?tab=publish",
+            {
+                "action": "change_output_date",
+                "platform_post": reel_1.pk,
+                "date_revision": date_revision(reel_1),
+                "scheduled_at": f"2035-06-{day:02d}T18:00",
+            },
+        )
+        assert response.status_code == 302
+        reel_1.refresh_from_db()
+        assert output_date(reel_1).label == "Proposed"
+
+
+@pytest.mark.django_db
+def test_approval_shows_the_board_date_as_proposed_until_the_schedule_is_confirmed(client, workspace, user):
+    channel = create_manual_channel(workspace, "instagram", "Instagram")
+    post = create_content(workspace, "Plan from the board", user, social_account_ids=[channel.pk])
+    output = post.platform_posts.get()
+    output.status = PlatformPost.Status.APPROVED
+    output.save(update_fields=["status"])
+    client.force_login(user)
+    board_move = reverse("jrc_production:move", args=[workspace.pk, post.pk])
+    response = client.post(
+        board_move,
+        {"stage": "ready", "expected_stage": "approved", "scheduled_at": "2035-06-08T18:00"},
+    )
+    assert response.status_code == 302
+    output.refresh_from_db()
+    assert output.status == PlatformPost.Status.SCHEDULED
+
+    proposed = _detail(client, workspace, post, tab="approval", output=output.pk)
+    assert proposed.context["approval_panel"]["date"].label == "Proposed"
+    assert proposed.context["approval_status"] == proposed.context["approval_panel"]["status_text"]
+    assert b"Schedule this format on its channel and confirm in Publish." in proposed.content
+    assert b"Planned for publication." not in proposed.content
+
+    detail = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
+    response = client.post(
+        detail + "?tab=publish",
+        {
+            "action": "set_date",
+            "platform_post": output.pk,
+            "date_revision": date_revision(output),
+            "scheduled_at": "2035-06-08T18:00",
+        },
+    )
+    assert response.status_code == 302
+    confirmed = _detail(client, workspace, post, tab="approval", output=output.pk)
+    assert confirmed.context["approval_panel"]["date"].label == "Scheduled manually"
+    assert confirmed.context["approval_panel"]["status_text"] == confirmed.context["approval_status"]
+    assert confirmed.context["approval_status"] == "Scheduled manually."
