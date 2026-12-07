@@ -42,6 +42,7 @@ NOT_AN_EDIT = {
     "composer/services.py:clone_post": "creates a copy of the content as new content",
     "composer/views.py:idea_create_post": "creates new content from an idea",
     "composer/views.py:_import_csv_row": "creates new content from a CSV row",
+    "jrc_production/new_content.py:finish": "sets the title while finishing the author's pending draft before review",
     "calendar/tasks.py:generate_recurring_posts": "creates the next post of a recurring series",
     # Helpers whose only callers take the snapshot and call the rule.
     "composer/views.py:_sync_platform_posts": "called by save_post, which calls the rule after it",

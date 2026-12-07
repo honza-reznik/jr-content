@@ -604,7 +604,7 @@ def create(request):
     try:
         post = create_content(
             workspace,
-            values["title"],
+            values["title"] if values["title"].strip() or not pending else "Untitled content",
             request.user,
             social_account_ids=values["channels"],
             description=values["description"],

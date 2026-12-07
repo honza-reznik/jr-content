@@ -1,0 +1,70 @@
+{% url 'jrc_channels:formats' workspace_id=workspace.id account_id=channel.account.pk as formats_url %}
+<fieldset class="format-fields" data-format-fields>
+    <legend class="sr-only">Formats for {{ channel.account.jrc_channel_title }}</legend>
+    <div class="format-list">
+        <div class="format-list-head" aria-hidden="true"><span>Format</span><span>Content type</span><span>Actions</span></div>
+        {% for row in channel.formats %}
+        <form method="post" action="{{ formats_url }}" class="format-row" data-format-row="{{ row.format }}">
+            {% csrf_token %}
+            <input type="hidden" name="format" value="{{ row.format }}">
+            <input type="hidden" name="revision" value="{{ channel.revision }}">
+            <div class="format-identity">
+                <div class="format-title-line">
+                    {% if row.custom %}
+                    <button class="format-rename" type="button" aria-label="Rename {{ row.name }}" title="Rename {{ row.name }}" data-format-focus="rename_custom" data-format-rename>
+                        <span>{{ row.name }}</span><span aria-hidden="true">✎</span>
+                    </button>
+                    <input class="format-name-input" type="text" name="name" aria-label="Format name" value="{{ row.name }}" maxlength="100" autocomplete="off" hidden data-format-name>
+                    {% else %}
+                    <strong class="format-name">{{ row.name }}</strong>
+                    {% endif %}
+                    {% if forloop.first %}<span class="format-default">Default</span>{% endif %}
+                </div>
+                <div class="format-meta">{% if row.custom %}Custom{% else %}Built-in{% endif %}{% if row.used %} <span aria-hidden="true">·</span> Used by {{ row.used }} output{{ row.used|pluralize }}{% endif %}</div>
+            </div>
+            <select class="format-type" name="allows_images" aria-label="Content type for {{ row.name }}" data-format-focus="images">
+                <option value="0"{% if not row.allows_images %} selected{% endif %}>Video</option>
+                <option value="1"{% if row.allows_images %} selected{% endif %}>Video + images</option>
+            </select>
+            <div class="format-actions">
+                <button class="format-icon-button" type="submit" name="action" value="default" data-format-focus="default" aria-label="Make {{ row.name }} the default" title="Make default"{% if forloop.first %} disabled{% endif %}><span aria-hidden="true">☆</span></button>
+                <button class="format-icon-button" type="submit" name="action" value="up" data-format-focus="up" aria-label="Move {{ row.name }} up" title="Move up"{% if forloop.first %} disabled{% endif %}><span aria-hidden="true">↑</span></button>
+                <button class="format-icon-button" type="submit" name="action" value="down" data-format-focus="down" aria-label="Move {{ row.name }} down" title="Move down"{% if forloop.last %} disabled{% endif %}><span aria-hidden="true">↓</span></button>
+                <button class="format-icon-button format-remove" type="submit" name="action" value="remove" data-format-focus="remove" aria-label="Remove {{ row.name }}" title="{% if channel.formats|length == 1 %}A channel needs at least one format{% else %}Remove {{ row.name }}{% endif %}"{% if channel.formats|length == 1 %} disabled{% endif %}><span aria-hidden="true">×</span></button>
+            </div>
+        </form>
+        {% endfor %}
+    </div>
+    <div class="format-additions">
+        {% if channel.available_formats %}
+        <form method="post" action="{{ formats_url }}">
+            {% csrf_token %}
+            <input type="hidden" name="revision" value="{{ channel.revision }}">
+            <select class="format-type" name="format" aria-label="Add built-in format" data-format-add-built-in data-format-focus="add">
+                <option value="" selected>Add built-in format</option>
+                {% for row in channel.available_formats %}
+                <option value="{{ row.format }}">{{ row.name }}{% if row.used %} ({{ row.used }} existing output{{ row.used|pluralize }}){% endif %}</option>
+                {% endfor %}
+            </select>
+        </form>
+        {% endif %}
+        <details class="format-add-custom" data-format-add-custom>
+            <summary data-format-focus="custom">Add custom format</summary>
+            <form method="post" action="{{ formats_url }}" class="format-custom-form">
+                {% csrf_token %}
+                <input type="hidden" name="revision" value="{{ channel.revision }}">
+                <label class="profile-field">Format name
+                    <input name="name" maxlength="100" required autocomplete="off" data-format-focus="custom-name">
+                </label>
+                <label class="profile-field">Content type
+                    <select class="format-type" name="allows_images" data-format-focus="custom-type">
+                        <option value="0">Video</option>
+                        <option value="1">Video + images</option>
+                    </select>
+                </label>
+                <button class="profile-button primary" type="submit" name="action" value="add_custom" data-format-focus="add_custom">Add custom format</button>
+                <p class="profile-help">Custom formats are published manually.</p>
+            </form>
+        </details>
+    </div>
+</fieldset>

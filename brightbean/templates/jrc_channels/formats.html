@@ -1,56 +1,9 @@
-<details class="channel-editor" id="formats-{{ channel.account.pk }}" data-channel-formats>
-  <summary>Formats</summary>
-  <p class="profile-help">The first format is the default for new outputs. Removing a format keeps existing outputs.</p>
-  {% url 'jrc_channels:formats' workspace_id=workspace.id account_id=channel.account.pk as formats_url %}
-  {% for row in channel.formats %}
-  <div style="border-bottom:1px solid var(--border);padding:12px 0">
-    <strong>{{ channel.account.get_platform_display }} · {{ row.name }}{% if forloop.first %} · Default{% endif %}</strong>
-    {% if row.used %}<p class="profile-help">used by {{ row.used }} outputs</p>{% endif %}
-    <form method="post" action="{{ formats_url }}" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:center">
-      {% csrf_token %}<input type="hidden" name="format" value="{{ row.format }}">
-      <label>Content type
-        <select name="allows_images"><option value="0"{% if not row.allows_images %} selected{% endif %}>Video</option><option value="1"{% if row.allows_images %} selected{% endif %}>Video + images</option></select>
-      </label>
-      <button class="profile-button" name="action" value="images">Save content type</button>
-      {% if not forloop.first %}<button class="profile-button" name="action" value="default">Make default</button><button class="profile-button" name="action" value="up" aria-label="Move {{ row.name }} up">↑</button>{% endif %}
-      {% if not forloop.last %}<button class="profile-button" name="action" value="down" aria-label="Move {{ row.name }} down">↓</button>{% endif %}
-      <button class="profile-button" name="action" value="remove" {% if channel.formats|length == 1 %}disabled{% endif %}>Remove</button>
-    </form>
-    {% if row.custom %}
-    <form method="post" action="{{ formats_url }}" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:end">
-      {% csrf_token %}<input type="hidden" name="format" value="{{ row.format }}">
-      <label class="profile-field">Format name <input name="name" value="{{ row.name }}" maxlength="100" required></label>
-      <button class="profile-button" name="action" value="rename_custom">Rename</button>
-    </form>
-    {% endif %}
-  </div>
-  {% endfor %}
-  {% if channel.available_formats %}
-  <form method="post" action="{{ formats_url }}" class="profile-field" style="margin-top:12px" data-format-add>
-    {% csrf_token %}<input type="hidden" name="action" value="add">
-    <label for="format-{{ channel.account.pk }}">Add format</label>
-    <select id="format-{{ channel.account.pk }}" name="format">{% for row in channel.available_formats %}<option value="{{ row.format }}" data-allows-images="{{ row.allows_images|yesno:'1,0' }}">{{ channel.account.get_platform_display }} · {{ row.name }}</option>{% endfor %}</select>
-    <label for="format-type-{{ channel.account.pk }}">Content type</label>
-    <select id="format-type-{{ channel.account.pk }}" name="allows_images">
-      <option value="0"{% if not channel.available_formats.0.allows_images %} selected{% endif %}>Video</option>
-      <option value="1"{% if channel.available_formats.0.allows_images %} selected{% endif %}>Video + images</option>
-    </select>
-    <button class="profile-button" type="submit">Add format</button>
-  </form>
-  {% for row in channel.available_formats %}{% if row.used %}<p class="profile-help">{{ row.name }} (removed) · used by {{ row.used }} outputs</p>{% endif %}{% endfor %}
-  {% endif %}
-  <details class="channel-editor">
-    <summary>+ Add custom format</summary>
-    <form method="post" action="{{ formats_url }}" class="profile-field" style="margin-top:12px">
-      {% csrf_token %}<input type="hidden" name="action" value="add_custom">
-      <label for="custom-format-name-{{ channel.account.pk }}">Format name</label>
-      <input id="custom-format-name-{{ channel.account.pk }}" name="name" maxlength="100" required>
-      <label for="custom-format-type-{{ channel.account.pk }}">Content type</label>
-      <select id="custom-format-type-{{ channel.account.pk }}" name="allows_images">
-        <option value="0">Video</option><option value="1">Video + images</option>
-      </select>
-      <p class="profile-help">Custom formats are published manually.</p>
-      <button class="profile-button" type="submit">Add custom format</button>
-    </form>
-  </details>
+<details class="channel-formats" id="formats-{{ channel.account.pk }}" data-channel-formats>
+    <summary class="format-summary">
+        <span>Formats</span>
+        <span class="format-status" role="status" data-format-status></span>
+    </summary>
+    <p class="format-intro">The first format is the default for new outputs. Removing a format keeps existing outputs.</p>
+    <a class="format-reload" href="{% url 'jrc_channels:profile' workspace_id=workspace.id %}#formats-{{ channel.account.pk }}" data-format-reload hidden>Reload formats</a>
+    {% include "jrc_channels/format_fields.html" %}
 </details>
