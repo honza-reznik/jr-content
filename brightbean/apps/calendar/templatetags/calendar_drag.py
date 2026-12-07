@@ -24,3 +24,10 @@ def can_draft_output(pp, membership):
 @register.filter
 def can_publish_output(pp, membership):
     return bool(pp.social_account_id) and can_bulk_publish(pp, membership)
+
+
+@register.filter
+def publication_date(output):
+    from apps.jrc_production.output_dates import output_date
+
+    return output_date(output)

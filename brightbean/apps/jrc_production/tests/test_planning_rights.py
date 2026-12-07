@@ -32,6 +32,7 @@ from apps.api_keys.services import issue_api_key
 from apps.approvals import services as approvals
 from apps.calendar.models import PostingSlot, Queue
 from apps.composer.models import PlatformPost, Post
+from apps.composer.services import add_platform_post
 from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production.services import available_moves
 from apps.members.models import CustomRole, OrgMembership, WorkspaceMembership
@@ -377,7 +378,27 @@ def test_save_draft_without_rights_keeps_the_proposed_time_and_plans_nothing(cli
     assert response.status_code < 400
     post.refresh_from_db()
     variant.refresh_from_db()
-    assert post.proposed_publish_at is not None and variant.status == "draft" and post.scheduled_at is None
+    expected = when.replace(tzinfo=ZoneInfo(workspace.effective_timezone), second=0, microsecond=0)
+    assert variant.proposed_publish_at == expected
+    assert variant.status == PlatformPost.Status.DRAFT
+    assert post.proposed_publish_at is None and post.scheduled_at is None and variant.scheduled_at is None
+
+
+@pytest.mark.parametrize("clear_date", [False, True])
+def test_save_draft_without_planning_rights_cannot_change_existing_output_date(client, setup, clear_date):
+    workspace, account, _owner, actor = setup("none", "editor")
+    client.force_login(actor)
+    post, variant = _content(workspace, account, actor, "draft", "Existing proposal")
+    when = timezone.now() + timedelta(days=4)
+    variant.proposed_publish_at = when
+    variant.save(update_fields=["proposed_publish_at"])
+
+    changed = None if clear_date else when + timedelta(days=1)
+    response = _composer(client, workspace, post, account, "save_draft", changed)
+
+    assert response.status_code == 403
+    variant.refresh_from_db()
+    assert variant.proposed_publish_at == when
 
 
 def test_resubmit_with_unchanged_ambiguous_panel_time_preserves_output_proposal(client, setup):
@@ -389,10 +410,13 @@ def test_resubmit_with_unchanged_ambiguous_panel_time_preserves_output_proposal(
     tz = ZoneInfo("Europe/Prague")
     # 02:30 happens twice when Prague returns to standard time. The composer
     # panel cannot represent the fold, but displays both occurrences equally.
-    post.proposed_publish_at = datetime(2035, 10, 28, 2, 30, tzinfo=tz, fold=1)
+    legacy = datetime(2035, 10, 23, 9, 0, tzinfo=ZoneInfo("UTC"))
+    post.proposed_publish_at = legacy
     post.save(update_fields=["proposed_publish_at"])
-    variant.proposed_publish_at = datetime(2035, 10, 31, 9, 0, tzinfo=ZoneInfo("UTC"))
+    variant.proposed_publish_at = datetime(2035, 10, 28, 2, 30, tzinfo=tz, fold=1)
     variant.save(update_fields=["proposed_publish_at"])
+    sibling_date = datetime(2035, 10, 31, 9, 0, tzinfo=ZoneInfo("UTC"))
+    sibling = add_platform_post(post, account, proposed_publish_at=sibling_date)
 
     response = _composer(
         client,
@@ -406,9 +430,11 @@ def test_resubmit_with_unchanged_ambiguous_panel_time_preserves_output_proposal(
     assert response.status_code < 400
     post.refresh_from_db()
     variant.refresh_from_db()
-    assert post.proposed_publish_at == datetime(2035, 10, 28, 1, 30, tzinfo=ZoneInfo("UTC"))
+    sibling.refresh_from_db()
+    assert post.proposed_publish_at == legacy
     assert variant.status == "pending_review"
-    assert variant.proposed_publish_at == datetime(2035, 10, 31, 9, 0, tzinfo=ZoneInfo("UTC"))
+    assert variant.proposed_publish_at == datetime(2035, 10, 28, 1, 30, tzinfo=ZoneInfo("UTC"))
+    assert sibling.proposed_publish_at == sibling_date
 
 
 @pytest.mark.parametrize("role", ["owner", "editor"])

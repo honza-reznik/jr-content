@@ -14,14 +14,15 @@ from django.db import transaction
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from apps.composer.managers import is_pending_content, pending_content
 from apps.composer.models import Post
 from apps.members.access import effective_workspace_membership
 
-from .models import PipelineStage, PostProduction
-from .services import can_create_content, move_content, pipeline_stage
+from .models import PipelineStage, PostProduction, ProductionStage
+from .services import can_create_content, initial_stages, move_content, pipeline_stage
 from .trash import discard_content_draft
 from .trash_views import trash_message, trash_ticket
 
@@ -69,6 +70,28 @@ def _leave(request, url):
     return redirect(url)
 
 
+@transaction.atomic
+def change_stage(request, workspace_id, post_id):
+    from .views import _publish_at
+
+    post, production, membership = _locked_draft(request, workspace_id, post_id)
+    stage = request.POST.get("stage")
+    if stage not in initial_stages(membership):
+        raise ValidationError("Choose a stage this content can start in.")
+    if stage == PipelineStage.READY:
+        planned_at = _publish_at(post.workspace, request.POST.get("publish_at", ""))
+        if planned_at is None or planned_at <= timezone.now():
+            raise ValidationError("Choose a future publication date and time.")
+        if not post.platform_posts.update(proposed_publish_at=planned_at, updated_at=timezone.now()):
+            raise ValidationError("Add a format before planning publication.")
+    if stage in ProductionStage.values:
+        production.stage = stage
+        production.pending_stage = ""
+    else:
+        production.pending_stage = stage
+    production.save(update_fields=["stage", "pending_stage"])
+
+
 @login_required
 @require_POST
 @transaction.atomic
@@ -83,13 +106,10 @@ def finish(request, workspace_id, post_id):
             production.save(update_fields=["pending_creation", "pending_stage"])
             post.jrc_production = production
             if stage:
-                planned_at = post.proposed_publish_at if stage == PipelineStage.READY else None
+                planned_at = post.publication_timing.at if stage == PipelineStage.READY else None
                 post = move_content(
                     post, stage, request.user, expected_stage=pipeline_stage(post), scheduled_at=planned_at
                 )
-                if planned_at is not None:
-                    post.proposed_publish_at = None
-                    post.save(update_fields=["proposed_publish_at"])
     except (PermissionDenied, ValidationError, ValueError) as exc:
         messages.error(request, " ".join(exc.messages) if isinstance(exc, ValidationError) else str(exc))
         return redirect(_detail(post) + ("?" + urlencode({"tab": tab}) if tab else ""))

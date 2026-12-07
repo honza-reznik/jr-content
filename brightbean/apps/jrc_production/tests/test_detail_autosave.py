@@ -517,7 +517,7 @@ def test_channel_tags_add_and_remove_without_a_page_load(client, workspace, user
     assert "Remove output Instagram · Reel · Ella" in added.json()["html"]
     variant = post.platform_posts.get()
     removed = client.post(channels_url(workspace, post), {"action": "remove_channel", "platform_post": variant.pk})
-    assert removed.status_code == 200 and "No channels" in removed.json()["html"]
+    assert removed.status_code == 200 and "No formats" in removed.json()["html"]
     assert not post.platform_posts.exists()
 
 
@@ -537,8 +537,8 @@ def test_channel_tags_follow_the_editing_rule_and_roles(client, workspace, post,
     client.force_login(user)
     url = reverse("jrc_production:content_detail", kwargs={"workspace_id": workspace.pk, "post_id": post.pk})
     page = client.get(url).content.decode()
-    assert "Move the content back to Editing to change its channels." in page
-    assert "channel-tag-remove" not in page
+    assert "Add format" in page
+    assert "channel-tag-remove" in page
     refused = client.post(channels_url(workspace, post), {"action": "remove_channel", "platform_post": variant.pk})
     assert (
         refused.status_code == 200 and PlatformPost.all_objects.filter(pk=variant.pk, trashed_at__isnull=False).exists()
@@ -568,4 +568,4 @@ def test_detail_status_message_clears_itself_and_on_tab_change():
     assert 'document.addEventListener("jrc:panel-unload", () => setStatus(""))' in script
     # P2-B22: the lifetime (60 s, errors until closed) is the shared one of jrcUI.message
     assert 'window.jrcUI.message(statusLine, text, error ? "error" : "success")' in script
-    assert 'setStatus(data.proposed_publish_at ? "Target date saved."' in script  # P2-B48
+    assert "target-date" not in script

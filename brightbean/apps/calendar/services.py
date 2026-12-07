@@ -317,8 +317,10 @@ def _write_slot(entry, pp, slot_dt, *, membership=None):
     entry.assigned_slot_datetime = slot_dt
     entry.save(update_fields=["assigned_slot_datetime"])
     if pp is not None:
+        if pp.scheduled_at != slot_dt:
+            pp.manual_schedule_for = None
         pp.scheduled_at = slot_dt
-        pp.save(update_fields=["scheduled_at", "updated_at"])
+        pp.save(update_fields=["scheduled_at", "manual_schedule_for", "updated_at"])
         sync_post_scheduled_at(pp.post)
 
 

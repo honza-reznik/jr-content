@@ -63,16 +63,20 @@ def concept(post):
 # --- AK5: board order --------------------------------------------------------------------------------
 
 
-def test_column_dated_first_nearest_on_top_then_undated_newest_at_the_bottom(http, workspace, user):
+def test_column_dated_first_nearest_on_top_then_undated_newest_at_the_bottom(http, workspace, user, channel):
     now = timezone.now()
     oldest = create_content(workspace, "Oldest undated", user)
-    late = create_content(workspace, "Dated later", user)
+    late = create_content(
+        workspace, "Dated later", user, social_account_ids=[channel.pk], publish_at=now + timedelta(days=9)
+    )
     newest = create_content(workspace, "Newest undated", user)
-    soon = create_content(workspace, "Dated soon", user)
+    soon = create_content(
+        workspace, "Dated soon", user, social_account_ids=[channel.pk], publish_at=now + timedelta(days=2)
+    )
     # A recent change must not lift older content above newer: creation decides among undated cards.
-    Post.objects.filter(pk=oldest.pk).update(updated_at=now + timedelta(hours=1))
-    Post.objects.filter(pk=late.pk).update(proposed_publish_at=now + timedelta(days=9))
-    Post.objects.filter(pk=soon.pk).update(proposed_publish_at=now + timedelta(days=2))
+    Post.objects.filter(pk=oldest.pk).update(
+        updated_at=now + timedelta(hours=1), proposed_publish_at=now + timedelta(days=1)
+    )
     response = http.get(reverse(BOARD), {"client": workspace.pk})
     column = next(c for c in response.context["columns"] if c["value"] == "idea")
     assert [card["post"].pk for card in column["cards"]] == [soon.pk, late.pk, oldest.pk, newest.pk]
@@ -172,7 +176,8 @@ def test_ready_needs_a_planner_a_mode_without_required_approval_and_a_future_dat
     with pytest.raises(ValidationError, match="future"):
         create_content(workspace, "Ready", user, stage="ready", social_account_ids=[channel.pk])
     post = create_content(workspace, "Ready", user, stage="ready", social_account_ids=[channel.pk], publish_at=future)
-    assert pipeline_stage(post) == "ready" and post.scheduled_at == future and post.proposed_publish_at is None
+    output = post.platform_posts.get()
+    assert pipeline_stage(post) == "ready" and output.scheduled_at == future and output.proposed_publish_at is None
     workspace.approval_workflow_mode = "required_internal"
     workspace.save(update_fields=["approval_workflow_mode"])
     # P2-B49 (JRC-78): the owner publishes directly, so Ready stays open where approval is required.
@@ -180,10 +185,12 @@ def test_ready_needs_a_planner_a_mode_without_required_approval_and_a_future_dat
     assert pipeline_stage(post) == "ready"
 
 
-def test_publish_date_of_other_stages_is_a_proposal(workspace, user):
+def test_publish_date_of_other_stages_is_a_proposal(workspace, user, channel):
     when = timezone.now() + timedelta(days=5)
-    post = create_content(workspace, "Proposed", user, stage="script", publish_at=when)
-    assert post.proposed_publish_at == when and post.scheduled_at is None
+    post = create_content(workspace, "Proposed", user, stage="script", social_account_ids=[channel.pk], publish_at=when)
+    output = post.platform_posts.get()
+    assert output.proposed_publish_at == when and output.scheduled_at is None
+    assert post.proposed_publish_at is None
 
 
 @pytest.mark.parametrize("mode", ["none", "optional", "required_internal", "required_internal_and_client"])
@@ -273,7 +280,9 @@ def test_page_success_opens_the_new_content(http, workspace, channel):
     landed = http.get(response.url, HTTP_REFERER="http://testserver" + reverse(NEW))
     assert landed.context["return_to"] == board
     assert pipeline_stage(post) == "shooting"
-    assert post.proposed_publish_at.year == 2031 and post.scheduled_at is None
+    output = post.platform_posts.get()
+    assert output.proposed_publish_at.year == 2031 and output.scheduled_at is None
+    assert post.proposed_publish_at is None
 
 
 def test_page_error_shows_the_filled_page_again(http, workspace, channel):

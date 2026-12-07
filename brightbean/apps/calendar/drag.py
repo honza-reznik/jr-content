@@ -12,6 +12,7 @@ from django.db.models.functions import Coalesce
 from apps.composer.managers import is_pending_content
 from apps.composer.models import PlatformPost
 from apps.composer.output_formats import is_custom_format
+from apps.jrc_production.detail_navigation import channel_enabled
 from apps.members.permissions import (
     can_change_dates,
     can_schedule,
@@ -40,7 +41,7 @@ def drop_refusal(pp, membership, *, date_only=False):
     if not pp.is_reschedulable and not (date_only and manual_publication(pp)):
         return 400, "Post cannot be rescheduled in its current status."
     if date_only:
-        if not getattr(getattr(pp.social_account, "jrc_channel", None), "is_enabled", False):
+        if not channel_enabled(pp.social_account, require_profile=True):
             return 400, "Choose an output on an enabled channel."
         if is_client(membership) and not calendar_output_date(pp):
             return 400, "This output does not have a publication date yet."
@@ -173,7 +174,8 @@ def date_revision(output):
     """Compare the date and state the user saw when opening the form."""
     at = calendar_output_date(output)
     original = at.astimezone(UTC).isoformat() if at else ""
-    return f"{output.status}|{output.publication_timing.proposed}|{original}"
+    recorded = output.manual_schedule_recorded_at if output.manually_scheduled else None
+    return f"{output.status}|{output.publication_timing.proposed}|{original}|{recorded or ''}"
 
 
 def change_output_date(output, membership, new_dt, *, proposal_only=False, undated=False, revision=None):
@@ -216,7 +218,7 @@ def change_output_dates_to(changes):
     """Change locked outputs only. A proposed date does not queue publication.
 
     P2-B48 (JRC-91, JRC-85): every output keeps its own date, also when all outputs of a content move
-    together. The optional Target date stays independent.
+    together.
     """
     from apps.composer.services import sync_post_scheduled_at
 
@@ -228,12 +230,15 @@ def change_output_dates_to(changes):
             save_publication_date(output, new_dt, recorded_at=new_dt)
             continue
         committed = output.scheduled_at is not None or output.status == PlatformPost.Status.SCHEDULED
+        fields = ["scheduled_at", "proposed_publish_at", "updated_at"]
         if committed:
+            if new_dt != output.scheduled_at:
+                output.manual_schedule_for = None
+                fields.append("manual_schedule_for")
             output.scheduled_at = new_dt
             queue_entries_of(output).update(assigned_slot_datetime=new_dt)
             changed_plans[output.post_id] = output.post
         output.proposed_publish_at = None if committed else new_dt
-        fields = ["scheduled_at", "proposed_publish_at", "updated_at"]
         if output.status == PlatformPost.Status.FAILED:
             output.next_retry_at = None
             output.retry_count = 0

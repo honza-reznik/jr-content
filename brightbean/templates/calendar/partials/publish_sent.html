@@ -77,12 +77,12 @@ Shows all published/partially_published platform posts. Loaded via HTMX into #ta
                     {% endif %}
                 </td>
                 <td class="px-4 py-3 text-xs text-stone-500 tabular-nums whitespace-nowrap">
-                    {% with timing=pp.publication_timing %}{% if timing.at %}
-                    {{ timing.at|date:"M d, Y" }}<br>
-                    <span class="text-stone-400">{{ timing.at|date:"H:i" }}</span>
+                    {% if pp.effective_at %}
+                    {{ pp.effective_at|date:"M d, Y" }}<br>
+                    <span class="text-stone-400">{{ pp.effective_at|date:"H:i" }}</span>
                     {% else %}
                     <span class="text-stone-300">-</span>
-                    {% endif %}{% endwith %}
+                    {% endif %}
                 </td>
                 <td class="px-4 py-3 text-sm text-stone-600 max-w-xs truncate">
                     {{ pp.post.title|default:pp.post.caption_snippet|default:"(no caption)" }}

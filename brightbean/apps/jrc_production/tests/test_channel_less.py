@@ -1,6 +1,8 @@
 """P1-B06: unassigned content, explicit channels and safe channel removal."""
 
 import uuid
+from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -171,17 +173,20 @@ def test_channel_management_permissions(workspace, user, role, own, allowed):
     assert not post.platform_posts.exists()
 
 
-def test_review_requires_channel_and_locks_channel_changes(workspace, user):
+def test_review_requires_channel_and_allows_adding_an_independent_format(workspace, user):
     account = create_manual_channel(workspace, "instagram", "IG")
     other = create_manual_channel(workspace, "custom", "Web")
     post = create_content(workspace, "Review", user)
+    with pytest.raises(ValidationError, match="Add a channel"):
+        move_content(post, "review", user, expected_stage="idea")
     variant = add_content_channel(post, account.pk, user)
     post = move_content(post, "review", user, expected_stage="idea")
-    with pytest.raises(ValidationError, match="back to Editing"):
-        add_content_channel(post, other.pk, user)
-    # Explicit output deletion follows the deletion permission, independently of adding channels.
+    new_output = add_content_channel(post, other.pk, user)
+    variant.refresh_from_db()
+    assert variant.status == PlatformPost.Status.PENDING_REVIEW
+    assert new_output.status == PlatformPost.Status.DRAFT
     remove_content_channel(post, variant.pk, user)
-    assert post.platform_posts.count() == 0
+    assert post.platform_posts.get() == new_output
     assert PlatformPost.all_objects.filter(pk=variant.pk, trashed_at__isnull=False).exists()
 
 
@@ -223,34 +228,36 @@ def test_unassigned_comments_and_visibility(client, workspace, user):
 
 
 @pytest.mark.parametrize("view", ["month", "week", "day"])
-def test_dated_unassigned_content_in_calendar_has_no_publication_slot(client, workspace, user, view):
-    post = create_content(workspace, "Dated unassigned content", user)
-    post.proposed_publish_at = timezone.now()
+def test_calendar_uses_only_output_dates_and_proposals_leave_slots_free(client, workspace, user, view):
+    post = create_content(workspace, "Legacy dated content", user)
+    tz = ZoneInfo(workspace.effective_timezone)
+    when = (timezone.now().astimezone(tz) + timedelta(days=4)).replace(hour=10, minute=0, second=0, microsecond=0)
+    post.proposed_publish_at = when
     post.save(update_fields=["proposed_publish_at"])
     client.force_login(user)
-    page = client.get(
-        reverse("calendar:calendar", args=[workspace.pk]),
-        {"mode": "calendar", "view": view, "date": post.proposed_publish_at.date().isoformat(), "channel": "none"},
-    )
+    url = reverse("calendar:calendar", args=[workspace.pk])
+    query = {"mode": "calendar", "view": view, "date": when.date().isoformat()}
+    page = client.get(url, {**query, "channel": "none"})
     assert page.status_code == 200
-    assert post.title.encode() in page.content and b"No channel" in page.content
-    assert b'draggable="true"' not in page.content
+    assert post.title.encode() not in page.content
     assert not post.platform_posts.exists()
 
     channel = create_manual_channel(workspace, "instagram", "Explicit IG")
     variant = add_content_channel(post, channel.pk, user)
+    assert variant.proposed_publish_at is None
+    assert post.title.encode() not in client.get(url, query).content
     PostingSlot.objects.create(
         social_account=channel,
-        day_of_week=post.proposed_publish_at.weekday(),
-        time=post.proposed_publish_at.time().replace(second=0, microsecond=0),
+        day_of_week=when.weekday(),
+        time=when.time(),
     )
-    # The dated calendar cell must survive adding the first channel, with all
-    # normal filters; the No channel filter intentionally no longer matches.
+    proposed = client.post(
+        detail(post),
+        {"action": "propose_output_date", "platform_post": variant.pk, "scheduled_at": when.isoformat()},
+    )
+    assert proposed.status_code == 302
     for filters in ({}, {"channel": str(channel.pk)}, {"status": "draft"}):
-        page = client.get(
-            reverse("calendar:calendar", args=[workspace.pk]),
-            {"mode": "calendar", "view": view, "date": post.proposed_publish_at.date().isoformat(), **filters},
-        )
+        page = client.get(url, {**query, **filters})
         assert page.status_code == 200
         if view == "month":
             cells = [cell for week in page.context["calendar_weeks"] for cell in week]
@@ -264,7 +271,7 @@ def test_dated_unassigned_content_in_calendar_has_no_publication_slot(client, wo
             assert any(slot["account"].pk == channel.pk for cell in cells for slot in cell["slots"])
     post.refresh_from_db()
     variant.refresh_from_db()
-    assert post.proposed_publish_at is not None
+    assert post.proposed_publish_at == variant.proposed_publish_at == when
     assert post.scheduled_at is None and variant.scheduled_at is None
     assert variant.status == "draft"
 

@@ -82,7 +82,6 @@ from .services import (
     record_title_change,
     require_publishable,
     require_release_allowed,
-    set_post_proposal,
     sync_post_scheduled_at,
     usable_media_types,
 )
@@ -824,23 +823,23 @@ def compose(request, workspace_id, post_id=None):
         if replacement is not None:
             return replacement
         form = PostForm(instance=post)
-        # Prefer a committed schedule; fall back to a draft-stage proposal so
-        # the Schedule Post panel shows whichever time the post carries.
-        prefill_dt = post.scheduled_at or post.proposed_publish_at
-        if prefill_dt:
+        # Matched strictly: the scoped form renders and selects only this account.
+        platform_post_list = list(post.platform_posts.select_related("social_account"))
+        scoped_platform_posts = _match_scope(platform_post_list, account_filter)
+        timings = [output.publication_timing for output in scoped_platform_posts]
+        timing = min(
+            (value for value in timings if value.at),
+            key=lambda value: (value.proposed, value.at),
+            default=None,
+        )
+        if timing:
             import zoneinfo
 
             tz = zoneinfo.ZoneInfo(workspace.effective_timezone or "UTC")
-            local_dt = prefill_dt.astimezone(tz)
+            local_dt = timing.at.astimezone(tz)
             form.initial["scheduled_date"] = local_dt.strftime("%Y-%m-%d")
             form.initial["scheduled_time"] = local_dt.strftime("%H:%M")
-            schedule_prefill_is_proposed = post.scheduled_at is None
-        # One fetch serves selected ids, extras, and the status checks below.
-        platform_post_list = list(post.platform_posts.select_related("social_account"))
-        # Matched strictly: the scoped form renders and selects only this account,
-        # so an unmatched ?account= must select nothing. The read-only gate below
-        # reuses the same match but falls back to every child — see _gated_children.
-        scoped_platform_posts = _match_scope(platform_post_list, account_filter)
+            schedule_prefill_is_proposed = timing.proposed
         selected_account_ids = [pp.social_account_id for pp in scoped_platform_posts]
         media_attachments = post.media_attachments.select_related("media_asset").all()
         platform_extras = {str(pp.social_account_id): (pp.platform_extra or {}) for pp in platform_post_list}
@@ -1200,27 +1199,8 @@ def _combine_schedule_dt(workspace, sched_date, sched_time):
     return datetime.combine(sched_date, sched_time).replace(tzinfo=tz)
 
 
-def _capture_proposed_publish_at(post, workspace, form, membership, *, clear_when_blank=True):
-    """Set ``post.proposed_publish_at`` from the composer's Schedule Post panel.
-
-    Used by the draft-stage save actions (save draft, submit/resubmit for
-    approval) so a proposed time entered in the panel is persisted and shown in
-    the drafts/approval lists. Mutates ``post`` in place; the caller persists it.
-
-    Skip a panel prefilled with a live schedule so it does not overwrite the target.
-
-    ``clear_when_blank`` (default True, for Save Draft where the panel *is* the
-    proposed-time editor) clears the proposal when the panel is empty. The
-    approval submit/resubmit actions pass False so routing a draft through
-    approval with an untouched/absent panel can't silently wipe a proposal an
-    agent set via the REST/MCP API.
-
-    It is the content's Target date (P2-B48); the outputs keep their own dates.
-    It is written only when the panel differs from the stored one. ``post`` was read
-    under lock before the form bound, and the form does not carry the field, so
-    ``post.proposed_publish_at`` is the stored value. The panel is pre-filled
-    to the minute: a stored value with seconds counts as unchanged.
-    """
+def _capture_proposed_publish_at(request, post, workspace, form, *, clear_when_blank=True):
+    """Save the composer date on the selected draft outputs."""
     if post.scheduled_at is not None:
         return
     proposed = _combine_schedule_dt(
@@ -1230,7 +1210,12 @@ def _capture_proposed_publish_at(post, workspace, form, membership, *, clear_whe
     )
     if proposed is None and not clear_when_blank:
         return
-    stored = post.proposed_publish_at
+    outputs = post.platform_posts.exclude(status__in=PlatformPost.PROTECTED_STATUSES)
+    scoped_ids = _scoped_platform_post_ids(request, post)
+    if scoped_ids is not None:
+        outputs = outputs.filter(pk__in=scoped_ids)
+    dated_outputs = list(outputs.filter(proposed_publish_at__isnull=False).select_related("post"))
+    stored = min((output.proposed_publish_at for output in dated_outputs), default=None)
     # The datetime-local field contains only the workspace's wall-clock value
     # to minute precision. It has no way to distinguish the two occurrences
     # of an ambiguous time during the autumn DST change, so compare in the
@@ -1245,9 +1230,11 @@ def _capture_proposed_publish_at(post, workspace, form, membership, *, clear_whe
             return
     elif proposed is None and stored is None:
         return
-    if not post._state.adding and not can_change_dates(membership, post):
+    if not can_change_dates(request.workspace_membership, post):
         raise PermissionDenied("You cannot change this publication date.")
-    set_post_proposal(post, proposed)
+    for output in dated_outputs:
+        require_output_date_change(request.workspace_membership, output, proposed)
+    outputs.update(proposed_publish_at=proposed, updated_at=timezone.now())
 
 
 def _without_returned(post, ids, returned):
@@ -1451,10 +1438,10 @@ def save_post(request, workspace_id, post_id=None):
         return _post_saved_response(request, post, workspace, returned)
     elif action == "submit_for_approval":
         # Save post first so it has a PK, then delegate to approval service
-        _capture_proposed_publish_at(post, workspace, form, request.workspace_membership, clear_when_blank=False)
         post.save()
         # Sync platform posts before submitting
         _sync_platform_posts(request, post, workspace, initial_status="draft")
+        _capture_proposed_publish_at(request, post, workspace, form, clear_when_blank=False)
         returned = return_edited_to_review(post, _orig_content)
         record_title_change(post, _orig_title, request.user)
         _save_version(post, request.user)
@@ -1464,9 +1451,9 @@ def save_post(request, workspace_id, post_id=None):
         return _post_saved_response(request, post, workspace, returned)
     elif action == "resubmit_for_approval":
         # Resubmit after changes requested or rejection
-        _capture_proposed_publish_at(post, workspace, form, request.workspace_membership, clear_when_blank=False)
         post.save()
         _sync_platform_posts(request, post, workspace, initial_status="draft")
+        _capture_proposed_publish_at(request, post, workspace, form, clear_when_blank=False)
         returned = return_edited_to_review(post, _orig_content)
         record_title_change(post, _orig_title, request.user)
         _save_version(post, request.user)
@@ -1474,10 +1461,6 @@ def save_post(request, workspace_id, post_id=None):
 
         resubmit_post(post, request.user, workspace)
         return _post_saved_response(request, post, workspace, returned)
-    elif action == "save_draft":
-        # The Schedule Post panel doubles as the proposed-time picker for a
-        # draft; capture it (or clear it when blank) before the save below.
-        _capture_proposed_publish_at(post, workspace, form, request.workspace_membership)
     # Fall through (save_draft / unknown action): persist below; existing
     # children are left as-is, new children default to draft via initial_status.
 
@@ -1543,6 +1526,8 @@ def save_post(request, workspace_id, post_id=None):
     # time below — otherwise a schedule/publish_now in the *same* save would
     # push the just-edited content straight back into the plan.
     _sync_platform_posts(request, post, workspace, initial_status=initial_status)
+    if action == "save_draft":
+        _capture_proposed_publish_at(request, post, workspace, form)
     returned = return_edited_to_review(post, _orig_content)
 
     # Propagate manually-chosen schedule/publish_now datetimes to every
@@ -1556,7 +1541,7 @@ def save_post(request, workspace_id, post_id=None):
         propagate_qs = post.platform_posts.exclude(status__in=PlatformPost.PROTECTED_STATUSES)
         if target_only is not None:
             propagate_qs = propagate_qs.filter(id__in=target_only)
-        propagate_qs.update(scheduled_at=propagate_dt)
+        propagate_qs.exclude(scheduled_at=propagate_dt).update(scheduled_at=propagate_dt, manual_schedule_for=None)
         if returned:
             sync_post_scheduled_at(post)
     record_title_change(post, _orig_title, request.user)

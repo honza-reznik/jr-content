@@ -528,6 +528,31 @@ def test_review_includes_outputs_of_a_disabled_channel(workspace, user, three):
     assert set(statuses(post).values()) == {"approved"}
 
 
+def test_content_link_keeps_the_disabled_format_and_explains_how_to_submit(workspace, user, three):
+    set_mode(workspace, SINGLE)
+    post, story = three["post"], three["story"]
+    channel = story.social_account.jrc_channel
+    channel.is_enabled = False
+    channel.save(update_fields=["is_enabled"])
+    browser = login(user)
+
+    page = browser.get(detail(post, story))
+    panel = page.context["approval_panel"]
+    assert panel["output"] == story and not panel["can_submit"]
+    assert b"Enable the channel to open" in page.content
+    assert b"Ready for approval" not in page.content
+
+    content = browser.get(detail(post).split("?")[0] + panel["content_url"])
+    assert content.context["selected_output"] == story
+    assert content.context["unavailable_output"] == story
+    assert [item["id"] for item in content.context["output_links"] if item["selected"]] == [story.pk]
+    assert b"Enable the channel to open" in content.content
+    assert b"Ready for approval" not in content.content
+    form = {"decision": "resubmit", "platform_post": story.pk, "expected_status": "draft"}
+    assert browser.post(decide_url(post), form).status_code == 403
+    assert set(statuses(post).values()) == {"draft"}
+
+
 def test_client_board_includes_content_with_a_mixed_review_state(workspace, user, ella, three):
     set_mode(workspace, TWO_STAGE)
     post = three["post"]
@@ -553,7 +578,7 @@ def test_editor_resubmits_only_the_returned_output_after_a_sibling_is_published(
     form = {"decision": "resubmit", "platform_post": story.pk, "expected_status": "changes_requested"}
     assert login(ella).post(decide_url(post), form).status_code == 403
     browser = login(editor)
-    assert b"Send back to review" in browser.get(detail(post, story)).content
+    assert b"Ready for approval" in browser.get(detail(post, story, tab="content")).content
     response = browser.post(decide_url(post), form, follow=True)
     assert b"to review." in response.content
     assert statuses(post) == {reel.pk: "approved", text.pk: "published", story.pk: "pending_review"}
@@ -568,7 +593,7 @@ def test_editor_submits_a_draft_after_a_sibling_is_published(workspace, user, el
     form = {"decision": "resubmit", "platform_post": story.pk, "expected_status": "draft"}
     assert login(ella).post(decide_url(post), form).status_code == 403
     browser = login(editor)
-    assert b"Send to review" in browser.get(detail(post, story)).content
+    assert b"Ready for approval" in browser.get(detail(post, story, tab="content")).content
     assert browser.post(decide_url(post), form).status_code == 302
     assert statuses(post) == {reel.pk: "draft", story.pk: "pending_review", published.pk: "published"}
     assert ApprovalAction.objects.filter(post=post, platform_post=story, action="submitted", user=editor).exists()
@@ -695,7 +720,7 @@ def test_client_sees_publish_actions_on_a_draft_in_a_mode_with_approval(workspac
     set_mode(workspace, TWO_STAGE)
     post = three["post"]
     page = login(ella).get(detail(post, three["text"], tab="publish")).content.decode()
-    assert "Mark as published" in page and "Set date" in page
+    assert "Mark as published" in page and "Confirm scheduled manually" in page
     assert "It needs approval" not in page
 
 
@@ -723,7 +748,7 @@ def test_client_can_set_output_date_but_cannot_delete_channel_queue(workspace, u
     queue = Queue.objects.create(workspace=workspace, social_account=output.social_account, name="Weekly")
     browser = login(ella)
     page = browser.get(detail(post, output, "publish"))
-    assert b"Set date" in page.content
+    assert b"Confirm scheduled manually" in page.content
     when = timezone.now() + timedelta(days=1)
     response = browser.post(
         detail(post, output, "publish"),

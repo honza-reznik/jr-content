@@ -5,13 +5,13 @@ import json
 import uuid
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
-from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q, QuerySet
+from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q, QuerySet, Subquery
+from django.db.models.functions import TruncDate
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
@@ -140,52 +140,59 @@ def _get_channel_filters(request):
     return out
 
 
-def _get_filtered_posts(workspace, request):
-    """Apply calendar filters from query params."""
-    from django.db.models import FilteredRelation
+def _filter_calendar_outputs(outputs, request):
+    statuses = request.GET.getlist("status")
+    if statuses:
+        outputs = outputs.filter(status__in=statuses)
+    platforms = request.GET.getlist("platform")
+    if platforms:
+        outputs = outputs.filter(social_account__platform__in=platforms)
+    channels = _get_channel_filters(request)
+    if channels:
+        return outputs.filter(social_account_id__in=channels)
+    if "none" in request.GET.getlist("channel"):
+        return outputs.none()
+    return outputs
 
+
+def _list_calendar_outputs(workspace, request):
+    outputs = _filter_calendar_outputs(_enabled_platform_posts(), request).annotate(
+        effective_at=calendar_output_date_expression()
+    )
+    start_date = request.GET.get("start_date")
+    end_date = request.GET.get("end_date")
+    if start_date or end_date:
+        outputs = outputs.alias(effective_day=TruncDate("effective_at", tzinfo=ZoneInfo(workspace.effective_timezone)))
+        if start_date:
+            outputs = outputs.filter(effective_day__gte=_parse_date(start_date))
+        if end_date:
+            outputs = outputs.filter(effective_day__lte=_parse_date(end_date))
+    return outputs
+
+
+def _get_filtered_posts(workspace, request, *, matching_outputs=None):
+    """Filter content by matching outputs, while keeping eligible channel-less ideas."""
     qs = (
         Post.objects.for_workspace(workspace.id)
         .exclude(pending_content())
         .select_related("author", "jrc_production")
         .prefetch_related(
-            Prefetch(
-                "platform_posts",
-                queryset=_enabled_platform_posts().select_related("social_account"),
-            ),
-            "media_attachments__media_asset",
+            Prefetch("platform_posts", queryset=_enabled_platform_posts()), "media_attachments__media_asset"
         )
     )
-    qs = qs.annotate(
-        active_outputs=FilteredRelation("platform_posts", condition=Q(platform_posts__trashed_at__isnull=True))
-    )
-    qs = qs.filter(
-        Q(active_outputs__social_account__jrc_channel__is_enabled=True) | Q(active_outputs__isnull=True)
-    ).distinct()
-
-    # Status filter — editorial status now lives on PlatformPost, so match
-    # posts that have at least one child carrying the target state.
+    if matching_outputs is None:
+        matching_outputs = _list_calendar_outputs(workspace, request)
+    has_match = Q(Exists(matching_outputs.filter(post_id=OuterRef("pk"))))
     statuses = request.GET.getlist("status")
-    if statuses:
-        status_q = Q(active_outputs__status__in=statuses)
-        if "draft" in statuses:
-            status_q |= Q(active_outputs__isnull=True)
-        qs = qs.filter(status_q).distinct()
-
-    # Platform filter
-    platforms = request.GET.getlist("platform")
-    if platforms:
-        qs = qs.filter(active_outputs__social_account__platform__in=platforms).distinct()
-
     channels = _get_channel_filters(request)
-    no_channel = "none" in request.GET.getlist("channel")
-    if channels or no_channel:
-        channel_q = Q(
-            active_outputs__social_account__jrc_channel__is_enabled=True, active_outputs__social_account_id__in=channels
-        )
-        if no_channel:
-            channel_q |= Q(active_outputs__isnull=True)
-        qs = qs.filter(channel_q).distinct()
+    if (
+        (not statuses or "draft" in statuses)
+        and (not channels or "none" in request.GET.getlist("channel"))
+        and not request.GET.getlist("platform")
+        and not (request.GET.get("start_date") or request.GET.get("end_date"))
+    ):
+        has_match |= ~Exists(PlatformPost.objects.filter(post_id=OuterRef("pk")))
+    qs = qs.filter(has_match)
 
     # Author filter
     authors = request.GET.getlist("author")
@@ -205,27 +212,18 @@ def _get_filtered_posts(workspace, request):
             tag_q |= Q(tags__contains=[tag])
         qs = qs.filter(tag_q)
 
-    # Date range
-    start_date = request.GET.get("start_date")
-    end_date = request.GET.get("end_date")
-    if start_date:
-        qs = qs.filter(scheduled_at__date__gte=_parse_date(start_date))
-    if end_date:
-        qs = qs.filter(scheduled_at__date__lte=_parse_date(end_date))
-
     return qs
 
 
 def _get_filtered_platform_posts(workspace, request):
     """Return a PlatformPost queryset filtered by calendar query params.
 
-    A manually published row uses its actual date. Other rows use their
-    planning dates, including eligible inherited dates from the parent.
+    A published row uses its actual date. Other rows use their own planning dates.
     """
     qs = (
         _enabled_platform_posts()
         .filter(post__workspace_id=workspace.id)
-        .select_related("post", "post__author", "post__category", "social_account", "jrc_publication")
+        .select_related("post", "post__author", "post__category")
         # Chips render the post's first media thumbnail; without this each chip
         # would fire its own media_attachments + media_asset queries (N+1) on
         # every month/week/day render.
@@ -241,23 +239,7 @@ def _get_filtered_platform_posts(workspace, request):
         .annotate(effective_at=calendar_output_date_expression())
     )
 
-    # Status filter — editorial status now lives on the PlatformPost itself,
-    # so each chip can stand on its own per-account state.
-    statuses = request.GET.getlist("status")
-    if statuses:
-        qs = qs.filter(status__in=statuses)
-
-    # Platform filter
-    platforms = request.GET.getlist("platform")
-    if platforms:
-        qs = qs.filter(social_account__platform__in=platforms)
-
-    # Channel filter (calendar toolbar sends the selected SocialAccount id).
-    channels = _get_channel_filters(request)
-    if "none" in request.GET.getlist("channel") and not channels:
-        return qs.none()
-    if channels:
-        qs = qs.filter(social_account_id__in=channels)
+    qs = _filter_calendar_outputs(qs, request)
 
     # Author filter
     authors = request.GET.getlist("author")
@@ -282,37 +264,15 @@ def _get_filtered_platform_posts(workspace, request):
     return qs
 
 
-def _channel_less_calendar_rows(workspace, request, first_date, last_date):
-    """Render a dated idea without inventing a persisted channel copy or a publication slot."""
-    from django.db.models.functions import Coalesce
-
-    posts = (
-        _get_filtered_posts(workspace, request)
-        .exclude(pk__in=PlatformPost.objects.values("post_id"))
-        .annotate(effective_at=Coalesce("scheduled_at", "proposed_publish_at"))
-        .filter(effective_at__date__gte=first_date, effective_at__date__lte=last_date)
-    )
-    return [
-        SimpleNamespace(
-            post=post,
-            post_id=post.pk,
-            social_account=None,
-            social_account_id=None,
-            effective_at=post.effective_at,
-            is_reschedulable=False,
-            is_bulk_selectable=False,
-        )
-        for post in posts
-    ]
-
-
 def _enabled_platform_posts():
     """Visible variants from explicitly enabled workspace channels."""
     return with_content_item_counts(
         PlatformPost.objects.exclude(pending_content(prefix="post__")).filter(
             social_account__jrc_channel__is_enabled=True
         )
-    ).select_related("post", "post__jrc_production", "social_account", "social_account__jrc_channel", "jrc_publication")
+    ).select_related(
+        "post", "post__jrc_production", "social_account__jrc_channel", "jrc_publication", "manual_schedule_recorded_by"
+    )
 
 
 def _stage_for_calendar(post):
@@ -766,7 +726,8 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
                     to_attr="thumbnail_previews",
                 )
             )
-            .order_by("-post__scheduled_at", "-post__created_at")
+            .annotate(effective_at=calendar_output_date_expression())
+            .order_by(F("effective_at").desc(nulls_last=True), "-post__created_at")
         )
         platform_posts = _apply_pp_publish_filters(platform_posts, request)
         return {**base_ctx, "platform_posts": platform_posts[:200]}
@@ -799,6 +760,11 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
         pp_match = pp_match.none()
     if channels:
         pp_match = pp_match.filter(social_account_id__in=channels)
+    first_approval_date = (
+        pp_match.annotate(effective_at=calendar_output_date_expression())
+        .order_by(F("effective_at").asc(nulls_last=True))
+        .values("effective_at")[:1]
+    )
 
     posts_qs = (
         Post.objects.for_workspace(workspace.id)
@@ -806,7 +772,8 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
         .filter(Exists(pp_match))
         .select_related("author")
         .prefetch_related("platform_posts__social_account", "media_attachments__media_asset", "versions")
-        .order_by("scheduled_at", "-created_at")
+        .alias(first_approval_date=Subquery(first_approval_date))
+        .order_by(F("first_approval_date").asc(nulls_last=True), "-created_at")
     )
     # Tag is a Post-level attribute (can't cross child rows) — apply it directly.
     tag = request.GET.get("tag")
@@ -1049,15 +1016,13 @@ def _month_view_data(request, workspace, target_date, context):
         .order_by("effective_at")
     )
 
-    platform_posts = [*platform_posts, *_channel_less_calendar_rows(workspace, request, first_day, last_day)]
-
     # Also include drafts without scheduled_at for the current month
     drafts = (
         _get_filtered_posts(workspace, request)
         .filter(
             platform_posts__status="draft",
             platform_posts__trashed_at__isnull=True,
-            scheduled_at__isnull=True,
+            platform_posts__scheduled_at__isnull=True,
         )
         .distinct()
         .order_by("-updated_at")[:10]
@@ -1155,12 +1120,6 @@ def _week_view_data(request, workspace, target_date, context):
         .order_by("effective_at")
     )
 
-    platform_posts.extend(
-        _channel_less_calendar_rows(
-            workspace, request, week_days[0] - timedelta(days=1), week_days[-1] + timedelta(days=1)
-        )
-    )
-
     # Group PlatformPosts by (date, hour) in the display timezone
     week_days_set = set(week_days)
     posts_by_slot = defaultdict(list)
@@ -1250,12 +1209,6 @@ def _day_view_data(request, workspace, target_date, context):
         .order_by("effective_at")
     )
 
-    platform_posts.extend(
-        _channel_less_calendar_rows(
-            workspace, request, target_date - timedelta(days=1), target_date + timedelta(days=1)
-        )
-    )
-
     # Group by hour in the display timezone, filtering to the target date
     posts_by_hour = defaultdict(list)
     for pp in platform_posts:
@@ -1314,9 +1267,25 @@ def _day_view(request, workspace, target_date, context):
 
 def _list_view(request, workspace, target_date, context):
     """Render list/table view of posts."""
-    posts = list(_get_filtered_posts(workspace, request).order_by("-scheduled_at", "-created_at")[:200])
+    from apps.jrc_production.output_dates import output_date
+
+    matching_outputs = _list_calendar_outputs(workspace, request)
+    first_date = (
+        matching_outputs.filter(post_id=OuterRef("pk"), effective_at__isnull=False)
+        .order_by("effective_at")
+        .values("effective_at")[:1]
+    )
+    posts = list(
+        _get_filtered_posts(workspace, request, matching_outputs=matching_outputs)
+        .prefetch_related(Prefetch("platform_posts", queryset=matching_outputs, to_attr="calendar_outputs"))
+        .alias(first_output_date=Subquery(first_date))
+        .order_by(F("first_output_date").desc(nulls_last=True), "-created_at")[:200]
+    )
     for post in posts:
         post.pipeline_stage, post.pipeline_stage_label = _stage_for_calendar(post)
+        post.output_dates = [
+            output_date(output) for output in sorted(post.calendar_outputs, key=lambda o: o.output_sort_key)
+        ]
 
     has_connected_accounts = (
         SocialAccount.objects.filter(

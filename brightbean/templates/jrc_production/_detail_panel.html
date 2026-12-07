@@ -42,7 +42,7 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                 <li class="relative border-l border-stone-200 pb-6 pl-5 last:border-transparent last:pb-0">
                     <span class="absolute -left-[5px] top-1 h-2.5 w-2.5 rounded-full {% if item.kind == 'approval' %}bg-blue-500{% elif item.kind == 'shotlist' %}bg-emerald-500{% else %}bg-accent-500{% endif %}"></span>
                     <div class="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between"><p class="text-sm font-medium text-stone-800">{{ item.label }}</p><time class="text-xs text-stone-400">{{ item.created_at|date:"M j, Y · g:i A" }}</time></div>
-                    <p class="mt-1 text-xs text-stone-500">{% if item.actor %}{{ item.actor.display_name|default:item.actor.email }}{% else %}System{% endif %} · {% if item.kind == "approval" %}Approval{% elif item.kind == "shotlist" %}Shotlist{% elif item.kind == "text" %}Text version{% elif item.kind == "publication" %}Publication{% elif item.kind == "video" %}Video{% elif item.kind == "carousel" %}Carousel{% elif item.kind == "category" %}Category{% elif item.kind == "proposal" %}Target date{% elif item.kind == "rename" %}Title{% else %}Production stage{% endif %}</p>
+                    <p class="mt-1 text-xs text-stone-500">{% if item.actor %}{{ item.actor.display_name|default:item.actor.email }}{% else %}System{% endif %} · {% if item.kind == "approval" %}Approval{% elif item.kind == "shotlist" %}Shotlist{% elif item.kind == "text" %}Text version{% elif item.kind == "publication" %}Publication{% elif item.kind == "video" %}Video{% elif item.kind == "carousel" %}Carousel{% elif item.kind == "category" %}Category{% elif item.kind == "rename" %}Title{% else %}Production stage{% endif %}</p>
                     {% if item.note and item.can_view_note %}{% if item.kind == "publication" and item.note|slice:":8" == "https://" %}<a href="{{ item.note }}" target="_blank" rel="noopener noreferrer" class="mt-2 inline-block break-all text-sm text-accent-700 underline">View published post</a>{% else %}<p class="mt-2 whitespace-pre-wrap rounded-lg bg-stone-50 p-3 text-sm text-stone-600">{{ item.note }}</p>{% endif %}{% endif %}
                 </li>
                 {% empty %}<li class="rounded-xl border border-dashed border-stone-300 px-4 py-8 text-center text-sm text-stone-500">No history yet.</li>{% endfor %}
@@ -55,8 +55,23 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
             <div id="shotlist" class="shotlist" data-shotlist>{% include "jrc_production/_shotlist.html" %}</div>
             <p class="sr-only" role="status" data-shotlist-status></p>
             {% version_comments "shotlist" output_format=shotlist_format %}
+        {% elif unavailable_output %}
+            {% if unavailable_enabled %}
+            <p class="text-sm text-stone-600">Add a video in <a class="text-accent-700 underline" href="?tab=content&amp;output={{ unavailable_output.pk }}{% if return_to %}&amp;return={{ return_to|urlencode }}{% endif %}">Content</a> to manage the thumbnail for {{ unavailable_output.display_name }}.</p>
+            {% else %}
+            <p class="text-sm text-stone-600">Enable the channel to open {{ unavailable_output.display_name }} here.</p>
+            {% endif %}
         {% elif active_tab == "content" %}
             {% if media_group %}
+                {% if can_submit_output %}
+                <form method="post" class="mb-4" action="{% url 'jrc_production:approval_decision' workspace_id=workspace.id post_id=post.id %}">
+                    {% csrf_token %}
+                    <input type="hidden" name="decision" value="resubmit">
+                    <input type="hidden" name="platform_post" value="{{ selected_output.pk }}">
+                    <input type="hidden" name="expected_status" value="{{ selected_output.status }}">
+                    <button type="submit" class="rounded-lg bg-accent-500 px-4 py-2.5 text-sm font-semibold text-on-accent hover:bg-accent-600">Ready for approval</button>
+                </form>
+                {% endif %}
                 {% include "jrc_video/_upload_tab.html" %}
             {% else %}
                 <p class="text-sm text-stone-500">No enabled outputs. Choose an available channel format to add content.</p>
@@ -84,30 +99,28 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                 <article class="rounded-xl border border-stone-200 p-4 sm:p-5" id="publish-output-{{ item.variant.pk }}" aria-labelledby="publish-channel-{{ forloop.counter }}">
                     <div class="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
                         <h3 id="publish-channel-{{ forloop.counter }}" class="font-semibold text-stone-900">{% include "jrc_channels/icon.html" with account=item.variant.social_account %} {{ item.label }}</h3>
-                        {% if item.published %}<span class="w-fit rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-800">Published manually</span>{% else %}<span class="w-fit rounded-full bg-stone-100 px-3 py-1 text-xs font-medium text-stone-700">{{ item.variant.get_status_display }}</span>{% endif %}
                     </div>
-                    <p class="mt-3 text-xs font-medium uppercase tracking-wide text-stone-500">{% if item.published %}Actual publication{% elif item.proposed_date %}Proposed publication{% else %}Scheduled publication{% endif %}</p>
                     {% if item.date_error %}<p role="alert" class="text-sm text-red-700">{{ item.date_error }}</p>{% endif %}
-                    <p class="mt-1 text-sm text-stone-800">{% if item.scheduled_label %}{{ item.scheduled_label }}{% else %}No date or time scheduled{% endif %}</p>
+                    <div class="mt-2 text-sm">{% timezone workspace.effective_timezone %}{% include "jrc_production/_output_date_text.html" with date=item.date %}{% endtimezone %}</div>
                     {% if item.can_schedule %}
                     <details class="mt-3" id="publication-date-{{ item.variant.pk }}" {% if item.date_open %}open{% endif %}>
-                        <summary class="cursor-pointer text-sm text-accent-700 underline">{% if item.published %}Correct publication date{% elif item.date_action == 'set_date' and item.proposed_date %}Schedule publication{% elif item.scheduled_at %}Change date{% else %}Set date{% endif %}</summary>
+                        <summary class="cursor-pointer text-sm text-accent-700 underline">{% if item.published %}Correct publication date{% else %}Publication date{% endif %}</summary>
                         <form method="post" action="{{ detail_tab_query }}" class="mt-3 max-w-sm space-y-3">
                             {% csrf_token %}<input type="hidden" name="platform_post" value="{{ item.variant.pk }}"><input type="hidden" name="date_revision" value="{{ item.date_revision }}">
-                            {% if item.date_action == 'set_date' and item.proposed_date %}
-                                <input type="hidden" name="scheduled_at" value="{{ item.scheduled_at|date:'c' }}">
+                            {% if item.date_action or not item.scheduled_at %}
+                            <label for="{{ item.date_form.scheduled_at.id_for_label }}" class="block text-sm font-medium">Publication date and time ({{ workspace.effective_timezone }})</label>
+                            {{ item.date_form.scheduled_at }}
                             {% else %}
-                                <label for="{{ item.date_form.scheduled_at.id_for_label }}" class="block text-sm font-medium">Publication date and time ({{ workspace.effective_timezone }})</label>
-                                {{ item.date_form.scheduled_at }}
+                            <input type="hidden" name="scheduled_at" value="{{ item.scheduled_at.isoformat }}">
                             {% endif %}
                             {% for error in item.date_form.scheduled_at.errors %}<p role="alert" class="text-sm text-red-700">{{ error }}</p>{% endfor %}
-                            <p class="text-xs text-stone-500">{% if item.date_action == 'change_proposed_output_date' %}This date is a proposal and keeps the current approval status.{% elif item.date_action == 'change_output_date' %}The output keeps its current publication status.{% else %}This channel will wait for you to publish it manually.{% endif %}</p>
-                            <button name="action" value="{{ item.date_action }}" class="rounded-lg bg-accent-600 px-4 py-2 text-sm font-semibold text-on-accent">{% if item.date_action == 'set_date' and item.proposed_date %}Schedule publication{% else %}Save date{% endif %}</button>
-                            {% if item.can_commit_proposed_date %}<button name="action" value="set_date" class="rounded-lg border border-stone-300 px-4 py-2 text-sm font-semibold">Schedule publication</button>{% endif %}
+                            {% if item.can_confirm_manual %}<p class="text-xs text-stone-600">Schedule this format on the social platform first, then confirm the date and time here.</p>{% endif %}
+                            {% if item.date_action %}<button name="action" value="{{ item.date_action }}" class="detail-button">{% if item.date_action == 'propose_output_date' or item.date.state == 'proposed' or item.date.state == 'scheduled_manually' %}Save proposal{% else %}Save date{% endif %}</button>{% endif %}
+                            {% if item.can_confirm_manual %}<button name="action" value="set_date" class="rounded-lg bg-accent-600 px-4 py-2 text-sm font-semibold text-on-accent">Confirm scheduled manually</button>{% endif %}
                         </form>
                     </details>
-                    {% elif item.schedule_blocker %}<p class="mt-2 text-sm text-stone-500" data-schedule-blocker>No date can be set yet. {{ item.schedule_blocker }}</p>
                     {% endif %}
+                    {% if item.schedule_blocker %}<p class="mt-2 text-sm text-stone-500" data-schedule-blocker>To confirm manual scheduling: {{ item.schedule_blocker }}</p>{% endif %}
                     {% if item.posting_queues %}
                     <details class="mt-3">
                         <summary class="cursor-pointer text-sm text-accent-700 underline">Use a posting slot</summary>
@@ -156,6 +169,7 @@ this fragment (``X-JRC-Tab: 1``) and content-tabs.js swaps it in and runs its sc
                     </section>
                     {% channel_thumbnail item.variant "publish" item.label %}
                     {% if item.published %}
+                        {% if item.manual_publication %}<p class="mt-4 text-sm text-stone-600">Published manually by {{ item.manual_publication.published_by.display_name|default:'Former member' }}.</p>{% endif %}
                         {% if item.publication_url %}<a href="{{ item.publication_url }}" target="_blank" rel="noopener noreferrer" class="mt-4 inline-block break-all text-sm text-accent-700 underline">View published post</a>{% endif %}
                     {% elif item.can_mark %}
                     <form method="post" action="{% url 'jrc_production:mark_published' workspace_id=workspace.id post_id=post.id %}" class="mt-5 border-t border-stone-100 pt-4" data-confirm-publication="{{ item.label }}">

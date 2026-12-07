@@ -56,7 +56,6 @@
         }
         close();
         box.innerHTML = result.html;
-        document.dispatchEvent(new CustomEvent("jrc:target-date", { detail: result.target_date_html }));
         window.htmx?.process(box);
         updateTrashCount(result.trash_count);
         if (result.undo) {
@@ -90,7 +89,7 @@
         const removing = data.get("action") === "remove_channel";
         if (removing) {
             // P2-B14: the output's name ("YouTube · Shorts · Ella"), as one channel may carry several outputs.
-            const name = form.closest(".channel-tag")?.dataset.outputLabel;
+            const name = form.closest("[data-output-tag]")?.dataset.outputLabel;
             if (!(await window.jrcUI.confirm(`Move ${name || "this output"} to Trash? You can restore its saved work.`))) return;
         }
         change(data, removing);
@@ -178,7 +177,7 @@
 
     // Choosing from the list keeps the focus in the field (the list closes when the focus leaves it).
     box.addEventListener("mousedown", (event) => { if (event.target.closest("#channel-options")) event.preventDefault(); });
-    // A click anywhere in the field (not on a tag's "×") opens the list, like clicking into a text field.
+    // A click in the format field opens the list.
     box.addEventListener("click", (event) => {
         const option = event.target.closest("#channel-options [role=option]");
         if (option) { add(option); return; }
@@ -187,21 +186,21 @@
     });
     box.addEventListener("toggle", event => {
         const picker = event.target;
-        if (!picker.matches(".channel-tag-date[open]")) return;
-        box.querySelectorAll(".channel-tag-date[open]").forEach(other => {
+        if (!picker.matches(".channel-tag-date[open], .channel-tag-rename[open]")) return;
+        box.querySelectorAll(".channel-tag-date[open], .channel-tag-rename[open]").forEach(other => {
             if (other !== picker) other.open = false;
         });
-        picker.querySelector("input[type=datetime-local]")?.focus();
+        picker.querySelector("input")?.focus();
     }, true);
     box.addEventListener("keydown", event => {
-        const picker = event.target.closest(".channel-tag-date[open]");
+        const picker = event.target.closest(".channel-tag-date[open], .channel-tag-rename[open]");
         if (event.key === "Escape" && picker) {
             picker.open = false;
             picker.querySelector("summary").focus();
         }
     });
     document.addEventListener("click", event => {
-        box.querySelectorAll(".channel-tag-date[open]").forEach(picker => {
+        box.querySelectorAll(".channel-tag-date[open], .channel-tag-rename[open]").forEach(picker => {
             if (!picker.contains(event.target)) picker.open = false;
         });
     });
@@ -240,7 +239,7 @@
             close();
         } else if (event.key === "Backspace" && !field.value) {
             // The last tag's "×" gets the focus; removing still asks first.
-            const last = [...box.querySelectorAll(".channel-tag-remove button")].at(-1);
+            const last = [...box.querySelectorAll("[data-rename-output], .channel-tag > .channel-tag-remove button")].at(-1);
             if (last) { event.preventDefault(); close(); last.focus(); }
         }
     });
@@ -275,7 +274,6 @@
             if (!response.ok || response.redirected) return;
             const result = await response.json();
             box.innerHTML = result.html;
-            document.dispatchEvent(new CustomEvent("jrc:target-date", { detail: result.target_date_html }));
             window.htmx?.process(box);
             updateTrashCount(result.trash_count);
             // Version editors and Content refresh their own panel after a Trash action.

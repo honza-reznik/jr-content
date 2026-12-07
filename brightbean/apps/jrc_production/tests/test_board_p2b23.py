@@ -462,6 +462,9 @@ def test_undo_to_ready_requires_one_shared_output_publication_time(workspace, us
     post = create_content(
         workspace, "Planned clip", user, stage="ready", publish_at=due, social_account_ids=[channel.pk, other.pk]
     )
+    post.platform_posts.filter(social_account=channel).update(
+        manual_schedule_for=due, manual_schedule_recorded_at=timezone.now(), manual_schedule_recorded_by=user
+    )
     if dates == "different":
         post.platform_posts.filter(social_account=other).update(scheduled_at=due + timedelta(hours=1))
     if dates == "parent_only":
@@ -474,6 +477,8 @@ def test_undo_to_ready_requires_one_shared_output_publication_time(workspace, us
         restored = batch(client, user, [post], "undo_move", items=[{"id": row["id"], "token": row["undo"]}])[0]
         assert restored["ok"]
         assert list(post.platform_posts.values_list("status", "scheduled_at")) == [("scheduled", due)] * 2
+        assert post.platform_posts.get(social_account=channel).manually_scheduled
+        assert not post.platform_posts.get(social_account=other).manually_scheduled
 
 
 @pytest.mark.parametrize(

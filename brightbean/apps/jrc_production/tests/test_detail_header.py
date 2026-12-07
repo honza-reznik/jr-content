@@ -384,10 +384,9 @@ def test_the_field_offers_every_format_the_channel_offers_including_added_ones(c
     expected += [f"{youtube.pk}:{value}" for value in channel_formats(youtube)]
     assert sorted(offered(page)) == sorted(expected)
     # The tag shows the channel's logo, name and format, and the output's own date and state.
-    tag = re.search(r'<li class="channel-tag".*?</li>', page, re.S).group(0)
+    tag = re.search(r"<tr[^>]*data-output-tag=.*?</tr>", page, re.S).group(0)
     assert "Ella" in tag and "Reel" in tag
-    assert 'class="output-date-state output-date-state--draft"' in tag
-    assert '<span class="output-date-missing">No date</span> · Draft' in tag
+    assert 'data-output-state="no_date"' in tag and "No date" in tag
     assert "Ella Instagram" not in tag
     # Grouped by channel, each group with its logo.
     assert re.search(r'role="group" aria-label="YouTube · Ella"', page)
@@ -395,7 +394,7 @@ def test_the_field_offers_every_format_the_channel_offers_including_added_ones(c
     assert added.status_code == 200 and added.json()["message"] == "Output added."
     html = added.json()["html"]
     assert f"{youtube.pk}:short_form" in offered(html) and f"{youtube.pk}:long_form" in offered(html)
-    assert 'Ella · <span class="channel-tag-format">Shorts</span>' in html
+    assert '<span class="channel-tag-format">Shorts</span>' in html
 
 
 def test_the_field_still_offers_a_format_the_content_already_has(client, user, workspace):
@@ -422,12 +421,12 @@ def test_the_field_follows_the_channel_rule_for_each_role(client, user, workspac
     assert ("channel-tag-remove" in page) == (role in {"owner", "manager", "editor", "client"})
 
 
-def test_a_locked_content_shows_its_tags_without_the_field(client, user, post):
+def test_review_keeps_the_add_format_field(client, user, post):
     PlatformPost.objects.filter(post=post).update(status="pending_review")
     client.force_login(user)
     page = client.get(detail(post)).content.decode()
-    assert 'role="combobox"' not in page and "channel-tag-remove" not in page
-    assert "Move the content back to Editing to change its channels." in page
+    assert 'role="combobox"' in page
+    assert 'data-output-state="no_date"' in page
 
 
 def test_without_javascript_the_field_still_adds_and_removes(client, user, workspace, post, channel):
@@ -546,7 +545,7 @@ def test_output_tabs_render_the_linked_output_only(client, user, workspace, post
     for name, query in full_page.context["tab_links"]:
         if name in {"caption", "publish", "thumbnails"}:
             assert f"output={second.pk}" in query
-    assert f'action="?tab={tab}&amp;output={second.pk}"'.encode() in full_page.content
+    assert f'action="{detail(post)}?tab={tab}&amp;output={second.pk}"'.encode() in full_page.content
     # P2-B49: Approval shows one output at a time too; its caption link keeps that output.
     approval = client.get(detail(post), {"tab": "approval", "output": second.pk})
     assert f'href="?tab=caption&amp;output={second.pk}"'.encode() in approval.content

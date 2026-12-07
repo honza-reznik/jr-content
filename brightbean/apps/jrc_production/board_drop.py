@@ -52,6 +52,7 @@ def _publication_state(post, outputs):
                 "status": output.status,
                 "scheduled_at": _stamp(output.scheduled_at),
                 "proposed_publish_at": _stamp(output.proposed_publish_at),
+                "manual_schedule_for": _stamp(output.manual_schedule_for),
                 "published_at": _stamp(output.published_at),
                 "updated_at": _stamp(output.updated_at),
                 "publication": [
@@ -244,6 +245,7 @@ def undo_drop(post, outputs, membership, user, change, queues):
             scheduled_at=scheduled_at,
             published_at=_datetime(original["published_at"]),
             proposed_publish_at=_datetime(original["proposed_publish_at"]),
+            manual_schedule_for=_datetime(original["manual_schedule_for"]),
             updated_at=now,
         )
 
