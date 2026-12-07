@@ -366,9 +366,11 @@ def test_nothing_goes_out_while_waiting_or_sent_back(setup, mode, status):
 def test_approval_tab_status_does_not_claim_an_approval_that_was_not_required(client, setup, mode):
     workspace, owner, content = setup(mode, "owner")
     client.force_login(owner)
-    post, _ = content("planned", "scheduled")
+    post, output = content("planned", "scheduled")
+    output.scheduled_at = timezone.now() + timedelta(days=1)
+    output.save(update_fields=["scheduled_at"])
     html = client.get(_detail(workspace, post), {"tab": "approval"}).content.decode()
-    assert "Planned for publication." in html and "Approved and planned" not in html
+    assert "Publication date proposed." in html and "Approved and planned" not in html
 
 
 # Every place that moves a channel copy out (to scheduled / publishing, or creates it scheduled) has been reviewed

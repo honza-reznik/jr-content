@@ -368,20 +368,31 @@ def test_legacy_target_date_survives_without_becoming_a_format_date(client, work
 
 @pytest.mark.django_db
 def test_calendar_list_filters_by_individual_format_dates(client, workspace, user, four_outputs):
-    post, reel_1, reel_2, _, _ = four_outputs
+    post, _, reel_2, story, forendors = four_outputs
     old = _at(workspace, 2035, 5, 11, 9)
     Post.objects.filter(pk=post.pk).update(proposed_publish_at=old, scheduled_at=old)
-    reel_1.refresh_from_db()
+    same_day = _at(workspace, 2035, 5, 10, 9)
+    PlatformPost.objects.filter(pk=forendors.pk).update(proposed_publish_at=same_day)
+    competitor = create_content(workspace, "Another post", user, social_account_ids=[reel_2.social_account_id])
+    competitor.platform_posts.update(proposed_publish_at=_at(workspace, 2035, 5, 10, 14))
     client.force_login(user)
     url = reverse("calendar:calendar", args=[workspace.pk])
-    for day, included in [("2035-05-10", True), ("2035-05-11", False)]:
-        response = client.get(url, {"mode": "calendar", "view": "list", "start_date": day, "end_date": day})
+    for channel, day, expected in [
+        (reel_2.social_account_id, "2035-05-10", [post.pk, competitor.pk]),
+        (forendors.social_account_id, "2035-05-12", []),
+        (reel_2.social_account_id, "2035-05-11", []),
+    ]:
+        response = client.get(
+            url, {"mode": "calendar", "view": "list", "channel": channel, "start_date": day, "end_date": day}
+        )
         assert response.status_code == 200
-        assert (post.title.encode() in response.content) == included
-        if included:
-            assert reel_1.base_display_name.encode() in response.content
-            assert reel_2.base_display_name.encode() in response.content
+        posts = response.context["posts"]
+        assert [row.pk for row in posts] == expected
+        if expected:
+            assert [date.output.pk for date in posts[0].output_dates] == [reel_2.pk]
             assert b"May 10, 18:00" in response.content
+            assert b"May 10, 09:00" not in response.content
+            assert f'title="{story.output_title}"'.encode() not in response.content
 
 
 @pytest.mark.django_db
@@ -705,3 +716,43 @@ def test_manually_scheduled_needs_confirmation_and_keeps_actor(client, workspace
         assert response.status_code == 302
         reel_1.refresh_from_db()
         assert output_date(reel_1).label == "Proposed"
+
+
+@pytest.mark.django_db
+def test_approval_shows_the_board_date_as_proposed_until_the_schedule_is_confirmed(client, workspace, user):
+    channel = create_manual_channel(workspace, "instagram", "Instagram")
+    post = create_content(workspace, "Plan from the board", user, social_account_ids=[channel.pk])
+    output = post.platform_posts.get()
+    output.status = PlatformPost.Status.APPROVED
+    output.save(update_fields=["status"])
+    client.force_login(user)
+    board_move = reverse("jrc_production:move", args=[workspace.pk, post.pk])
+    response = client.post(
+        board_move,
+        {"stage": "ready", "expected_stage": "approved", "scheduled_at": "2035-06-08T18:00"},
+    )
+    assert response.status_code == 302
+    output.refresh_from_db()
+    assert output.status == PlatformPost.Status.SCHEDULED
+
+    proposed = _detail(client, workspace, post, tab="approval", output=output.pk)
+    assert proposed.context["approval_panel"]["date"].label == "Proposed"
+    assert proposed.context["approval_status"] == proposed.context["approval_panel"]["status_text"]
+    assert b"Schedule this format on its channel and confirm in Publish." in proposed.content
+    assert b"Planned for publication." not in proposed.content
+
+    detail = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
+    response = client.post(
+        detail + "?tab=publish",
+        {
+            "action": "set_date",
+            "platform_post": output.pk,
+            "date_revision": date_revision(output),
+            "scheduled_at": "2035-06-08T18:00",
+        },
+    )
+    assert response.status_code == 302
+    confirmed = _detail(client, workspace, post, tab="approval", output=output.pk)
+    assert confirmed.context["approval_panel"]["date"].label == "Scheduled manually"
+    assert confirmed.context["approval_panel"]["status_text"] == confirmed.context["approval_status"]
+    assert confirmed.context["approval_status"] == "Scheduled manually."

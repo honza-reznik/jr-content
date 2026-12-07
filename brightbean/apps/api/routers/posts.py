@@ -19,10 +19,12 @@ defence against spending DB cycles for unauthorized callers.
 from __future__ import annotations
 
 import uuid
+from zoneinfo import ZoneInfo
 
 from django.core.exceptions import PermissionDenied
 from django.http import Http404, HttpRequest
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from ninja import Router
 from ninja.errors import HttpError
 
@@ -40,7 +42,7 @@ from apps.api.schemas import (
     ScheduleRequest,
     UpdatePostRequest,
 )
-from apps.calendar.drag import change_output_dates
+from apps.calendar.drag import change_output_dates, date_target_refusal
 from apps.composer.managers import pending_content, prefetch_labeled_outputs
 from apps.composer.models import PlatformPost, Post
 from apps.composer.services import (
@@ -53,6 +55,7 @@ from apps.composer.services import (
     transition_platform_post,
     usable_media_types,
 )
+from apps.jrc_production.detail_navigation import channel_enabled
 from apps.members.access import effective_workspace_membership
 from apps.members.permissions import can_change_dates, require_output_date_change
 from apps.social_accounts.models import SocialAccount
@@ -89,6 +92,15 @@ def _require_date_change(request, post, *, output=False):
     membership = effective_workspace_membership(request.user, post.workspace)
     if not can_change_dates(membership, post, output=output):
         raise HttpError(403, "Permission denied: change_dates")
+
+
+def _validate_output_date_target(post, outputs, target):
+    if any(not channel_enabled(output.social_account) for output in outputs):
+        raise HttpError(422, "Choose an output on an enabled channel.")
+    if target is not None and (
+        reason := date_target_refusal(outputs, target, timezone.now(), ZoneInfo(post.workspace.effective_timezone))
+    ):
+        raise HttpError(422, reason)
 
 
 def _resolve_account(request: HttpRequest, social_account_id: uuid.UUID) -> SocialAccount:
@@ -265,7 +277,7 @@ def create(request, payload: CreatePostRequest):
     except ValueError as exc:
         raise HttpError(422, str(exc)) from exc
     if disposition == "replay":
-        return replay_status, replay_body
+        return replay_status, PostResponse.restore_cached_dates(replay_body)
     if disposition == "in_flight":
         raise HttpError(
             409,
@@ -364,6 +376,9 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
 
     changes_proposal = "proposed_publish_at" in payload.model_fields_set
     changes_schedule = payload.scheduled_at is not None
+    date_target = payload.scheduled_at if changes_schedule else payload.proposed_publish_at
+    if date_target is not None and timezone.is_naive(date_target):
+        date_target = timezone.make_aware(date_target, timezone.get_default_timezone())
     proposal_only = changes_proposal and payload.model_fields_set <= {"proposed_publish_at", "output_id"}
     schedule_only = changes_schedule and payload.model_fields_set <= {"scheduled_at", "output_id", "reschedule_all"}
     if changes_proposal and changes_schedule:
@@ -435,9 +450,10 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
             if scheduled:
                 _require_schedule(request)
             _require_date_change(request, post, output=bool(scheduled))
-            change_output_dates(
-                [output for output in scheduled if output.scheduled_at != payload.scheduled_at], payload.scheduled_at
-            )
+            changed = [output for output in scheduled if output.scheduled_at != date_target]
+            if changed:
+                _validate_output_date_target(post, changed, date_target)
+                change_output_dates(changed, date_target)
         if changes_proposal:
             _require_date_change(request, post, output=True)
             if len(outputs) != 1:
@@ -445,8 +461,9 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
             output = outputs[0]
             if not output.is_reschedulable or output.scheduled_at or output.status == PlatformPost.Status.SCHEDULED:
                 raise HttpError(409, "This output cannot change its proposed date in its current state.")
-            if output.proposed_publish_at != payload.proposed_publish_at:
-                output.proposed_publish_at = payload.proposed_publish_at
+            if output.proposed_publish_at != date_target:
+                _validate_output_date_target(post, [output], date_target)
+                output.proposed_publish_at = date_target
                 output.save(update_fields=["proposed_publish_at", "updated_at"])
         old_title = post.title
         update_fields: list[str] = []

@@ -11,7 +11,7 @@ from apps.composer.managers import is_pending_content
 from apps.members.permissions import client_approval_required, decides_for_client, review_available
 
 from .detail_navigation import channel_enabled, selected_output, tab_query
-from .output_dates import output_date
+from .output_dates import NO_DATE, PROPOSED, SCHEDULED_MANUALLY, output_date
 from .services import (
     approval_revisions,
     approval_thumbnails,
@@ -41,6 +41,13 @@ _STATUS_TEXT = {
 # Order in which a mixed set of channel statuses is described (the earliest step wins).
 _STATUS_ORDER = list(_STATUS_TEXT)
 
+_SCHEDULED_TEXT = {
+    NO_DATE: "Choose a publication date.",
+    PROPOSED: "Publication date proposed. Schedule this format on its channel and confirm in Publish.",
+    SCHEDULED_MANUALLY: "Scheduled manually.",
+    "scheduled": _STATUS_TEXT["scheduled"],
+}
+
 
 def post_statuses(post):
     return {pp.status for pp in post.platform_posts.all()}
@@ -65,9 +72,8 @@ def approves_on_behalf(post, membership, statuses=None):
     )
 
 
-def status_text(post, membership, statuses=None):
+def status_text(post, membership, statuses, *, scheduled_states):
     """The state of the content (or, with ``statuses`` of one output, of that output) for this member."""
-    statuses = post_statuses(post) if statuses is None else statuses
     if approves_on_behalf(post, membership, statuses):
         return "Waiting for the client's approval. You can approve it on behalf of the client."
     if can_decide(post, membership, statuses) or can_decide(post, membership, statuses, requesting_changes=True):
@@ -82,6 +88,10 @@ def status_text(post, membership, statuses=None):
         return "This workspace does not require approval."
     for status in _STATUS_ORDER:
         if status in statuses:
+            if status == "scheduled":
+                if len(scheduled_states) == 1:
+                    return _SCHEDULED_TEXT[next(iter(scheduled_states))]
+                return "Check the publication date and scheduling status of each format."
             return _STATUS_TEXT[status]
     return ""
 
@@ -163,6 +173,7 @@ def _output_panel(post, user, membership, output, return_to, thumbnail, revision
         artwork = publishing_artwork(post, output.platform_extra or {})
         caption = output.effective_caption
     statuses = {output.status}
+    date = output_date(output)
     can_submit = not pending and may_resubmit_output(output, membership)
     return {
         "output": output,
@@ -175,8 +186,8 @@ def _output_panel(post, user, membership, output, return_to, thumbnail, revision
         "channel_disabled": not channel_enabled(output.social_account),
         "thumbnail": thumbnail if output.is_manual_output else None,
         "revision": revision,
-        "status_text": status_text(post, membership, statuses),
-        "date": output_date(output),
+        "status_text": status_text(post, membership, statuses, scheduled_states={date.state}),
+        "date": date,
         "can_approve": not pending and may_decide_output(output, membership, approving=True),
         "can_request_changes": not pending and may_decide_output(output, membership, requesting_changes=True),
         "can_submit": can_submit,
@@ -211,7 +222,8 @@ def approval_context(post, user, membership, output_key, *, can_view_internal_no
         else:
             overall = f"Waiting for your decision on {count}."
     else:
-        overall = status_text(post, membership, statuses)
+        scheduled_states = {output_date(output).state for output in outputs if output.status == "scheduled"}
+        overall = status_text(post, membership, statuses, scheduled_states=scheduled_states)
     panel = (
         _output_panel(
             post,

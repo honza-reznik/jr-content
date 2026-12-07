@@ -355,6 +355,30 @@ class PostResponse(Schema):
         "empty otherwise.",
     )
 
+    @classmethod
+    def restore_cached_dates(cls, body: dict) -> dict:
+        """Fill in format date fields missing in create responses cached before P2-B58."""
+        from apps.jrc_production.output_dates import PROPOSED, publication_date_state
+
+        outputs = []
+        for output in body["platform_posts"]:
+            if "publication_state" not in output:
+                status = output["status"]
+                at = (output["published_at"] if status == "published" else None) or output["scheduled_at"]
+                if at is None and status == "draft":
+                    # The old create route copied the content's proposal to each draft output.
+                    at = body["proposed_publish_at"]
+                state = publication_date_state(status, at, manual=output.get("manual_publication", False))
+                output = dict(
+                    output,
+                    proposed_publish_at=at if state == PROPOSED else None,
+                    publication_at=at,
+                    publication_state=state,
+                    manual_schedule_recorded_at=None,
+                )
+            outputs.append(output)
+        return dict(body, platform_posts=outputs)
+
     @field_serializer("scheduled_at", "published_at", "proposed_publish_at", "created_at", "updated_at")
     def _serialize_dt(self, value: dt.datetime | None) -> str | None:
         return _serialize_utc_z(value)

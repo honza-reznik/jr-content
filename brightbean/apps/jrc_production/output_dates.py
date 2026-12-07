@@ -42,19 +42,27 @@ class OutputDate:
         return self.output.manual_schedule_recorded_by if self.recorded_at else None
 
 
+def publication_date_state(status, at, *, manual, manually_scheduled=False):
+    if status == Status.PUBLISHED:
+        return Status.PUBLISHED
+    if manually_scheduled:
+        return SCHEDULED_MANUALLY
+    if not at:
+        return NO_DATE
+    if not manual and status in (Status.SCHEDULED, Status.PUBLISHING, Status.FAILED):
+        return Status.SCHEDULED
+    return PROPOSED
+
+
 def output_date(output):
     at = calendar_output_date(output)
-    if output.status == Status.PUBLISHED:
-        state = Status.PUBLISHED
-    elif output.manually_scheduled:
-        state = SCHEDULED_MANUALLY
-    elif not at:
-        state = NO_DATE
-    elif not output.is_manual_output and output.status in (Status.SCHEDULED, Status.PUBLISHING, Status.FAILED):
-        state = Status.SCHEDULED
-    else:
-        state = PROPOSED
-    return OutputDate(output, at, state)
+    return OutputDate(
+        output,
+        at,
+        publication_date_state(
+            output.status, at, manual=output.is_manual_output, manually_scheduled=output.manually_scheduled
+        ),
+    )
 
 
 def content_output_dates(post):

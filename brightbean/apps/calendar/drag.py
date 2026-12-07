@@ -12,6 +12,7 @@ from django.db.models.functions import Coalesce
 from apps.composer.managers import is_pending_content
 from apps.composer.models import PlatformPost
 from apps.composer.output_formats import is_custom_format
+from apps.jrc_production.detail_navigation import channel_enabled
 from apps.members.permissions import (
     can_change_dates,
     can_schedule,
@@ -40,7 +41,7 @@ def drop_refusal(pp, membership, *, date_only=False):
     if not pp.is_reschedulable and not (date_only and manual_publication(pp)):
         return 400, "Post cannot be rescheduled in its current status."
     if date_only:
-        if not getattr(getattr(pp.social_account, "jrc_channel", None), "is_enabled", False):
+        if not channel_enabled(pp.social_account, require_profile=True):
             return 400, "Choose an output on an enabled channel."
         if is_client(membership) and not calendar_output_date(pp):
             return 400, "This output does not have a publication date yet."

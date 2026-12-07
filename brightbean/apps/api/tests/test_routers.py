@@ -354,8 +354,48 @@ class TestIdempotency:
         assert r1.status_code == 201
         r2 = client_with_token.post("/api/v1/posts/", data=json.dumps(body), content_type="application/json")
         assert r2.status_code == 201
-        # Replay returns the same Post ID — only one row was actually created.
-        assert r1.json()["id"] == r2.json()["id"]
+        assert r1.json() == r2.json()
+        assert Post.objects.count() == 1
+
+    @pytest.mark.parametrize(
+        ("action", "date_field", "state"),
+        [
+            ("draft", None, "no_date"),
+            ("draft", "proposed_publish_at", "proposed"),
+            ("schedule", "scheduled_at", "scheduled"),
+        ],
+    )
+    def test_replays_create_response_cached_before_output_date_fields(
+        self, client_with_token, social_account, action, date_field, state
+    ):
+        from apps.api.models import IdempotencyRecord
+
+        when = (timezone.now() + timedelta(days=1)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        key = "legacy-response"
+        request = {
+            "social_account_id": str(social_account.pk),
+            "caption": "Original caption.",
+            "action": action,
+            "idempotency_key": key,
+        }
+        if date_field:
+            request[date_field] = when
+        response = client_with_token.post("/api/v1/posts/", data=json.dumps(request), content_type="application/json")
+        assert response.status_code == 201
+        cached = IdempotencyRecord.objects.get(key=key)
+        legacy_output = cached.response_body["platform_posts"][0]
+        for field in ("proposed_publish_at", "publication_at", "publication_state", "manual_schedule_recorded_at"):
+            del legacy_output[field]
+        cached.save(update_fields=["response_body"])
+        Post.objects.update(caption="Edited after the original request.")
+        PlatformPost.objects.update(scheduled_at=timezone.now() + timedelta(days=2))
+
+        replay = client_with_token.post("/api/v1/posts/", data=json.dumps(request), content_type="application/json")
+        assert replay.status_code == 201, replay.content
+        assert replay.json() == response.json()
+        output = replay.json()["platform_posts"][0]
+        assert output["publication_at"] == (when if date_field else None)
+        assert output["publication_state"] == state
         assert Post.objects.count() == 1
 
     def test_same_key_different_body_is_422(self, client_with_token, social_account):
@@ -886,3 +926,35 @@ def test_patch_reschedules_only_the_selected_output_unless_explicitly_bulk(
     draft.refresh_from_db()
     assert second.scheduled_at == new and second.manual_schedule_for is None
     assert draft.proposed_publish_at == later and draft.scheduled_at is None
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("field", ["proposed_publish_at", "scheduled_at"])
+@pytest.mark.parametrize("disabled", [False, True])
+def test_patch_refuses_past_dates_and_disabled_channels(
+    client_with_token, issued_key, workspace, user, field, disabled
+):
+    from apps.jrc_channels.services import create_manual_channel, set_channel_enabled
+    from apps.jrc_production.services import create_content
+
+    channel = create_manual_channel(workspace, "instagram", "Instagram")
+    issued_key.api_key.social_accounts.add(channel)
+    post = create_content(workspace, "Existing output date", user, social_account_ids=[channel.pk])
+    output = post.platform_posts.get()
+    initial = timezone.now() + timedelta(days=2)
+    changes = {field: initial}
+    if field == "scheduled_at":
+        changes["status"] = PlatformPost.Status.SCHEDULED
+    PlatformPost.objects.filter(pk=output.pk).update(**changes)
+    if disabled:
+        set_channel_enabled(channel, enabled=False)
+    target = initial + timedelta(days=1) if disabled else timezone.now() - timedelta(days=1)
+    response = client_with_token.patch(
+        f"/api/v1/posts/{post.pk}",
+        data=json.dumps({field: target.isoformat(), "output_id": str(output.pk)}),
+        content_type="application/json",
+    )
+    assert response.status_code == 422, response.content
+    assert ("enabled channel" if disabled else "in the past") in response.json()["detail"]
+    output.refresh_from_db()
+    assert getattr(output, field) == initial
