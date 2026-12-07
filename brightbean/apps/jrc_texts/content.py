@@ -94,8 +94,14 @@ def output_heading_ids(content):
     }
 
 
-def assign_output_headings(content, heading_ids, labels, previous_ids):
+def assign_output_headings(content, heading_ids, labels, previous=None):
     headings = _headings(content)
+    previous_ids = set(output_heading_ids(previous or {}).values())
+    custom_titles = {
+        (attrs["outputId"], _inline(heading))
+        for heading in _headings(previous or {})
+        if (attrs := heading.get("attrs", {})).get("outputId") and attrs.get("outputLabel") == ""
+    }
     for index, output_id in heading_ids.items():
         output_id = str(output_id)
         if not 0 <= index < len(headings) or (output_id not in labels and output_id not in previous_ids):
@@ -103,7 +109,8 @@ def assign_output_headings(content, heading_ids, labels, previous_ids):
         heading = headings[index]
         heading["attrs"]["outputId"] = output_id
         label = labels.get(output_id)
-        heading["attrs"]["outputLabel"] = label if label and _inline(heading) == label else ""
+        title = _inline(heading)
+        heading["attrs"]["outputLabel"] = label if title == label and (output_id, title) not in custom_titles else ""
 
 
 def project_output_headings(content, labels, *, legacy_generated=False):

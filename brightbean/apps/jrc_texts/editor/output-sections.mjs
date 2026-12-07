@@ -46,11 +46,13 @@ export const ScriptOutputHeadings = Extension.create({
       appendTransaction(transactions, _, state) {
         if (!transactions.some(transaction => transaction.docChanged)) return null
         const tr = state.tr
-        // Paste and block wrapping can place a heading inside a list or quote.
-        // Its text stays there. Output links address top-level blocks in the script.
         state.doc.descendants((node, pos, parent) => {
-          if (node.type.name === 'heading' && node.attrs.outputId && parent !== state.doc) {
+          if (node.type.name !== 'heading' || !node.attrs.outputId) return
+          if (parent !== state.doc) {
+            // Pasting and wrapping can nest a heading. Output links address top-level blocks.
             tr.setNodeMarkup(pos, undefined, { ...node.attrs, outputId: null, outputLabel: null })
+          } else if (node.attrs.outputLabel && node.attrs.outputLabel !== node.textBetween(0, node.content.size, '', '\n')) {
+            tr.setNodeMarkup(pos, undefined, { ...node.attrs, outputLabel: '' })
           }
         })
         return tr.docChanged ? tr : null

@@ -4,7 +4,7 @@ import { getSchema } from '@tiptap/core'
 import { EditorState } from '@tiptap/pm/state'
 import { editorExtensions } from './extensions.mjs'
 import { contentToMarkdown, validateContent } from './content.mjs'
-import { filterPastedOutputs, outputHeadingDecorations, outputHeadings } from './output-sections.mjs'
+import { filterPastedOutputs, outputHeadingDecorations, outputHeadings, ScriptOutputHeadings } from './output-sections.mjs'
 
 const first = '12345678-0000-0000-0000-000000000001'
 const second = '12345678-0000-0000-0000-000000000002'
@@ -53,4 +53,15 @@ test('editing and deleting an output heading works with ordinary transactions an
   const deleted = renamed.apply(renamed.tr.delete(0, renamed.doc.firstChild.nodeSize))
   assert.equal(deleted.doc.firstChild.textContent, 'Body')
   assert.equal(outputHeadings(deleted.doc).length, 1)
+})
+
+test('a manually edited heading keeps its custom status when typed back to the original title', () => {
+  const doc = schema.nodeFromJSON(documentWith(heading(first, 'Reel')))
+  const state = EditorState.create({ schema, doc, plugins: ScriptOutputHeadings.config.addProseMirrorPlugins() })
+  const custom = state.apply(state.tr.insertText('New title', 1, 5))
+  assert.equal(custom.doc.firstChild.attrs.outputLabel, '')
+  const restored = custom.apply(custom.tr.insertText('Reel', 1, 10))
+  assert.equal(restored.doc.firstChild.textContent, 'Reel')
+  assert.equal(restored.doc.firstChild.attrs.outputLabel, '')
+  assert.equal(restored.doc.firstChild.attrs.outputId, first)
 })

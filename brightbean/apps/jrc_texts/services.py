@@ -283,11 +283,11 @@ def _draft(version_id, user, expected_revision, *, recover_orphan=False):
     return draft
 
 
-def _assign_script_headings(document, content, heading_ids, previous_ids=()):
+def _assign_script_headings(document, content, heading_ids, previous=None):
     if document.kind != TextDocument.Kind.SCRIPT:
         raise ValidationError("Only a script can have output headings.")
     labels = {row["id"]: row["label"] for row in script_output_sections(document.post, include_trashed=True)}
-    assign_output_headings(content, heading_ids, labels, set(previous_ids))
+    assign_output_headings(content, heading_ids, labels, previous)
 
 
 def _validate_output_sections(document, content, previous=None):
@@ -334,7 +334,7 @@ def _set_content(draft, content, markdown, output_headings=None):
         content=content, markdown=markdown, plain=draft.document.format == TextDocument.Format.PLAIN
     )
     if output_headings is not None:
-        _assign_script_headings(draft.document, normalized, output_headings, output_heading_ids(draft.content).values())
+        _assign_script_headings(draft.document, normalized, output_headings, draft.content)
     elif markdown is not None and draft.document.kind == TextDocument.Kind.SCRIPT:
         if text == draft.text:
             normalized = draft.content

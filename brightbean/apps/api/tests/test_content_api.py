@@ -22,7 +22,7 @@ from apps.approvals.models import PostComment
 from apps.composer.models import PlatformPost, Post
 from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production import shotlist
-from apps.jrc_production.services import add_content_channel, create_content
+from apps.jrc_production.services import add_content_channel, create_content, rename_output
 from apps.jrc_production.trash import trash_content, trash_output
 from apps.jrc_texts import services as texts
 from apps.jrc_texts.models import TextDocument, TextVersion
@@ -816,6 +816,31 @@ def test_script_markdown_edit_preserves_output_heading_identity(key, content, us
     assert removed.status_code == 201
     assert removed.json()["output_headings"] == {}
     assert removed.json()["markdown"].strip() == "Original take"
+
+
+def test_script_markdown_resave_keeps_a_custom_title_matching_the_output_name(key, content, user):
+    output = content.platform_posts.get()
+    path = f"{content.pk}/script"
+    heading_ids = {"0": str(output.pk)}
+    original_title = output.output_title
+    rename_output(content, output.pk, user, "Starting name")
+    created = api(key, "post", path, {"markdown": f"## {original_title}", "output_headings": heading_ids})
+    assert created.status_code == 201, created.content
+
+    rename_output(content, output.pk, user, "")
+    markdown = f"## {original_title}\n\nNew scene"
+    resaved = api(
+        key,
+        "post",
+        path,
+        {"markdown": markdown, "base_version": created.json()["version"]["id"], "output_headings": heading_ids},
+    )
+    assert resaved.status_code == 201, resaved.content
+
+    rename_output(content, output.pk, user, "Later name")
+    current = api(key, "get", path).json()
+    assert current["markdown"].strip() == markdown
+    assert current["output_headings"] == heading_ids
 
 
 def test_shotlist_comments_respect_the_keys_channel_scope(key, content, user, workspace):
