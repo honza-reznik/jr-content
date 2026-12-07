@@ -69,7 +69,8 @@ def test_page_shows_greyed_sections_that_create_the_content(http, workspace):
     html = http.get(reverse(NEW), {"client": workspace.pk, "stage": "script"}).content.decode()
     assert "jrc-content-tabs--new" in html
     for tab in TABS:
-        assert f'form="new-content-form" name="open_tab" value="{tab}"' in html
+        assert f'form="new-content-form" name="open_tab" value="{tab}" formnovalidate' in html
+    assert 'name="title" class="field field-title mt-2" required' in html
     # No simplified copies of the sections (P2-B36) on the page: the concept starts as the Description.
     assert (
         'id="new-tab-' not in html and 'id="new-content-script"' not in html and 'id="new-content-shotlist"' not in html
@@ -96,12 +97,58 @@ def test_opening_a_section_creates_the_content_and_shows_the_detail_section(http
     assert panel["X-JRC-Tab"] == "script" and b"data-new-actions" not in panel.content
 
 
-def test_a_section_needs_the_title_like_create_content(http, workspace):
+def test_a_section_can_start_a_draft_without_a_title(http, workspace):
     response = http.post(
-        reverse(CREATE), {"workspace": workspace.pk, "origin": "page", "title": " ", "open_tab": "concept"}
+        reverse(CREATE),
+        {"workspace": workspace.pk, "origin": "page", "title": " ", "open_tab": "script", "stage": "script"},
     )
+    post = Post.objects.get(workspace=workspace)
+    assert post.title == "Untitled content"
+    assert post.jrc_production.pending_creation is True
+    assert post.jrc_production.stage == "script"
+    assert response.status_code == 302 and response.url == detail(post, "?tab=script#content-tab-script")
+    panel = http.get(detail(post, "?tab=concept"), HTTP_X_JRC_TAB="1")
+    assert panel["X-JRC-Tab"] == "concept"
+    assert http.post(action("finish", post), {"tab": "concept"}).status_code == 302
+    post.jrc_production.refresh_from_db()
+    assert post.jrc_production.pending_creation is False
+
+
+def test_direct_creation_requires_a_title(http, workspace):
+    response = http.post(reverse(CREATE), {"workspace": workspace.pk, "origin": "page", "title": " "})
     assert response.status_code == 400 and "Enter a content title." in response.content.decode()
     assert not Post.objects.filter(workspace=workspace).exists()
+
+
+def test_client_can_name_own_draft_when_creating_content(client, workspace):
+    author = User.objects.create_user(email="client@example.invalid", password="x", tos_accepted_at=timezone.now())
+    OrgMembership.objects.create(organization=workspace.organization, user=author, org_role="member")
+    membership = WorkspaceMembership.objects.create(workspace=workspace, user=author, workspace_role="client")
+    assert membership.effective_permissions["create_content"]
+    assert not membership.effective_permissions["create_posts"]
+    client.force_login(author)
+    response = client.post(reverse(CREATE), {"workspace": workspace.pk, "origin": "page", "open_tab": "concept"})
+    assert response.status_code == 302
+    post = Post.objects.get(workspace=workspace, author=author)
+    assert post.title == "Untitled content"
+    page = client.get(response.url)
+    assert b'name="title" form="finish-new-content"' in page.content
+
+    finish = action("finish", post)
+    invalid = client.post(finish, {"tab": "concept", "title": " "}, follow=True)
+    assert b"Enter a content title." in invalid.content
+    post.refresh_from_db()
+    assert post.jrc_production.pending_creation
+    assert post.title == "Untitled content"
+
+    created = client.post(finish, {"tab": "concept", "title": "  A client's concept  "}, follow=True)
+    post.refresh_from_db()
+    assert post.title == "A client's concept"
+    assert not post.jrc_production.pending_creation
+    assert not created.context["can_rename"]
+    assert client.post(finish, {"title": "A later rename"}).status_code == 404
+    rename = reverse("jrc_production:rename", args=[workspace.pk, post.pk])
+    assert client.post(rename, {"title": "A later rename"}).status_code == 403
 
 
 def test_create_content_keeps_it_and_opens_the_ordinary_detail(http, workspace):
@@ -183,7 +230,7 @@ def test_only_the_author_can_open_or_finish_or_cancel_pending_content(http, clie
     WorkspaceMembership.objects.create(workspace=workspace, user=other, workspace_role="owner")
     client.force_login(other)
     assert client.post(action("discard", post), {"trash": "1"}).status_code == 404
-    assert client.post(action("finish", post)).status_code == 404
+    assert client.post(action("finish", post), {"title": "Someone else's draft"}).status_code == 404
     assert client.get(detail(post, "?tab=concept")).status_code == 404
     board = client.get(reverse(BOARD), {"client": workspace.pk})
     assert board.context["total"] == 0
@@ -412,11 +459,13 @@ def test_failed_finish_keeps_the_draft_and_explains_the_rule(http, workspace):
     workspace.approval_workflow_mode = "required_internal"
     workspace.save(update_fields=["approval_workflow_mode"])
     post = open_section(http, workspace, "concept", stage="review")
-    response = http.post(action("finish", post), {"tab": "concept"}, follow=True)
+    response = http.post(action("finish", post), {"tab": "concept", "title": "New title"}, follow=True)
     assert response.context["new_draft"]
     assert b"Add a channel" in response.content
     assert post.jrc_production.pending_creation
-    assert Post._base_manager.get(pk=post.pk).jrc_production.pending_stage == "review"
+    stored = Post._base_manager.get(pk=post.pk)
+    assert stored.jrc_production.pending_stage == "review"
+    assert stored.title == post.title
 
 
 def test_overview_calendar_and_team_alerts_only_show_finished_content(http, workspace, user, channel):

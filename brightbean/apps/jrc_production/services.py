@@ -196,6 +196,14 @@ def output_options(workspace):
     return options
 
 
+def validate_content_title(workspace, title, author):
+    title = title.strip()
+    if not title:
+        raise ValidationError("Enter a content title.")
+    Post(workspace=workspace, title=title, author=author).full_clean()
+    return title
+
+
 @transaction.atomic
 def create_content(
     workspace,
@@ -226,10 +234,7 @@ def create_content(
     membership = content_membership(workspace, user)
     if not can_create_content(membership):
         raise PermissionDenied("You cannot create content for this client.")
-    title = title.strip()
-    if not title:
-        raise ValidationError("Enter a content title.")
-    Post(workspace=workspace, title=title, author=user).full_clean()
+    title = validate_content_title(workspace, title, user)
     description = (description or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if len(description) > MAX_DESCRIPTION:
         raise ValidationError(f"Keep the description under {MAX_DESCRIPTION:,} characters.")
@@ -327,10 +332,7 @@ def rename_content(post, title, user):
         before = reviewed_content(locked)
         if children_are_locked(locked.platform_posts.only("id", "status")):
             raise ValidationError("This content has already published and can't be renamed.")
-        title = (title or "").strip()
-        if not title:
-            raise ValidationError("Enter a content title.")
-        Post(workspace=locked.workspace, title=title, author=locked.author).full_clean()
+        title = validate_content_title(locked.workspace, title or "", locked.author)
         if title == locked.title:
             return None
         old_title = locked.title
