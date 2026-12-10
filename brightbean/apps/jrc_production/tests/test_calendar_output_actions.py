@@ -1,8 +1,11 @@
-from datetime import date, datetime, timedelta
+import json
+import re
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
+from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
@@ -1071,9 +1074,13 @@ def test_undo_calendar_move_restores_the_output_date_and_rejects_a_stale_move(cl
     assert "changed since this move" in response.json()["error"]
 
 
+def date_revisions(dates):
+    return json.dumps({str(output.pk): at.astimezone(UTC).isoformat() for output, at in dates})
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize("offset,refused", [(2, False), (5, True)])
-def test_calendar_drag_shifts_selected_outputs_by_day_and_undos_successes(
+def test_calendar_drag_shifts_and_undos_the_whole_selection_or_refuses_it(
     client, workspace, user, outputs, offset, refused
 ):
     post, reel, sibling = outputs
@@ -1102,29 +1109,31 @@ def test_calendar_drag_shifts_selected_outputs_by_day_and_undos_successes(
         "anchor": reel.pk,
         "timezone": zone.key,
         "platform_post_ids": [reel.pk, sibling.pk],
-        "source_date": planned_at.date().isoformat(),
+        "source_revisions": date_revisions([(reel, planned_at), (sibling, published_at)]),
         "new_date": (planned_at + timedelta(days=offset)).date().isoformat(),
     }
     with patch("django.utils.timezone.now", return_value=now):
         client.force_login(user)
         response = client.post(url, form)
+        if refused:
+            assert response.status_code == 400
+            assert "only be corrected to a past" in response.json()["error"]
+            reel.refresh_from_db()
+            sibling.refresh_from_db()
+            publication.refresh_from_db()
+            entry.refresh_from_db()
+            assert reel.scheduled_at == entry.assigned_slot_datetime == planned_at
+            assert sibling.published_at == publication.published_at == published_at
+            return
         assert response.status_code == 200, response.content
         result = response.json()
-        assert set(result["ids"]) == ({str(reel.pk)} if refused else {str(reel.pk), str(sibling.pk)})
-        if refused:
-            assert "only be corrected to a past" in result["refused"][str(sibling.pk)]
-        else:
-            assert not result["refused"]
+        assert set(result["ids"]) == {str(reel.pk), str(sibling.pk)}
         reel.refresh_from_db()
         sibling.refresh_from_db()
         publication.refresh_from_db()
         entry.refresh_from_db()
         assert reel.scheduled_at == entry.assigned_slot_datetime == planned_at + timedelta(days=offset)
-        assert (
-            sibling.published_at
-            == publication.published_at
-            == (published_at if refused else published_at + timedelta(days=offset))
-        )
+        assert sibling.published_at == publication.published_at == published_at + timedelta(days=offset)
         undo = {"date_only": "1", "action": "undo_date", "platform_post_ids": result["ids"], "token": result["undo"]}
         assert client.post(url, undo).status_code == 200
     reel.refresh_from_db()
@@ -1165,7 +1174,7 @@ def test_calendar_drag_undo_of_past_date_depends_on_automatic_publication(
                 "anchor": automatic.pk,
                 "timezone": "UTC",
                 "platform_post_ids": [automatic.pk, other.pk],
-                "source_date": old_date.date().isoformat(),
+                "source_revisions": date_revisions([(automatic, old_date), (other, other_date)]),
                 "new_date": (old_date + offset).date().isoformat(),
             },
         )
@@ -1190,7 +1199,7 @@ def test_calendar_drag_undo_of_past_date_depends_on_automatic_publication(
 
 
 @pytest.mark.django_db
-def test_calendar_drag_reports_past_date_and_leaves_valid_sibling_shifted(client, workspace, user, outputs):
+def test_calendar_drag_reports_past_date_and_leaves_all_dates_unchanged(client, workspace, user, outputs):
     _, reel, sibling = outputs
     now = datetime(2035, 5, 5, 12, tzinfo=ZoneInfo("UTC"))
     reel.proposed_publish_at = now + timedelta(days=4)
@@ -1207,17 +1216,17 @@ def test_calendar_drag_reports_past_date_and_leaves_valid_sibling_shifted(client
                 "anchor": reel.pk,
                 "timezone": "UTC",
                 "platform_post_ids": [reel.pk, sibling.pk],
-                "source_date": "2035-05-09",
+                "source_revisions": date_revisions(
+                    [(reel, reel.proposed_publish_at), (sibling, sibling.proposed_publish_at)]
+                ),
                 "new_date": "2035-05-07",
             },
         )
-    assert response.status_code == 200, response.content
-    result = response.json()
-    assert result["ids"] == [str(reel.pk)]
-    assert "the date is in the past" in result["refused"][str(sibling.pk)]
+    assert response.status_code == 400, response.content
+    assert "the date is in the past" in response.json()["error"]
     reel.refresh_from_db()
     sibling.refresh_from_db()
-    assert reel.proposed_publish_at == now + timedelta(days=2)
+    assert reel.proposed_publish_at == now + timedelta(days=4)
     assert sibling.proposed_publish_at == now + timedelta(days=1, hours=2)
 
 
@@ -1249,17 +1258,134 @@ def test_calendar_drag_applies_effective_date_rights_per_output(client, workspac
             "action": "shift_date",
             "anchor": allowed.pk,
             "platform_post_ids": [allowed.pk, refused.pk],
-            "source_date": "2035-05-08",
+            "source_revisions": date_revisions([(allowed, start), (refused, start)]),
             "new_date": "2035-05-10",
             "timezone": "UTC",
         },
     )
-    assert response.status_code == 200
-    result = response.json()
-    assert result["ids"] == [str(allowed.pk)]
-    assert "permission" in result["refused"][str(refused.pk)]
+    assert response.status_code == 403
+    assert "permission" in response.json()["error"]
+    allowed.refresh_from_db()
     refused.refresh_from_db()
-    assert refused.proposed_publish_at == start
+    assert allowed.proposed_publish_at == refused.proposed_publish_at == start
+
+
+@pytest.mark.django_db
+def test_calendar_hourly_drag_keeps_each_outputs_minutes_and_can_be_undone(client, workspace, user, outputs):
+    _, reel, sibling = outputs
+    first = datetime(2035, 5, 9, 10, 25, 30, tzinfo=ZoneInfo("UTC"))
+    second = first + timedelta(hours=2, minutes=15)
+    PlatformPost.objects.filter(pk=reel.pk).update(proposed_publish_at=first)
+    PlatformPost.objects.filter(pk=sibling.pk).update(proposed_publish_at=second)
+    url = reverse("calendar:reschedule", args=[workspace.pk])
+    form = {
+        "date_only": "1",
+        "action": "shift_date",
+        "anchor": reel.pk,
+        "platform_post_ids": [reel.pk, sibling.pk],
+        "source_revisions": date_revisions([(reel, first), (sibling, second)]),
+        "new_datetime": "2035-05-09T11:25",
+        "timezone": "UTC",
+    }
+    with patch("django.utils.timezone.now", return_value=first - timedelta(days=1)):
+        client.force_login(user)
+        response = client.post(
+            url, {**form, "source_revisions": date_revisions([(reel, first - timedelta(minutes=1)), (sibling, second)])}
+        )
+        assert response.status_code == 409
+        response = client.post(url, form)
+        assert response.status_code == 200, response.content
+        reel.refresh_from_db()
+        sibling.refresh_from_db()
+        assert reel.proposed_publish_at == first + timedelta(hours=1)
+        assert sibling.proposed_publish_at == second + timedelta(hours=1)
+        result = response.json()
+        undo = {"date_only": "1", "action": "undo_date", "platform_post_ids": result["ids"], "token": result["undo"]}
+        assert client.post(url, undo).status_code == 200
+    reel.refresh_from_db()
+    sibling.refresh_from_db()
+    assert reel.proposed_publish_at == first
+    assert sibling.proposed_publish_at == second
+
+
+@pytest.mark.django_db
+def test_calendar_group_drag_revision_preserves_microseconds_from_rendered_calendar(client, workspace, user, outputs):
+    _, anchor, sibling = outputs
+    first = datetime(2035, 5, 8, 10, 25, 30, 123456, tzinfo=UTC)
+    second = first + timedelta(days=1, microseconds=654321)
+    PlatformPost.objects.filter(pk=anchor.pk).update(proposed_publish_at=first)
+    PlatformPost.objects.filter(pk=sibling.pk).update(proposed_publish_at=second)
+    client.force_login(user)
+    calendar = client.get(
+        reverse("calendar:calendar", args=[workspace.pk]),
+        {"mode": "calendar", "view": "week", "date": first.date(), "tz": "UTC"},
+    )
+    assert calendar.status_code == 200
+    html = calendar.content.decode()
+    revisions = {
+        str(output.pk): re.search(
+            rf'data-calendar-output="{output.pk}".*?data-output-date-revision="([^"]+)"', html, re.S
+        ).group(1)
+        for output in (anchor, sibling)
+    }
+    assert revisions == {str(anchor.pk): first.isoformat(), str(sibling.pk): second.isoformat()}
+
+    client = Client()
+    with patch("django.utils.timezone.now", return_value=first - timedelta(days=1)):
+        client.force_login(user)
+        response = client.post(
+            reverse("calendar:reschedule", args=[workspace.pk]),
+            {
+                "date_only": "1",
+                "action": "shift_date",
+                "anchor": anchor.pk,
+                "platform_post_ids": [anchor.pk, sibling.pk],
+                "source_revisions": json.dumps(revisions),
+                "new_date": "2035-05-10",
+                "timezone": "UTC",
+            },
+        )
+    assert response.status_code == 200, response.content
+    anchor.refresh_from_db()
+    sibling.refresh_from_db()
+    assert anchor.proposed_publish_at == first + timedelta(days=2)
+    assert sibling.proposed_publish_at == second + timedelta(days=2)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("changed", [timedelta(days=1), timedelta(minutes=1), timedelta(microseconds=1), None])
+def test_calendar_drag_refuses_changed_or_missing_revision_for_another_selected_output(
+    client, workspace, user, outputs, changed
+):
+    _, anchor, sibling = outputs
+    old = datetime(2035, 5, 8, 10, 25, tzinfo=UTC)
+    sibling_date = old + timedelta(days=1)
+    PlatformPost.objects.filter(pk=anchor.pk).update(proposed_publish_at=old)
+    PlatformPost.objects.filter(pk=sibling.pk).update(proposed_publish_at=sibling_date + (changed or timedelta()))
+    revisions = [(anchor, old)]
+    if changed is not None:
+        revisions.append((sibling, sibling_date))
+
+    with patch("django.utils.timezone.now", return_value=old - timedelta(days=1)):
+        client.force_login(user)
+        response = client.post(
+            reverse("calendar:reschedule", args=[workspace.pk]),
+            {
+                "date_only": "1",
+                "action": "shift_date",
+                "anchor": anchor.pk,
+                "platform_post_ids": [anchor.pk, sibling.pk],
+                "source_revisions": date_revisions(revisions),
+                "new_date": "2035-05-10",
+                "timezone": "UTC",
+            },
+        )
+    assert response.status_code == 409
+    assert "Refresh the calendar" in response.json()["error"]
+    anchor.refresh_from_db()
+    sibling.refresh_from_db()
+    assert anchor.proposed_publish_at == old
+    assert sibling.proposed_publish_at == sibling_date + (changed or timedelta())
 
 
 @pytest.mark.django_db

@@ -6,8 +6,9 @@
      {% if pp.social_account_id %}data-calendar-output="{{ pp.id }}" data-can-date="{% if movable %}1{% endif %}"
      data-can-trash="{% if trashable %}1{% endif %}"
      data-can-draft="{{ pp|can_draft_output:membership|yesno:'1,0' }}" data-can-publish="{{ pp|can_publish_output:membership|yesno:'1,0' }}"
-     data-output-timezone="{{ display_timezone }}" data-output-date="{{ pp.effective_at|timezone:display_timezone|date:'Y-m-d\TH:i' }}"{% endif %}
-     {% if movable %}draggable="true" data-platform-post-id="{{ pp.id }}"{% endif %}>
+     data-output-timezone="{{ display_timezone }}" data-output-date="{{ pp.effective_at|timezone:display_timezone|date:'Y-m-d\TH:i' }}"
+     data-output-date-revision="{{ pp.effective_at|utc|calendar_revision }}"{% endif %}
+     {% if movable %}data-platform-post-id="{{ pp.id }}"{% endif %}>
     <a href="{% url 'jrc_production:content_detail' workspace_id=workspace.id post_id=pp.post_id %}"
        class="calendar-output-link" draggable="false"
        title="{{ title }}{% if pp.social_account %} · {{ pp.output_label }}{% endif %} · {{ pp.pipeline_stage_label }}"

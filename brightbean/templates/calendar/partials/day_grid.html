@@ -12,8 +12,7 @@ Context: day_slots, target_date, workspace.
                 {% if cell.hour < 10 %}0{% endif %}{{ cell.hour }}:00
             </span>
         </div>
-        <!-- Slots and posts in this hour (the drop target: chips are its direct
-             children so SortableJS can manage them) -->
+        <!-- Slots and posts in this hour -->
         <div class="flex-1 p-2 flex flex-col justify-center gap-1 cal-drop"
              data-date="{{ cell.compose_date }}" data-time="{{ cell.compose_time }}" data-drop-datetime="{{ cell.drop_datetime }}">
             {% if not is_past_day and not is_today or not is_past_day and cell.hour >= current_hour %}
