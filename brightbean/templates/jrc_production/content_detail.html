@@ -78,7 +78,7 @@
                 {% endtimezone %}
                 {% else %}
                 <div data-stage-field data-url="{% url 'jrc_production:board_actions' %}" data-post="{{ post.id }}" data-stage="{{ pipeline_stage }}" data-can-approve="{{ can_approve_stage|yesno:'1,0' }}" data-moves="{{ stage_moves|join:' ' }}" data-title="{{ post.title|default:'Untitled content' }}">
-                    {% if stage_moves %}<label for="content-stage" class="sr-only">Stage</label>
+                    {% if stage_moves %}<label for="content-stage" class="content-stage-label">Stage</label>
                     <select id="content-stage" class="content-field">{% for value, label in stage_choices %}<option value="{{ value }}" {% if value == pipeline_stage %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
                     {% else %}<p class="content-stage-label" data-stage-label>{{ pipeline_stage_label }}</p>{% endif %}
                 </div>

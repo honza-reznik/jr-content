@@ -1,19 +1,19 @@
 {% load tz %}
 <table class="formats-table" aria-label="Formats">
-    <colgroup><col><col span="4" class="format-icon-column"><col class="format-date-column"><col class="format-icon-column"></colgroup>
+    <colgroup><col class="format-name-column"><col span="4" class="format-icon-column"><col class="format-date-column"><col class="format-icon-column"></colgroup>
     <thead><tr>
         <th scope="col">Format</th>
-        {% include "jrc_production/_format_icon.html" with icon="✎" label="Script" %}
-        {% include "jrc_production/_format_icon.html" with icon="▶" label="Content" %}
-        {% include "jrc_production/_format_icon.html" with icon="▧" label="Thumbnail" %}
-        {% include "jrc_production/_format_icon.html" with icon="✓" label="Approval" %}
-        {% include "jrc_production/_format_icon.html" with icon="◷" label="Publication date" %}
-        {% include "jrc_production/_format_icon.html" with icon="↗" label="Publish" %}
+        {% include "jrc_production/_format_icon.html" with icon="📝" label="Script" %}
+        {% include "jrc_production/_format_icon.html" with icon="🎬" label="Content" %}
+        {% include "jrc_production/_format_icon.html" with icon="🖼️" label="Thumbnail" %}
+        {% include "jrc_production/_format_icon.html" with icon="✅" label="Approval" %}
+        <th scope="col" class="format-icon" title="Publication date">Date</th>
+        {% include "jrc_production/_format_icon.html" with icon="🚀" label="Publish" %}
     </tr></thead>
     <tbody>
     {% for tag in format_rows %}{% with platform_post=tag.output date=tag.date %}
     <tr data-output-label="{{ platform_post.output_title }}" data-output-tag="{{ platform_post.id }}" data-output-state="{{ date.state }}">
-        <th scope="row">
+        <th scope="row" class="format-name-cell">
             <div class="channel-tag" style="background:{{ platform_post.social_account.jrc_accent_color }};color:{{ platform_post.social_account.jrc_accent_text_color }}">
                 <span class="channel-tag-name">{% include "jrc_channels/icon.html" with account=platform_post.social_account %}
                     <span class="channel-tag-format">{{ platform_post.display_name }}</span>
@@ -45,15 +45,14 @@
         <td class="format-date">
         {% timezone workspace.effective_timezone %}
             {% if tag.action %}
-            <details class="channel-tag-date">
-                <summary title="{% if date.at %}Change date{% else %}Propose a date{% endif %}">{% include "jrc_production/_output_date_text.html" %}</summary>
-                <form method="post" action="{{ detail_url }}{{ detail_tab_query }}" data-output-date-form>
-                    {% csrf_token %}<input type="hidden" name="action" value="{{ tag.action }}"><input type="hidden" name="platform_post" value="{{ platform_post.id }}"><input type="hidden" name="from_header" value="1"><input type="hidden" name="date_revision" value="{{ tag.revision }}">
-                    <label>{{ platform_post.display_name }} <input type="datetime-local" name="scheduled_at" required value="{{ date.at|date:'Y-m-d\TH:i' }}"></label>
-                    <p class="channel-tag-date-hint">{{ workspace.effective_timezone }}{% if date.published %} · Actual publication{% elif date.recorded_at %} · A different time needs a new confirmation{% endif %}</p>
-                    <button type="submit" class="detail-button">Save date</button>
-                </form>
-            </details>
+            <form method="post" action="{{ detail_url }}{{ detail_tab_query }}" data-output-date-form data-date-action="{{ tag.action }}" data-clear-action="clear_output_date">
+                {% csrf_token %}<input type="hidden" name="action" value="{{ tag.action }}" data-date-action><input type="hidden" name="platform_post" value="{{ platform_post.id }}"><input type="hidden" name="from_header" value="1"><input type="hidden" name="date_revision" value="{{ tag.revision }}">
+                <label class="sr-only" for="output-date-{{ platform_post.id }}">{{ platform_post.display_name }} publication date</label>
+                <input id="output-date-{{ platform_post.id }}" class="format-date-input" type="datetime-local" name="scheduled_at" value="{{ date.at|date:'Y-m-d\TH:i' }}" aria-label="{{ platform_post.display_name }} publication date" title="Choose publication date and time">
+                <span class="format-date-state">{% include "jrc_production/_output_date_text.html" %}</span>
+                <span class="format-date-feedback" data-date-feedback role="status" aria-live="polite"></span>
+                {% if date.at %}<button type="button" class="format-date-clear" data-clear-date>Clear date</button>{% endif %}
+            </form>
             {% else %}
             {% include "jrc_production/_output_date_text.html" %}
             {% endif %}

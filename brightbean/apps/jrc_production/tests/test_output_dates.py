@@ -91,6 +91,7 @@ def test_a_header_tag_changes_only_its_output_and_returns_to_the_open_tab(client
     for output in (reel_1, reel_2, story, forendors_post):
         output.refresh_from_db()
     assert reel_2.proposed_publish_at == _at(workspace, 2035, 5, 20, 8, 15)
+
     assert reel_1.proposed_publish_at == _at(workspace, 2035, 5, 12, 9)
     assert story.proposed_publish_at == _at(workspace, 2035, 5, 14, 7, 30)
     assert forendors_post.publication_timing.at is None
@@ -113,6 +114,51 @@ def test_a_header_tag_changes_only_its_output_and_returns_to_the_open_tab(client
     forendors_post.refresh_from_db()
     assert forendors_post.proposed_publish_at == _at(workspace, 2035, 5, 21, 10)
     assert forendors_post.status == "draft" and forendors_post.scheduled_at is None
+
+
+@pytest.mark.django_db
+def test_header_date_picker_saves_and_clears_inline_without_redirect(client, workspace, user, four_outputs):
+    post, reel, *_ = four_outputs
+    client.force_login(user)
+    reel.refresh_from_db()
+    url = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk]) + "?tab=script"
+    headers = {"HTTP_X_REQUESTED_WITH": "XMLHttpRequest", "HTTP_ACCEPT": "application/json"}
+
+    response = client.post(
+        url,
+        {
+            "action": "change_proposed_output_date",
+            "platform_post": reel.pk,
+            "scheduled_at": "2035-05-22T11:30",
+            "from_header": "1",
+            "date_revision": date_revision(reel),
+        },
+        **headers,
+    )
+    assert response.status_code == 200
+    assert response.json()["value"] == "2035-05-22T11:30"
+    assert response.json()["state"] == "proposed"
+    assert "Proposed" in response.json()["date_html"]
+    reel.refresh_from_db()
+    assert reel.proposed_publish_at == _at(workspace, 2035, 5, 22, 11, 30)
+
+    response = client.post(
+        url,
+        {
+            "action": "clear_output_date",
+            "platform_post": reel.pk,
+            "scheduled_at": "",
+            "from_header": "1",
+            "date_revision": date_revision(reel),
+        },
+        **headers,
+    )
+    assert response.status_code == 200
+    assert response.json()["value"] == ""
+    assert response.json()["state"] == "no_date"
+    assert "No date" in response.json()["date_html"]
+    reel.refresh_from_db()
+    assert reel.proposed_publish_at is None
 
 
 @pytest.mark.django_db

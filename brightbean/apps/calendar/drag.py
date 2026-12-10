@@ -203,8 +203,10 @@ def change_output_date(output, membership, new_dt, *, proposal_only=False, undat
             or (proposal_only and (publication or not locked.publication_timing.proposed))
         ):
             raise ValidationError("This output's publication date changed. Refresh and try again.")
-        if refusal := date_target_refusal(
-            [locked], new_dt, timezone.now(), ZoneInfo(locked.post.workspace.effective_timezone)
+        if new_dt is not None and (
+            refusal := date_target_refusal(
+                [locked], new_dt, timezone.now(), ZoneInfo(locked.post.workspace.effective_timezone)
+            )
         ):
             raise ValidationError(refusal)
         change_output_dates([locked], new_dt)

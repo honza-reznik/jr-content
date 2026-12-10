@@ -854,7 +854,13 @@ def content_detail(request, workspace_id, post_id):
     date_target = ""
     date_error = ""
     action = request.POST.get("action")
-    date_actions = {"set_date", "change_proposed_output_date", "change_output_date", "propose_output_date"}
+    date_actions = {
+        "set_date",
+        "change_proposed_output_date",
+        "change_output_date",
+        "propose_output_date",
+        "clear_output_date",
+    }
     if request.method == "POST" and action == "change_pending_stage":
         try:
             new_content_drafts.change_stage(request, workspace_id, post_id)
@@ -883,11 +889,15 @@ def content_detail(request, workspace_id, post_id):
         date_form = PublicationDateForm(
             request.POST, auto_id=f"date-{variant.pk}-%s", require_future=action == "set_date"
         )
-        with timezone.override(ZoneInfo(workspace.effective_timezone)):
-            valid = date_form.is_valid()
+        clearing = action == "clear_output_date"
+        if clearing:
+            valid = True
+        else:
+            with timezone.override(ZoneInfo(workspace.effective_timezone)):
+                valid = date_form.is_valid()
         if valid:
             try:
-                value = date_form.cleaned_data["scheduled_at"]
+                value = None if clearing else date_form.cleaned_data["scheduled_at"]
                 if action == "set_date":
                     set_publication_date(
                         post,
@@ -909,6 +919,22 @@ def content_detail(request, workspace_id, post_id):
             except ValidationError as exc:
                 date_error = " ".join(exc.messages)
             else:
+                if from_header and request.headers.get("X-Requested-With") == "XMLHttpRequest":
+                    updated_output = PlatformPost.objects.get(pk=variant.pk, post=post)
+                    updated_date = output_date(updated_output)
+                    with timezone.override(ZoneInfo(workspace.effective_timezone)):
+                        local_value = (
+                            timezone.localtime(updated_date.at).strftime("%Y-%m-%dT%H:%M") if updated_date.at else ""
+                        )
+                        date_html = render_to_string("jrc_production/_output_date_text.html", {"date": updated_date})
+                    return JsonResponse(
+                        {
+                            "date_html": date_html,
+                            "value": local_value,
+                            "revision": date_revision(updated_date.output),
+                            "state": updated_date.state,
+                        }
+                    )
                 messages.success(
                     request,
                     "Manual scheduling recorded."
@@ -920,6 +946,9 @@ def content_detail(request, workspace_id, post_id):
                 if from_header:
                     return redirect(header_return)
                 return redirect(request.path + tab_query("publish", output=variant.pk, return_to=return_to))
+        if from_header and request.headers.get("X-Requested-With") == "XMLHttpRequest":
+            error = date_error or " ".join(date_form.errors.get("scheduled_at", ["Choose a valid date and time."]))
+            return JsonResponse({"error": error}, status=400)
         if from_header:
             error = date_error or " ".join(date_form.errors.get("scheduled_at", ["Choose a valid date and time."]))
             messages.error(request, f"{variant.output_title}: {error}")
