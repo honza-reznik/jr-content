@@ -89,41 +89,14 @@ def _profile(
     membership,
     *,
     add_form=None,
-    edit_form=None,
-    editing_id=None,
     color_form=None,
-    channel_color_form=None,
-    color_id=None,
 ):
     accounts = list(
         SocialAccount.objects.filter(workspace=membership.workspace, jrc_channel__isnull=False)
         .select_related("jrc_channel")
         .order_by("created_at", "id")
     )
-    channels = []
-    can_manage_formats = membership.effective_permissions.get("manage_formats", False)
-    for account in accounts:
-        channels.append(
-            {
-                **(_format_fields(account) if can_manage_formats else {}),
-                "account": account,
-                "profile": account.jrc_channel,
-                "is_editing": account.pk == editing_id,
-                "color_form": channel_color_form
-                if account.pk == color_id
-                else ChannelColorForm(initial={"color": account.jrc_accent_color}, auto_id=f"colour-{account.pk}-%s"),
-                "color_editing": account.pk == color_id,
-                "form": edit_form
-                if account.pk == editing_id
-                else ChannelDetailsForm(
-                    initial={
-                        "name": account.jrc_channel.display_name or account.account_name,
-                        "profile_url": account.jrc_channel.profile_url,
-                    },
-                    auto_id=f"channel-{account.pk}-%s",
-                ),
-            }
-        )
+    channels = [{"account": account, "profile": account.jrc_channel} for account in accounts]
     return render(
         request,
         "jrc_channels/profile.html",
@@ -136,11 +109,63 @@ def _profile(
             else WorkspaceColorForm(initial={"color": membership.workspace.accent_color}),
             "settings_active": "profile",
             "can_manage_channels": membership.effective_permissions.get("manage_social_accounts", False),
-            "can_manage_formats": can_manage_formats,
+            "can_manage_formats": membership.effective_permissions.get("manage_formats", False),
             "channels": channels,
             "enabled_count": sum(a.jrc_channel.is_enabled for a in accounts),
             "add_form": add_form if add_form is not None else AddChannelForm(auto_id="add-%s"),
         },
+    )
+
+
+def _channel_settings_context(request, membership, account, tab, *, edit_form=None, channel_color_form=None):
+    can_manage_channels = membership.effective_permissions.get("manage_social_accounts", False)
+    can_manage_formats = membership.effective_permissions.get("manage_formats", False)
+    can_manage_colors = membership.effective_permissions.get("manage_social_accounts", False)
+    channel = {
+        "account": account,
+        "profile": account.jrc_channel,
+        "form": edit_form
+        if edit_form is not None
+        else ChannelDetailsForm(
+            initial={
+                "name": account.jrc_channel.display_name or account.account_name,
+                "profile_url": account.jrc_channel.profile_url,
+            },
+            auto_id=f"channel-{account.pk}-%s",
+        ),
+        "color_form": channel_color_form
+        if channel_color_form is not None
+        else ChannelColorForm(initial={"color": account.jrc_accent_color}, auto_id=f"colour-{account.pk}-%s"),
+    }
+    if can_manage_formats:
+        channel.update(_format_fields(account))
+    return {
+        "workspace": membership.workspace,
+        "settings_active": "profile",
+        "can_manage_channels": can_manage_channels,
+        "can_manage_formats": can_manage_formats,
+        "can_manage_colors": can_manage_colors,
+        "color_palette": PALETTE,
+        "channel": channel,
+        "tab": tab,
+    }
+
+
+@login_required
+def channel_settings_default(request, workspace_id, account_id):
+    return redirect("jrc_channels:channel_settings", workspace_id=workspace_id, account_id=account_id, tab="general")
+
+
+@login_required
+def channel_settings(request, workspace_id, account_id, tab):
+    if tab not in {"general", "formats", "colours"}:
+        raise Http404
+    membership = _membership(request, workspace_id)
+    account = _account(workspace_id, account_id)
+    return render(
+        request,
+        "jrc_channels/channel_settings.html",
+        _channel_settings_context(request, membership, account, tab),
     )
 
 
@@ -155,7 +180,10 @@ def channel_formats(request, workspace_id, account_id):
     output_format = request.POST.get("format")
     revision = request.POST.get("revision", "")
     ajax = request.headers.get("Accept") == "application/json"
-    formats_location = reverse("jrc_channels:profile", kwargs={"workspace_id": workspace_id}) + f"#formats-{account.pk}"
+    formats_location = reverse(
+        "jrc_channels:channel_settings",
+        kwargs={"workspace_id": workspace_id, "account_id": account.pk, "tab": "formats"},
+    )
     try:
         profile = change_channel_format(
             account,
@@ -244,7 +272,11 @@ def channel_edit(request, workspace_id, account_id):
     account = _account(workspace_id, account_id)
     form = ChannelDetailsForm(request.POST, auto_id=f"channel-{account.pk}-%s")
     if not form.is_valid():
-        return _profile(request, membership, edit_form=form, editing_id=account.pk)
+        return render(
+            request,
+            "jrc_channels/channel_settings.html",
+            _channel_settings_context(request, membership, account, "general", edit_form=form),
+        )
     with transaction.atomic():
         # Use the same lock order as set_channel_enabled to keep edits and toggles safe.
         account = SocialAccount.objects.select_for_update().get(pk=account.pk)
@@ -270,7 +302,7 @@ def channel_edit(request, workspace_id, account_id):
             account.jrc_channel = profile
             schedule_website_icon(account)
     messages.success(request, "Channel details saved.")
-    return redirect("jrc_channels:profile", workspace_id=workspace_id)
+    return redirect("jrc_channels:channel_settings", workspace_id=workspace_id, account_id=account.pk, tab="general")
 
 
 @login_required
@@ -315,7 +347,9 @@ def channel_icon(request, workspace_id, account_id):
         image = None if remove else validated_icon(request.FILES.get("icon"))
     except ValidationError as exc:
         messages.error(request, " ".join(exc.messages))
-        return redirect("jrc_channels:profile", workspace_id=workspace_id)
+        return redirect(
+            "jrc_channels:channel_settings", workspace_id=workspace_id, account_id=account.pk, tab="general"
+        )
     with transaction.atomic():
         profile = ChannelProfile.objects.select_for_update().get(social_account=account)
         old_name = profile.icon.name
@@ -326,7 +360,7 @@ def channel_icon(request, workspace_id, account_id):
             transaction.on_commit(lambda: storage.delete(old_name))
     restored = "Website icon restored." if profile.favicon else "Default channel icon restored."
     messages.success(request, "Channel icon saved." if image else restored)
-    return redirect("jrc_channels:profile", workspace_id=workspace_id)
+    return redirect("jrc_channels:channel_settings", workspace_id=workspace_id, account_id=account.pk, tab="general")
 
 
 @login_required
@@ -336,12 +370,16 @@ def channel_color(request, workspace_id, account_id):
     account = _account(workspace_id, account_id)
     form = ChannelColorForm(request.POST, auto_id=f"colour-{account.pk}-%s")
     if not form.is_valid():
-        return _profile(request, membership, channel_color_form=form, color_id=account.pk)
+        return render(
+            request,
+            "jrc_channels/channel_settings.html",
+            _channel_settings_context(request, membership, account, "colours", channel_color_form=form),
+        )
     profile = account.jrc_channel
     profile.color = form.cleaned_data["color"]
     profile.save(update_fields=["color", "updated_at"])
     messages.success(request, "Channel colour saved.")
-    return redirect("jrc_channels:profile", workspace_id=workspace_id)
+    return redirect("jrc_channels:channel_settings", workspace_id=workspace_id, account_id=account.pk, tab="colours")
 
 
 @login_required
@@ -351,16 +389,16 @@ def channel_favicon(request, workspace_id, account_id):
 
     _membership(request, workspace_id, editing=True)
     account = _account(workspace_id, account_id)
-    if account.platform != "custom":
-        raise PermissionDenied("Known platforms use their built-in icon.")
     source_url = account.jrc_channel.profile_url
     try:
         changed = refresh_favicon(account.pk, source_url)
     except ValidationError as exc:
         messages.error(request, " ".join(exc.messages))
-        return redirect("jrc_channels:profile", workspace_id=workspace_id)
+        return redirect(
+            "jrc_channels:channel_settings", workspace_id=workspace_id, account_id=account.pk, tab="general"
+        )
     if changed:
         messages.success(request, "Website icon refreshed. An uploaded icon takes priority.")
     else:
         messages.error(request, "The profile link changed. Refresh the website icon again.")
-    return redirect("jrc_channels:profile", workspace_id=workspace_id)
+    return redirect("jrc_channels:channel_settings", workspace_id=workspace_id, account_id=account.pk, tab="general")

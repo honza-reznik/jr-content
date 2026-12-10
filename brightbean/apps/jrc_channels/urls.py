@@ -5,6 +5,8 @@ from . import views
 app_name = "jrc_channels"
 
 urlpatterns = [
+    path("channels/<uuid:account_id>/settings/", views.channel_settings_default, name="channel_settings_default"),
+    path("channels/<uuid:account_id>/settings/<str:tab>/", views.channel_settings, name="channel_settings"),
     path("channels/<uuid:account_id>/formats/", views.channel_formats, name="formats"),
     path("colour/", views.workspace_color, name="color"),
     path("channels/<uuid:account_id>/icon/", views.channel_icon, name="icon"),

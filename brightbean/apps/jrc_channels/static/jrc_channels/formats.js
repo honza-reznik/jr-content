@@ -3,15 +3,16 @@
 (function () {
     function openLinkedFormats() {
         const formats = document.getElementById(location.hash.slice(1));
-        if (formats?.hasAttribute("data-channel-formats")) {
-            formats.open = true;
+        if (formats?.matches(".channel-formats")) {
             formats.scrollIntoView({block: "start"});
         }
     }
 
-    function focusControl(control) {
+    function focusControl(control, reveal = false) {
         const trigger = control?.closest(".jrc-select")?.querySelector(".jrc-select-trigger");
-        (trigger || control)?.focus({preventScroll: true});
+        const target = trigger || control;
+        target?.focus({preventScroll: true});
+        if (reveal) target?.scrollIntoView({block: "nearest"});
     }
 
     function closeName(input, restoreFocus = false) {
@@ -38,7 +39,7 @@
     for (const formats of document.querySelectorAll("[data-channel-formats]")) {
         const status = formats.querySelector("[data-format-status]");
         const reload = formats.querySelector("[data-format-reload]");
-        const summary = formats.querySelector("summary");
+        const draftTemplate = formats.querySelector("[data-format-draft-template]");
         let fields = formats.querySelector("[data-format-fields]");
         let pending = null;
         let pendingName = null;
@@ -50,21 +51,30 @@
         function showStatus(message, state) {
             status.textContent = message;
             status.dataset.state = state;
+            formats.classList.toggle("has-format-feedback", Boolean(message));
         }
 
         function replaceFields(replacement, action) {
-            const oldCustom = fields.querySelector("[data-format-add-custom]");
-            if (action !== "add_custom") {
-                const newCustom = replacement.querySelector("[data-format-add-custom]");
-                newCustom.open = oldCustom.open;
-                for (const name of ["name", "allows_images"]) {
-                    newCustom.querySelector('[name="' + name + '"]').value =
-                        oldCustom.querySelector('[name="' + name + '"]').value;
-                }
+            const draft = fields.querySelector("[data-format-draft]");
+            if (draft && action !== "add_custom") {
+                draft.elements.revision.value = replacement.querySelector('[name="revision"]').value;
+                replacement.querySelector("[data-format-list]").append(draft);
             }
             fields.replaceWith(replacement);
             fields = replacement;
             window.jrcUI.refresh(fields);
+        }
+
+        function openDraft() {
+            let draft = fields.querySelector("[data-format-draft]");
+            if (!draft) {
+                draft = draftTemplate.content.firstElementChild.cloneNode(true);
+                draft.elements.revision.value = fields.querySelector('[name="revision"]').value;
+                fields.querySelector("[data-format-list]").append(draft);
+                window.jrcUI.refresh(draft);
+            }
+            // The dropdown restores focus to its trigger after dispatching change.
+            queueMicrotask(() => draft.elements.name.focus());
         }
 
         function updateName(replacement, input) {
@@ -152,10 +162,10 @@
                 if (restoreFocus && (document.activeElement === document.body || !document.activeElement)) {
                     const format = data.get("format");
                     const row = format && fields.querySelector('[data-format-row="' + CSS.escape(format) + '"]');
-                    const next = action === "add_custom" ? fields.querySelector('[data-format-focus="custom"]')
-                        : (row || fields).querySelector('[data-format-focus="' + action + '"]:not(:disabled)');
-                    focusControl(control?.isConnected && !control.hidden ? control
-                        : next || row?.querySelector("select") || summary);
+                    const next = (row || fields).querySelector('[data-format-focus="' + action + '"]:not(:disabled)');
+                    const target = control?.isConnected && !control.hidden ? control
+                        : next || row?.querySelector("select") || fields.querySelector('[data-format-focus="add"]');
+                    focusControl(target, action === "add_custom");
                 }
             }
         }
@@ -213,10 +223,7 @@
                 const rename = input ? saveName(input, false) : true;
                 const saved = await (pending || rename);
                 const unsaved = openName();
-                if (!saved && unsaved) {
-                    formats.open = true;
-                    focusControl(unsaved);
-                }
+                if (!saved && unsaved) focusControl(unsaved);
                 return saved;
             },
         });
@@ -230,6 +237,12 @@
             location.reload();
         });
         formats.addEventListener("click", async event => {
+            const cancel = event.target.closest("[data-format-cancel]");
+            if (cancel) {
+                cancel.form.remove();
+                focusControl(fields.querySelector('[data-format-focus="add"]'));
+                return;
+            }
             const button = event.target.closest("[data-format-rename]");
             if (!button || fields.disabled || !reload.hidden) return;
             const previous = openName();
@@ -258,7 +271,10 @@
         formats.addEventListener("change", event => {
             const select = event.target;
             if (select.matches("[data-format-add-built-in]")) {
-                if (select.value) saveAction(select.form, "add", select);
+                if (select.value === "__custom__") {
+                    resetSelect(select);
+                    if (!fields.disabled && reload.hidden) openDraft();
+                } else if (select.value) saveAction(select.form, "add", select);
             } else if (select.matches('[data-format-row] select[name="allows_images"]')) {
                 saveAction(select.form, "images", select);
             }

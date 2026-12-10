@@ -7,6 +7,7 @@ from uuid import UUID
 import pytest
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.template.loader import render_to_string
 from django.urls import reverse
 from PIL import Image
 
@@ -241,13 +242,15 @@ def test_identity_on_board_detail_caption_publish_and_switcher(owner, user, work
         assert f'data-channel-icon="{account.pk}"' in html
     board_html = owner.get(reverse("jrc_production:board")).content.decode()
     assert f"?client={workspace.pk}&amp;channel={account.pk}" in board_html
-    assert f"#title-{account.pk}" in board_html
-    profile_html = owner.get(url(workspace, "profile")).content.decode()
+    assert f"/channels/{account.pk}/settings/" in board_html
+    colour_url = reverse(
+        "jrc_channels:channel_settings",
+        kwargs={"workspace_id": workspace.pk, "account_id": account.pk, "tab": "colours"},
+    )
+    profile_html = owner.get(colour_url).content.decode()
     assert 'type="color"' in profile_html
     assert "data-colour-picker" in profile_html
     # Known platforms retain the existing Brightbean SVG, with or without a local profile.
-    from django.template.loader import render_to_string
-
     ig = create_manual_channel(workspace, "instagram", "Instagram")
     assert "#E4405F" in render_to_string("jrc_channels/icon.html", {"account": ig})
     # Calendar chips keep the upstream white glyph on their platform-coloured background.
@@ -259,6 +262,27 @@ def test_identity_on_board_detail_caption_publish_and_switcher(owner, user, work
     profile.save()
     assert "<svg" in render_to_string("jrc_channels/icon.html", {"account": account})
     assert "<svg" in render_to_string("jrc_channels/icon.html", {"account": account, "calendar_icon": True})
+
+
+@pytest.mark.parametrize(
+    ("platform", "icon_field"), [("custom", "icon"), ("custom", "favicon"), ("instagram", "favicon")]
+)
+def test_publish_and_overview_chips_use_stored_channel_icon(owner, user, workspace, platform, icon_field):
+    account = create_manual_channel(workspace, platform, "Test channel")
+    profile = account.jrc_channel
+    setattr(profile, icon_field, f"jrc_channel_icons/{account.pk}/stored.png")
+    profile.save(update_fields=[icon_field])
+    post = create_content(workspace, "Test icon in publication", user, social_account_ids=[account.pk])
+    context = {
+        "workspace": workspace,
+        "pp": post.platform_posts.get(),
+        "display_timezone": workspace.effective_timezone,
+    }
+
+    for template in ("calendar/partials/_output_chip.html", "organizations/partials/overview_chip.html"):
+        html = render_to_string(template, context)
+        assert f'src="{profile.effective_icon.url}"' in html
+        assert f'data-channel-icon="{account.pk}"' in html
 
 
 # --- P2-B07 review fixes (R1, R3) -------------------------------------------------------------

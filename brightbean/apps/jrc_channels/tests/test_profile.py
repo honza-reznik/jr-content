@@ -50,6 +50,49 @@ def test_profile_requires_login(client, workspace):
     assert "/accounts/login/" in response.url
 
 
+def test_channel_settings_tabs_have_channel_scoped_urls(editor, workspace, no_network):
+    account = create_manual_channel(workspace, "custom", "Forendors", profile_url="https://example.invalid/ella")
+    for tab, heading in [("general", "General"), ("formats", "Formats"), ("colours", "Colours")]:
+        response = editor.get(
+            reverse(
+                "jrc_channels:channel_settings",
+                kwargs={"workspace_id": workspace.pk, "account_id": account.pk, "tab": tab},
+            )
+        )
+        assert response.status_code == 200
+        assert f"{heading}</a>".encode() in response.content
+        assert b"General" in response.content and b"Formats" in response.content and b"Colours" in response.content
+    response = editor.get(
+        reverse(
+            "jrc_channels:channel_settings_default", kwargs={"workspace_id": workspace.pk, "account_id": account.pk}
+        )
+    )
+    assert response.status_code == 302
+    assert response["Location"].endswith("/settings/general/")
+    response = editor.get(
+        reverse(
+            "jrc_channels:channel_settings",
+            kwargs={"workspace_id": workspace.pk, "account_id": account.pk, "tab": "unknown"},
+        )
+    )
+    assert response.status_code == 404
+
+
+def test_formats_tab_uses_single_add_format_control(editor, workspace):
+    account = create_manual_channel(workspace, "instagram", "Ella")
+    response = editor.get(
+        reverse(
+            "jrc_channels:channel_settings",
+            kwargs={"workspace_id": workspace.pk, "account_id": account.pk, "tab": "formats"},
+        )
+    )
+    assert b"Add format" in response.content
+    assert b">Custom</option>" in response.content
+    assert b"Add built-in format" not in response.content
+    assert b"Add custom format" not in response.content
+    assert b"data-format-add-custom" not in response.content
+
+
 @pytest.mark.parametrize("platform", ["instagram", "custom"])
 def test_create_channel_without_network(editor, workspace, platform, no_network):
     response = editor.post(
@@ -108,8 +151,7 @@ def test_invalid_edit_keeps_existing_values_and_opens_form(editor, workspace):
     account = create_manual_channel(workspace, "custom", "Forendors", profile_url="https://example.invalid/original")
     response = editor.post(url(workspace, "edit", account), {"name": "New name", "profile_url": "bad link"})
     assert response.status_code == 200
-    assert response.context["channels"][0]["is_editing"]
-    assert response.context["channels"][0]["form"]["name"].value() == "New name"
+    assert response.context["channel"]["form"]["name"].value() == "New name"
     account.refresh_from_db()
     assert account.account_name == "Forendors"
     assert account.jrc_channel.profile_url.endswith("/original")
@@ -195,6 +237,18 @@ def test_upstream_oauth_account_cannot_be_changed_via_manual_profile(editor, wor
     )
     assert editor.post(url(workspace, "toggle", account), {"enabled": "false"}).status_code == 404
     assert editor.post(url(workspace, "edit", account), {"name": "Changed"}).status_code == 404
+
+
+def test_sidebar_only_links_to_settings_for_channels_with_profiles(editor, workspace):
+    upstream = SocialAccount.objects.create(
+        workspace=workspace, platform="instagram", account_name="OAuth", account_platform_id="oauth"
+    )
+    manual = create_manual_channel(workspace, "instagram", "Manual")
+    response = editor.get(reverse("calendar:calendar", kwargs={"workspace_id": workspace.pk}))
+    assert response.status_code == 200
+    assert b"View OAuth content" in response.content
+    assert url(workspace, "channel_settings_default", upstream).encode() not in response.content
+    assert url(workspace, "channel_settings_default", manual).encode() in response.content
 
 
 def test_names_are_escaped(editor, workspace):

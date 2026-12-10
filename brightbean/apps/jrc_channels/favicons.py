@@ -28,9 +28,7 @@ def refresh_favicon(account_id, source_url):
 
     from .models import ChannelProfile
 
-    if not ChannelProfile.objects.filter(
-        pk=account_id, social_account__platform="custom", profile_url=source_url
-    ).exists():
+    if not ChannelProfile.objects.filter(pk=account_id, profile_url=source_url).exists():
         return False
     image = fetch_favicon(source_url)
     with transaction.atomic():

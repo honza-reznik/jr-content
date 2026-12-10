@@ -122,7 +122,7 @@ def test_invalid_channel_colour_preserves_value(owner, workspace, color):
     assert response.status_code == 200
     account.refresh_from_db()
     assert account.jrc_channel.color == ""
-    assert response.context["channels"][0]["color_form"].errors
+    assert response.context["channel"]["color_form"].errors
 
 
 @pytest.mark.parametrize(
@@ -272,15 +272,18 @@ def test_refresh_preserves_manual_icon_and_stale_result(owner, workspace, local_
     account = create_manual_channel(workspace, "custom", "Members", profile_url="https://example.invalid/")
     account.jrc_channel.icon = validated_favicon(png())
     account.jrc_channel.save()
-    profile_url = reverse("jrc_channels:profile", kwargs={"workspace_id": workspace.pk})
-    assert b"Use default icon" in owner.get(profile_url).content
+    settings_url = reverse(
+        "jrc_channels:channel_settings",
+        kwargs={"workspace_id": workspace.pk, "account_id": account.pk, "tab": "general"},
+    )
+    assert b"Use default icon" in owner.get(settings_url).content
     with patch("apps.jrc_channels.favicons.fetch_favicon", return_value=validated_favicon(png())):
         assert owner.post(url(workspace, account, "favicon")).status_code == 302
     account.refresh_from_db()
     profile = account.jrc_channel
     assert profile.favicon and profile.icon
     assert profile.effective_icon.name == profile.icon.name
-    assert b"Use website icon" in owner.get(profile_url).content
+    assert b"Use website icon" in owner.get(settings_url).content
     owner.post(url(workspace, account, "icon"), {"remove_icon": "1"})
     account.refresh_from_db()
     assert account.jrc_channel.effective_icon.name == profile.favicon.name
@@ -335,7 +338,7 @@ def test_colour_rendered_in_board_detail_publish_and_overview(owner, workspace, 
     assert b"background:#00FF00;color:#000000" in response.content
 
 
-def test_refresh_failure_keeps_icon_and_known_platform_is_rejected(owner, workspace, local_storage):
+def test_refresh_failure_keeps_icon_and_known_platform_can_use_website_icon(owner, workspace, local_storage):
     account = create_manual_channel(workspace, "custom", "Members", profile_url="https://example.invalid/")
     account.jrc_channel.favicon = validated_favicon(png())
     account.jrc_channel.save()
@@ -344,8 +347,17 @@ def test_refresh_failure_keeps_icon_and_known_platform_is_rejected(owner, worksp
         assert owner.post(url(workspace, account, "favicon")).status_code == 302
     account.refresh_from_db()
     assert account.jrc_channel.favicon.name == previous
-    known = create_manual_channel(workspace, "youtube", "YouTube")
-    assert owner.post(url(workspace, known, "favicon")).status_code == 403
+    known = create_manual_channel(workspace, "instagram", "Instagram", profile_url="https://example.invalid/ig")
+    settings_url = reverse(
+        "jrc_channels:channel_settings",
+        kwargs={"workspace_id": workspace.pk, "account_id": known.pk, "tab": "general"},
+    )
+    assert b"Refresh website icon" in owner.get(settings_url).content
+    with patch("apps.jrc_channels.favicons.fetch_favicon", return_value=validated_favicon(png())):
+        assert owner.post(url(workspace, known, "favicon")).status_code == 302
+    known.refresh_from_db()
+    assert known.jrc_channel.favicon
+    assert f'data-channel-icon="{known.pk}"'.encode() in owner.get(settings_url).content
 
 
 def test_stale_result_during_fetch_and_old_file_cleanup(workspace, local_storage, django_capture_on_commit_callbacks):
