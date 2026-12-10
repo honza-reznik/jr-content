@@ -389,8 +389,6 @@ def channel_favicon(request, workspace_id, account_id):
 
     _membership(request, workspace_id, editing=True)
     account = _account(workspace_id, account_id)
-    if account.platform != "custom":
-        raise PermissionDenied("Known platforms use their built-in icon.")
     source_url = account.jrc_channel.profile_url
     try:
         changed = refresh_favicon(account.pk, source_url)

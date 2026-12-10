@@ -51,13 +51,15 @@
             <button class="profile-button primary" type="submit">Save changes</button>
         </form>
         {% else %}<p>You can view these settings. Ask a workspace owner or manager to make changes.</p>{% endif %}
-        {% if channel.account.platform == 'custom' and can_manage_channels %}
+        {% if can_manage_channels %}
         <div class="channel-icon-settings">
             <h2>Channel icon</h2>
-            <p>The website icon is used by default. An uploaded image takes priority.</p>
+            <p>The website icon is used by default.</p>
+            {% if channel.account.platform == 'custom' %}<p>An uploaded image takes priority.</p>{% endif %}
             <form method="post" action="{% url 'jrc_channels:favicon' workspace_id=workspace.id account_id=channel.account.pk %}">
                 {% csrf_token %}<button class="profile-button" type="submit" {% if not channel.profile.profile_url %}disabled{% endif %}>Refresh website icon</button>
             </form>
+            {% if channel.account.platform == 'custom' %}
             <form method="post" enctype="multipart/form-data" action="{% url 'jrc_channels:icon' workspace_id=workspace.id account_id=channel.account.pk %}" data-channel-icon-form>
                 {% csrf_token %}<label for="icon-{{ channel.account.pk }}">Upload icon</label>
                 <input id="icon-{{ channel.account.pk }}" type="file" name="icon" accept="image/png,image/jpeg,image/webp" required aria-describedby="icon-status-{{ channel.account.pk }}">
@@ -66,6 +68,7 @@
                 <button class="profile-button" type="submit">Upload icon</button>
             </form>
             {% if channel.profile.icon %}<form method="post" action="{% url 'jrc_channels:icon' workspace_id=workspace.id account_id=channel.account.pk %}">{% csrf_token %}<button class="profile-button" name="remove_icon" value="1">{% if channel.profile.favicon %}Use website icon{% else %}Use default icon{% endif %}</button></form>{% endif %}
+            {% endif %}
         </div>
         {% endif %}
     </section>

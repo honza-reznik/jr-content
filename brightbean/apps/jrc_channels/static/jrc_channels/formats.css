@@ -132,6 +132,8 @@
 .format-draft-actions .profile-button { padding-inline: 12px; }
 
 @media (max-width: 700px) {
+    .channel-formats:has(.format-status:not(:empty)) .format-fields { padding-bottom: 64px; }
+    .channel-formats:has(.format-status:not(:empty)) .format-feedback { margin-bottom: 24px; }
     .format-list-head { display: none; }
     .format-row { grid-template-columns: minmax(0, 1fr) 160px; gap: 4px 8px; padding: 8px; }
     .format-row:first-of-type { border-top: 0; }

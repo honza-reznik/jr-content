@@ -62,6 +62,12 @@ async function verify(page, width) {
     await page.goto(origin + urls.general);
     await shot(page, "general", width);
 
+    await page.goto(origin + urls.instagram_general);
+    await page.getByRole("heading", {name: "Channel icon"}).waitFor();
+    await page.getByRole("button", {name: "Refresh website icon"}).waitFor();
+    await shot(page, "instagram-general", width);
+
+    await page.goto(origin + urls.general);
     await tabs.getByRole("link", {name: "Colours"}).click();
     assert.equal(page.url(), origin + urls.colours);
     await shot(page, "colours", width);
@@ -96,6 +102,34 @@ async function verify(page, width) {
     assert.equal(await draft.locator('select[name="allows_images"]').inputValue(), "1");
     assert.equal(await draft.locator('input[name="revision"]').inputValue(), await rows.first().locator('[name="revision"]').inputValue());
     await draft.getByRole("button", {name: "Add", exact: true}).click();
+    await page.waitForFunction(() => document.querySelector("[data-format-status]")?.textContent === "Saved");
+    if (width === 390) {
+        await status.evaluate(element => {
+            let ancestor = element.parentElement;
+            while (ancestor && ancestor !== document.documentElement) {
+                const style = getComputedStyle(ancestor);
+                if (ancestor.scrollHeight > ancestor.clientHeight && /auto|scroll/.test(style.overflowY)) {
+                    ancestor.scrollTop = ancestor.scrollHeight;
+                    return;
+                }
+                ancestor = ancestor.parentElement;
+            }
+            document.scrollingElement.scrollTop = document.scrollingElement.scrollHeight;
+        });
+        const [addBox, statusBox] = await Promise.all([
+            add.boundingBox(),
+            status.boundingBox(),
+        ]);
+        assert.ok(addBox && statusBox, "Add format and save status should be present on mobile");
+        assert.equal(await status.textContent(), "Saved", "The saved state should remain available for the overlap check");
+        assert.ok(statusBox.y >= 0 && statusBox.y + statusBox.height <= 844,
+            `The save status should remain visible in the mobile viewport: ${JSON.stringify(statusBox)}`);
+        assert.ok(
+            addBox.y + addBox.height <= statusBox.y || statusBox.y + statusBox.height <= addBox.y,
+            "The save status must not cover Add format on mobile",
+        );
+    }
+    await shot(page, "formats-custom-saved", width);
     const savedName = panel.getByRole("button", {name: "Rename TEST P2-B68 Custom"});
     const savedId = await savedName.evaluate(button => button.form.dataset.formatRow);
     const saved = panel.locator(`[data-format-row="${savedId}"]`);
@@ -120,10 +154,10 @@ async function verify(page, width) {
     await panel.locator("[data-format-status][data-state=error]").waitFor();
     assert.match(await status.textContent(), /Formats changed in another window/);
     const reload = panel.getByRole("link", {name: "Reload formats"});
-    assert.equal(await reload.evaluate(element => {
-        const rect = element.getBoundingClientRect();
-        return element === document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-    }), true, "The conflict action must be clickable in the current viewport without scrolling");
+    const scrollBeforeReloadCheck = await page.evaluate(() => window.scrollY);
+    await reload.click({trial: true});
+    assert.equal(await page.evaluate(() => window.scrollY), scrollBeforeReloadCheck,
+        "The conflict action must be clickable in the current viewport without scrolling");
     await shot(page, "formats-conflict", width);
     await Promise.all([page.waitForNavigation(), reload.click()]);
     assert.equal(await rows.first().getAttribute("data-format-row"), "long_form");

@@ -34,6 +34,9 @@ for width in (1440, 390):
         workspace=workspace, user=user, workspace_role="owner"
     )
     channel = create_manual_channel(workspace, "custom", "TEST P2-B68 Channel")
+    instagram = create_manual_channel(
+        workspace, "instagram", "TEST P2-B68 Instagram", profile_url="https://example.invalid/ig"
+    )
     change_channel_format(channel, "remove", "story")
     for number in range(1, 8):
         change_channel_format(
@@ -49,6 +52,9 @@ for width in (1440, 390):
         )
         for tab in ("general", "formats", "colours")
     }
+    channels[width]["instagram_general"] = reverse(
+        "jrc_channels:channel_settings", args=[workspace.pk, instagram.pk, "general"]
+    )
     channels[width]["workspace"] = reverse("workspaces:settings", args=[workspace.pk])
     channels[width]["profile"] = reverse("jrc_channels:profile", args=[workspace.pk])
 
