@@ -14,6 +14,7 @@ from django_ratelimit.decorators import ratelimit
 
 from apps.workspaces.models import Workspace
 
+from . import permission_management as management
 from . import services
 from .decorators import require_org_role
 from .middleware import activate_organization
@@ -294,10 +295,14 @@ def update_member_role(request, membership_id):
     new_role = request.POST.get("org_role")
 
     try:
-        services.update_member_org_role(request.org, membership, new_role, caller=request.user)
+        membership = services.update_member_org_role(
+            request.org, membership, new_role, caller=request.user, revision=request.POST.get("revision", "")
+        )
+    except management.RoleChangeConflictError as exc:
+        return HttpResponse(format_html('<div class="text-red-600 text-sm">{}</div>', exc.messages[0]), status=409)
     except ValueError as e:
         return HttpResponse(
-            f'<div class="text-red-600 text-sm">{e}</div>',
+            format_html('<div class="text-red-600 text-sm">{}</div>', e),
             status=422,
         )
 
@@ -319,6 +324,7 @@ def update_member_role(request, membership_id):
                     "membership": membership,
                     "user": membership.user,
                     "workspace_memberships": list(ws_memberships),
+                    "role_revision": management.member_role_revision(membership),
                 },
                 "is_admin": True,
                 "current_user": request.user,
@@ -399,6 +405,7 @@ def reset_member_two_factor(request, membership_id):
                     "membership": membership,
                     "user": membership.user,
                     "workspace_memberships": list(ws_memberships),
+                    "role_revision": management.member_role_revision(membership),
                 },
                 "is_admin": True,
                 "current_user": request.user,
@@ -460,6 +467,7 @@ def manage_workspaces(request, membership_id):
                         "membership": membership,
                         "user": membership.user,
                         "workspace_memberships": list(ws_memberships),
+                        "role_revision": management.member_role_revision(membership),
                     },
                     "is_admin": True,
                     "current_user": request.user,

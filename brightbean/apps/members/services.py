@@ -753,7 +753,7 @@ def role_value(membership):
 
 
 @transaction.atomic
-def update_member_org_role(org, membership, new_role, *, caller=None):
+def update_member_org_role(org, membership, new_role, *, caller=None, revision=None):
     """Update a member's organization role.
 
     Raises:
@@ -762,10 +762,18 @@ def update_member_org_role(org, membership, new_role, *, caller=None):
     """
     from django.core.exceptions import ValidationError
 
-    from .permission_management import audit, ensure_organization_owner_remains, lock_organization
+    from .permission_management import (
+        RoleChangeConflictError,
+        audit,
+        ensure_organization_owner_remains,
+        lock_organization,
+        member_role_revision,
+    )
 
     org = lock_organization(org.pk)
     membership = OrgMembership.objects.select_related("user").get(pk=membership.pk, organization=org)
+    if revision is not None and revision != member_role_revision(membership):
+        raise RoleChangeConflictError
     if new_role == OrgMembership.OrgRole.OWNER:
         raise ValueError("Cannot promote to owner. Transfer ownership instead.")
 

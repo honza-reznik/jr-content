@@ -62,6 +62,7 @@
                       hx-swap="outerHTML"
                       class="px-3 py-2" style="border-bottom: 1px solid var(--border);">
                     {% csrf_token %}
+                    <input type="hidden" name="revision" value="{{ member.role_revision }}">
                     <label class="text-xs font-medium block mb-1" style="color: var(--text-secondary);">Organization Role</label>
                     <div class="flex gap-2">
                         <select name="org_role" class="text-xs flex-1 px-2 py-1 rounded border outline-none"

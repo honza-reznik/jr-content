@@ -21,7 +21,7 @@
             {% if permissions.change_workspace_roles and not row.protected %}
               <select form="user-roles" name="{% if workspace %}role{% else %}org_role{% endif %}" aria-label="Role for {{ row.member.user.display_name }}"
                       data-member="{{ row.member.pk }}" data-role-revision="{{ row.revision }}"{% if workspace and row.org_only %} data-org-only{% endif %}>
-                {% if not row.role or row.role == "admin" and not is_owner %}<option value="" selected disabled>{{ row.role_name }}</option>{% endif %}
+                {% if not row.role or row.role == "admin" and not is_owner %}<option value="" selected{% if not allow_unassigned %} disabled{% endif %}>{{ row.role_name }}</option>{% endif %}
                 {% for value, name in role_choices %}<option value="{{ value }}"{% if value == row.role %} selected{% endif %}>{{ name }}</option>{% endfor %}
               </select>
             {% else %}{{ row.role_name }}{% endif %}

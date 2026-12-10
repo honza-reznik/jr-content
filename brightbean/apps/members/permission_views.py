@@ -150,6 +150,7 @@ def workspace_users(request, workspace_id, legacy=False):
     if legacy and request.method != "POST":
         return redirect("members:workspace_users", workspace_id=workspace_id)
     error = ""
+    status = None
     if request.method == "POST":
         action = request.POST.get("action")
         if action == "save_roles":
@@ -176,6 +177,7 @@ def workspace_users(request, workspace_id, legacy=False):
                     remove=action == "remove",
                     new_role=request.POST.get("role", ""),
                     org_only=request.POST.get("org_only") == "1",
+                    revision=request.POST.get("revision", ""),
                 )
                 message = "User removed from workspace." if action == "remove" else "Role updated."
             elif action in {"resend", "revoke"}:
@@ -184,11 +186,13 @@ def workspace_users(request, workspace_id, legacy=False):
                 raise ValidationError("Choose a valid workspace user action.")
         except (ValidationError, ValueError) as exc:
             error = " ".join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
+            if isinstance(exc, management.RoleChangeConflictError):
+                status = 409
         else:
             messages.success(request, message)
             return redirect("members:workspace_users", workspace_id=workspace_id)
 
-    return render_users(request, workspace=workspace, manager=manager, error=error)
+    return render_users(request, workspace=workspace, manager=manager, error=error, status=status)
 
 
 @login_required

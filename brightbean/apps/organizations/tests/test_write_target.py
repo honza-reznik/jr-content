@@ -20,6 +20,7 @@ from apps.accounts.models import User
 from apps.api_keys.models import ApiKey
 from apps.members.middleware import ORG_TARGET_FIELD, ORG_TARGET_HEADER
 from apps.members.models import Invitation, OrgMembership, WorkspaceMembership
+from apps.members.permission_management import member_role_revision
 from apps.organizations.models import Organization
 from apps.workspaces.models import Workspace
 
@@ -188,10 +189,15 @@ def test_htmx_member_actions_follow_the_page_organization(two_orgs, client):
     assert client.post(reverse("members:revoke_invite", args=[invite_a.pk]), **headers).status_code in (200, 302)
     invite_a.refresh_from_db()
     assert invite_a.expires_at <= timezone.now() or not Invitation.objects.filter(pk=invite_a.pk).exists()
-    response = client.post(reverse("members:update_role", args=[member_a.pk]), {"org_role": "admin"}, **headers)
+    response = client.post(
+        reverse("members:update_role", args=[member_a.pk]),
+        {"org_role": "admin", "revision": member_role_revision(member_a)},
+        **headers,
+    )
     assert response.status_code == 200
     member_a.refresh_from_db()
     assert member_a.org_role == "admin"
+    assert f'name="revision" value="{member_role_revision(member_a)}"'.encode() in response.content
     # Without the page's target the same htmx write is refused.
     response = client.post(reverse("members:remove", args=[member_a.pk]), HTTP_HX_REQUEST="true")
     assert response.status_code == 403

@@ -266,16 +266,27 @@ def delete_user_account(user):
 
 
 @transaction.atomic
-def change_workspace_member(workspace, actor, membership_id, *, remove=False, new_role="", org_only=False):
+def change_workspace_member(workspace, actor, membership_id, *, remove=False, new_role="", org_only=False, revision=""):
     organization = lock_organization(workspace.organization_id)
     workspace = get_object_or_404(Workspace, pk=workspace.pk, organization=organization)
     manager = workspace_manager(actor, workspace, "remove_workspace_users" if remove else "change_workspace_roles")
-    _change_workspace_member(workspace, manager, membership_id, remove=remove, new_role=new_role, org_only=org_only)
+    _change_workspace_member(
+        workspace,
+        manager,
+        membership_id,
+        remove=remove,
+        new_role=new_role,
+        org_only=org_only,
+        revision=None if remove else revision,
+    )
 
 
 class RoleChangeConflictError(ValidationError):
     def __init__(self):
-        super().__init__("User roles changed in another window. Review the current roles and try again.")
+        super().__init__(
+            "User roles changed in another window or this form is outdated. "
+            "Refresh the page and review the current roles before trying again."
+        )
 
 
 @transaction.atomic
@@ -346,11 +357,11 @@ def save_user_roles(organization, actor, payload, *, workspace=None):
         )
         for member_id, role, revision, _ in changes:
             target = memberships.get(member_id)
-            if target is None or revision != member_role_revision(target):
+            if target is None:
                 raise RoleChangeConflictError
             if target.user_id == actor.pk:
                 raise PermissionDenied("You cannot change your own role.")
-            update_member_org_role(organization, target, role, caller=actor)
+            update_member_org_role(organization, target, role, caller=actor, revision=revision)
         return
 
     workspace = get_object_or_404(Workspace, pk=workspace.pk, organization=organization)

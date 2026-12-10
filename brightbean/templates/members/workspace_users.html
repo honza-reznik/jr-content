@@ -86,7 +86,7 @@
   {% if unassigned %}
     <details class="permission-card">
       <summary>{% if permissions.change_workspace_roles %}Add existing users{% else %}Other organization users{% endif %}</summary>
-      {% include "members/partials/users_table.html" with rows=unassigned table_label="Other organization users" %}
+      {% include "members/partials/users_table.html" with rows=unassigned table_label="Other organization users" allow_unassigned=True %}
     </details>
   {% endif %}
   {% if pending %}

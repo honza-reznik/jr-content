@@ -33,7 +33,7 @@
 }
 
 .users-page .permission-links [aria-current="page"] {
-  border-color: var(--primary-text);
+  border-color: var(--primary);
   background-color: color-mix(in srgb, var(--primary) 12%, var(--surface-0));
   color: var(--primary-text);
 }

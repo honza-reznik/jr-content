@@ -93,11 +93,12 @@
     }, true);
 
     document.addEventListener("submit", event => {
-        if (event.target === form || (!saving && !changedFields().length)) return;
+        // In-place forms cancel native submission in their own handlers.
+        if (event.defaultPrevented || event.target === form || (!saving && !changedFields().length)) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         if (!saving) confirmLeaving(() => event.target.requestSubmit(event.submitter));
-    }, true);
+    });
 
     dialog.addEventListener("click", event => {
         const choice = event.target.closest("[data-leave-choice]")?.dataset.leaveChoice;
