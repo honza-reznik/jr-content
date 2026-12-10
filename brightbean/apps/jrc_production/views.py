@@ -1424,6 +1424,7 @@ def content_detail(request, workspace_id, post_id):
             "text_colors": TEXT_COLORS,
             "custom_color_slots": range(1, WorkspaceTextColors.SLOTS + 1),
             "highlight_colors": HIGHLIGHT_COLORS,
+            "custom_highlight_colors": text_services.workspace_highlight_colors(workspace.pk),
             "tab_links": [
                 (tab, tab_query(tab, output=output.pk if output and tab in OUTPUT_TABS else None, return_to=return_to))
                 for tab in TABS

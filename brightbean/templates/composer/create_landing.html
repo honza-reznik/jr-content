@@ -692,7 +692,7 @@
                             </div>
                         </template>
                         <div class="idea-media-zone"
-                             :class="{ 'idea-media-zone-tile': true, 'drag-over': _mediaDragOver }"
+                             :class="{ 'idea-media-zone-tile': true, 'jrc-drop-zone': true, 'drag-over': _mediaDragOver }"
                              @click="$refs.ideaFileInput.click()"
                              @dragover.prevent="_mediaDragOver = true"
                              @dragleave.prevent="_mediaDragOver = false"
@@ -892,7 +892,7 @@
                             </div>
                         </template>
                         <div class="idea-media-zone"
-                             :class="{ 'idea-media-zone-tile': true, 'drag-over': _editMediaDragOver }"
+                             :class="{ 'idea-media-zone-tile': true, 'jrc-drop-zone': true, 'drag-over': _editMediaDragOver }"
                              @click="$refs.editIdeaFileInput.click()"
                              @dragover.prevent="_editMediaDragOver = true"
                              @dragleave.prevent="_editMediaDragOver = false"

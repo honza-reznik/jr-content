@@ -154,6 +154,8 @@
             border: none; background: none; color: var(--text-primary); text-align: left;
         }
         .idea-pill-dropdown label:hover, .idea-pill-dropdown button:hover { background: var(--neutral-50); }
+        .jrc-drop-zone { background-color: color-mix(in srgb, var(--primary, #f97316) 6%, transparent); }
+        .jrc-drop-zone.jrc-drop-zone.drag-over, .jrc-drop-zone.jrc-drop-zone.dragover { background-color: color-mix(in srgb, var(--primary, #f97316) 12%, transparent); }
         .idea-media-zone {
             border: 2px dashed var(--border); border-radius: 12px; padding: 24px;
             display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
@@ -161,7 +163,7 @@
             cursor: pointer;
             transition: border-color 150ms, background 150ms;
         }
-        .idea-media-zone.drag-over { border-color: var(--primary); background: rgba(var(--primary-rgb, 249, 115, 22), 0.05); }
+        .idea-media-zone.drag-over { border-color: var(--primary); }
         .idea-media-strip-layout {
             margin-top: 16px;
             display: flex;
@@ -595,7 +597,7 @@
                                             </div>
                                         </template>
                                         <div class="idea-media-zone"
-                                             :class="{ 'idea-media-zone-tile': true, 'drag-over': _mediaDragOver }"
+                                             :class="{ 'idea-media-zone-tile': true, 'jrc-drop-zone': true, 'drag-over': _mediaDragOver }"
                                              @click="$refs.sidebarIdeaFileInput.click()"
                                              @dragover.prevent="_mediaDragOver = true"
                                              @dragleave.prevent="_mediaDragOver = false"

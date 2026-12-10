@@ -18,9 +18,6 @@ function mount(panel) {
   const Noun = noun.charAt(0).toUpperCase() + noun.slice(1)
   const $ = name => panel.querySelector(`#script-${name}`)
   const toolbar = $('toolbar')
-  const slots = toolbar.querySelector('[data-custom-slots]')
-  const customForm = toolbar.querySelector('[data-custom-form]')
-  const customApply = customForm.querySelector('[data-custom-apply]')
   const autosave = window.jrcAutosave
   const device = autosave.deviceId()
   let state = null, selected = null, comparisonChoice = null, busy = false, destroyed = false
@@ -175,27 +172,31 @@ function mount(panel) {
     return result
   }
 
-  // P2-B50: custom text colors of the workspace in their slots (the same for everyone; stored on the server).
+  // P2-B50/P2-B64: independent custom text and highlight colors shared within the workspace.
   function renderCustomColors() {
-    const colors = state?.custom_colors || []
-    const currentColor = editor.getAttributes('textColor').color
     const canEdit = editable()
-    for (const button of slots.children) {
-      const number = Number(button.dataset.customSlot)
-      const color = colors[number - 1]
-      button.disabled = !color || !canEdit
-      button.classList.toggle('script-swatch-empty', !color)
-      if (color) {
-        Object.assign(button.dataset, { colorKind: 'text', color })
-        button.setAttribute('aria-label', `Custom color ${number}: ${color}`)
-        button.style.setProperty('--swatch', color)
-        button.setAttribute('aria-pressed', String(currentColor === color))
-      } else {
-        delete button.dataset.colorKind
-        delete button.dataset.color
-        button.setAttribute('aria-label', `Custom color slot ${number}, empty`)
-        button.style.removeProperty('--swatch')
-        button.removeAttribute('aria-pressed')
+    for (const slots of toolbar.querySelectorAll('[data-custom-slots]')) {
+      const kind = slots.dataset.colorKind
+      const colors = state?.[kind === 'highlight' ? 'custom_highlight_colors' : 'custom_colors'] || []
+      const mark = kind === 'highlight' ? 'highlightColor' : 'textColor'
+      const currentColor = editor.getAttributes(mark).color
+      for (const button of slots.children) {
+        const number = Number(button.dataset.customSlot)
+        const color = colors[number - 1]
+        button.disabled = !color || !canEdit
+        button.classList.toggle('script-swatch-empty', !color)
+        if (color) {
+          Object.assign(button.dataset, { colorKind: kind, color })
+          button.setAttribute('aria-label', `Custom ${kind} color ${number}: ${color}`)
+          button.style.setProperty('--swatch', color)
+          button.setAttribute('aria-pressed', String(currentColor === color))
+        } else {
+          delete button.dataset.colorKind
+          delete button.dataset.color
+          button.setAttribute('aria-label', `Custom ${kind} color slot ${number}, empty`)
+          button.style.removeProperty('--swatch')
+          button.removeAttribute('aria-pressed')
+        }
       }
     }
   }
@@ -358,10 +359,12 @@ function mount(panel) {
     }
     const customToggle = event.target.closest('[data-custom-open]')
     if (customToggle && editable()) {
+      const customForm = customToggle.parentElement.querySelector('[data-custom-form]')
+      const mark = customForm.dataset.colorKind === 'highlight' ? 'highlightColor' : 'textColor'
       customForm.hidden = !customForm.hidden
       customToggle.setAttribute('aria-expanded', String(!customForm.hidden))
       if (!customForm.hidden) {
-        const current = editor.getAttributes('textColor').color || '#7e22ce'
+        const current = editor.getAttributes(mark).color || '#7e22ce'
         customForm.querySelector('[data-custom-picker]').value = current
         customForm.querySelector('[data-custom-hex]').value = current
         customForm.querySelector('[data-custom-error]').textContent = ''
@@ -369,7 +372,8 @@ function mount(panel) {
       positionPalette(customForm.closest('[data-palette-content]'))
       if (!customForm.hidden) customForm.querySelector('[data-custom-hex]').focus({ preventScroll: true })
     }
-    if (event.target.closest('[data-custom-apply]')) applyCustomColor()
+    const apply = event.target.closest('[data-custom-apply]')
+    if (apply) applyCustomColor(apply.closest('[data-custom-form]'))
     const choice = event.target.closest('[data-color-kind]')
     if (choice && editable()) {
       const mark = choice.dataset.colorKind === 'text' ? 'textColor' : 'highlightColor'
@@ -379,8 +383,11 @@ function mount(panel) {
       closePalettes()
     }
   })
-  async function applyCustomColor() {
+  async function applyCustomColor(customForm) {
     if (!editable() || applyingColor) return
+    const kind = customForm.dataset.colorKind
+    const mark = kind === 'highlight' ? 'highlightColor' : 'textColor'
+    const customApply = customForm.querySelector('[data-custom-apply]')
     const palette = customForm.closest('[data-palette-content]')
     const hex = customForm.querySelector('[data-custom-hex]'), error = customForm.querySelector('[data-custom-error]')
     const value = hex.value.trim().replace(/^(?!#)/, '#').toLowerCase()
@@ -396,9 +403,11 @@ function mount(panel) {
     applyingColor = true
     customApply.setAttribute('aria-disabled', 'true')
     try {
-      const result = await autosave.postJSON(panel.dataset.url, { action: 'custom_color', color: value }, panel)
+      const result = await autosave.postJSON(panel.dataset.url, { action: 'custom_color', kind, color: value }, panel)
       if (destroyed) return
-      state = { ...state, custom_colors: result.custom_colors }
+      state = { ...state, ...(kind === 'highlight'
+        ? { custom_highlight_colors: result.custom_highlight_colors }
+        : { custom_colors: result.custom_colors }) }
       renderCustomColors()
     } catch (err) {
       if (editable() && textLoad === load && !palette.hidden) {
@@ -414,7 +423,7 @@ function mount(panel) {
     if (!editable() || textLoad !== load) return
     const returnFocus = palette.contains(document.activeElement)
     customForm.hidden = true
-    toolbar.querySelector('[data-custom-open]').setAttribute('aria-expanded', 'false')
+    customForm.parentElement.querySelector('[data-custom-open]').setAttribute('aria-expanded', 'false')
     if (!palette.hidden) closePalettes()
 
     const currentSelection = editor.state.selection
@@ -423,23 +432,24 @@ function mount(panel) {
     if (editor.state.doc === doc && (!selection.empty || sameSelection)) {
       const chain = editor.chain()
       if (!sameSelection) chain.command(({ tr }) => { tr.setSelection(selection); return true })
-      chain.setMark('textColor', { color: value })
+      chain.setMark(mark, { color: value })
       if (!sameSelection) {
         chain.command(({ tr }) => { tr.setSelection(currentSelection.getBookmark().resolve(tr.doc)); return true })
       }
       chain.run()
       if (returnFocus) editor.commands.focus()
     } else if (returnFocus) {
-      toolbar.querySelector('[data-palette="text"]').focus()
+      toolbar.querySelector(`[data-palette="${kind}"]`).focus()
     }
   }
   on(toolbar, 'input', event => {
     const picker = event.target.closest('[data-custom-picker]'), hex = event.target.closest('[data-custom-hex]')
-    if (picker) customForm.querySelector('[data-custom-hex]').value = picker.value
-    if (hex && /^#?[0-9a-fA-F]{6}$/.test(hex.value.trim())) customForm.querySelector('[data-custom-picker]').value = hex.value.trim().replace(/^(?!#)/, '#').toLowerCase()
+    const form = event.target.closest('[data-custom-form]')
+    if (picker) form.querySelector('[data-custom-hex]').value = picker.value
+    if (hex && /^#?[0-9a-fA-F]{6}$/.test(hex.value.trim())) form.querySelector('[data-custom-picker]').value = hex.value.trim().replace(/^(?!#)/, '#').toLowerCase()
   })
   on(toolbar, 'keydown', event => {
-    if (event.key === 'Enter' && event.target.closest('[data-custom-hex]')) { event.preventDefault(); applyCustomColor() }
+    if (event.key === 'Enter' && event.target.closest('[data-custom-hex]')) { event.preventDefault(); applyCustomColor(event.target.closest('[data-custom-form]')) }
     const trigger = toolbar.querySelector('[data-palette][aria-expanded="true"]')
     if (event.key === 'Escape' && trigger) {
       closePalettes()

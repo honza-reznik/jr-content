@@ -242,7 +242,7 @@
          @dragover.prevent="dragOver = true"
          @dragleave.prevent="dragOver = false"
          @drop.prevent="handleDrop($event)">
-      <div class="ml-dropzone p-8 text-center cursor-pointer"
+      <div class="ml-dropzone jrc-drop-zone p-8 text-center cursor-pointer"
            :class="{ 'drag-over': dragOver }"
            role="button"
            tabindex="0"

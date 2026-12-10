@@ -30,6 +30,14 @@ def add(client, post, color, kind="script"):
     return client.post(url(post, kind), {"action": "custom_color", "color": color}, content_type="application/json")
 
 
+def add_highlight(client, post, color, kind="script"):
+    return client.post(
+        url(post, kind),
+        {"action": "custom_color", "kind": "highlight", "color": color},
+        content_type="application/json",
+    )
+
+
 def member(workspace, role, name):
     person = User.objects.create_user(email=f"{name}@example.invalid", name=name, tos_accepted_at=timezone.now())
     WorkspaceMembership.objects.create(workspace=workspace, user=person, workspace_role=role)
@@ -53,6 +61,17 @@ def test_same_color_does_not_use_a_second_slot(client, user, post):
     client.force_login(user)
     add(client, post, "#123456")
     assert add(client, post, "#123456").json()["custom_colors"] == ["#123456"]
+
+
+def test_highlight_slots_are_independent_from_text_slots_and_replace_oldest(client, user, post):
+    client.force_login(user)
+    for color in PALETTE[:8]:
+        assert add_highlight(client, post, color).status_code == 200
+    assert add(client, post, "#abcdef").json()["custom_colors"] == ["#abcdef"]
+    assert add_highlight(client, post, PALETTE[8]).json()["custom_highlight_colors"] == [PALETTE[8], *PALETTE[1:8]]
+    snapshot = client.get(url(post)).json()
+    assert snapshot["custom_colors"] == ["#abcdef"]
+    assert snapshot["custom_highlight_colors"] == [PALETTE[8], *PALETTE[1:8]]
 
 
 @pytest.mark.parametrize("bad", ["red", "#12345", "#1234567", "#12345g", "", None, 123, "#123456; x", ["#123456"]])
@@ -136,6 +155,8 @@ def test_editor_palettes_show_black_and_white_and_a_crossed_no_highlight_swatch(
     assert '"#000000"' in server_colors and '"#ffffff"' in server_colors
     assert 'data-color-kind="text" data-color="">None' not in template
     assert 'data-color-kind="highlight" data-color="" aria-label="No highlight"' in template
+    assert 'data-custom-slots data-color-kind="highlight"' in template
+    assert 'data-custom-form data-color-kind="highlight"' in template
     assert ".script-swatch-none::before" in css
     assert "script-palette > button:first-child" not in css
 
@@ -166,3 +187,21 @@ def test_only_exact_hex_colors_are_kept(bad):
     content = normalize_content(content=_doc(bad))[0]
     assert "marks" not in content["content"][0]["content"][0]
     assert "style=" not in content_to_markdown(_doc(bad))
+
+
+def test_custom_highlight_color_roundtrips_through_schema_and_markdown():
+    doc = {
+        "type": "doc",
+        "content": [
+            {
+                "type": "paragraph",
+                "content": [
+                    {"type": "text", "text": "Hi", "marks": [{"type": "highlightColor", "attrs": {"color": "#1a2b3c"}}]}
+                ],
+            }
+        ],
+    }
+    content, markdown = normalize_content(content=doc)
+    assert content["content"][0]["content"][0]["marks"] == [{"type": "highlightColor", "attrs": {"color": "#1a2b3c"}}]
+    assert 'data-jrc-highlight="#1a2b3c"' in markdown
+    assert markdown_to_content(markdown) == content

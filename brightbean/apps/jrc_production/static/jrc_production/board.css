@@ -67,6 +67,7 @@ body.board-is-dragging, body.board-is-dragging * { cursor:grabbing !important; -
 
 .board-views { display:flex; align-items:center; gap:8px; min-width:0; margin-bottom:8px; border-bottom:1px solid #e7e5e4; }
 .board-view-list { display:flex; align-items:center; gap:3px; flex:1 1 auto; min-width:0; overflow-x:auto; padding:3px 3px 5px; scrollbar-width:thin; }
+.board-view-item { display:flex; align-items:center; gap:2px; position:relative; flex:none; }
 .board-view-list .board-link { flex:none; max-width:min(25ch, 100%); }
 .board-view-list .board-view-name { min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .board-view-scope { width:15px; height:15px; flex:none; margin-right:4px; }
@@ -74,13 +75,14 @@ body.board-is-dragging, body.board-is-dragging * { cursor:grabbing !important; -
 .board-view-actions { display:flex; align-items:center; flex:none; gap:6px; padding-bottom:5px; }
 .board-view-actions .board-icon-button { width:36px; padding:0; font-size:20px; line-height:1; }
 .board-view-menu { position:relative; }
-.board-view-menu summary { display:grid; height:36px; place-items:center; border-radius:7px; cursor:pointer; list-style:none; }
+.board-view-menu summary { display:grid; width:30px; height:36px; place-items:center; border-radius:7px; cursor:pointer; list-style:none; font-size:22px; line-height:1; }
 .board-view-menu summary::-webkit-details-marker { display:none; }
-.board-view-options { position:absolute; z-index:20; top:calc(100% + 6px); right:0; min-width:200px; padding:5px; border:1px solid #e7e5e4; border-radius:9px; background:white; box-shadow:0 8px 24px #29252426; }
+.board-view-options { position:fixed; z-index:220; min-width:200px; max-height:min(70vh, 480px); overflow:auto; padding:5px; border:1px solid #e7e5e4; border-radius:9px; background:white; box-shadow:0 8px 24px #29252426; }
 .board-view-options p { margin:0; padding:6px 10px; color:#57534e; font-size:12px; }
 .board-view-options button { width:100%; justify-content:flex-start; }
 .board-view-options button:hover { background:var(--primary-soft, #f5f5f4); }
 .board-view-options button[data-view-action="delete"] { color:#b91c1c; }
+.board-view-options hr { border:0; border-top:1px solid #e7e5e4; margin:4px 6px; }
 
 .content-board-page .board-panel { position:fixed; inset:min(12vh, 96px) 16px auto auto; margin:0; width:min(360px, calc(100% - 32px)); max-height:calc(100dvh - min(12vh, 96px) - 16px); overflow:auto; padding:14px 16px; border:1px solid #e7e5e4; border-radius:12px; color:#292524; background:white; box-shadow:0 12px 36px #29252429; }
 .board-panel::backdrop { background:#29252422; }

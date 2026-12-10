@@ -48,11 +48,11 @@ The element ids stay script-* because the built editor (dist/script.js) looks th
                 <div class="script-palette-wrap"><button type="button" data-palette="text" aria-label="Text color" aria-expanded="false" class="script-palette-trigger"><span class="script-color-letter" data-edit-only>A</span><span class="script-readonly-label">Custom colors</span><span aria-hidden="true">⌄</span></button>
                     <div class="script-palette" data-palette-content="text" role="group" aria-label="Text color palette" hidden>{% for color in text_colors %}<button type="button" data-color-kind="text" data-color="{{ color }}" aria-label="Text color {{ color }}" style="--swatch: {{ color }}" class="script-swatch"></button>{% endfor %}
                         <p class="script-palette-label" id="script-custom-label">Custom colors (shared in this workspace)</p>
-                        <div class="script-custom-slots" data-custom-slots role="group" aria-labelledby="script-custom-label">
+                        <div class="script-custom-slots" data-custom-slots data-color-kind="text" role="group" aria-labelledby="script-custom-label">
                             {% for slot in custom_color_slots %}<button type="button" class="script-swatch script-swatch-empty" data-custom-slot="{{ slot }}" aria-label="Custom color slot {{ slot }}, empty" disabled></button>{% endfor %}
                         </div>
                         <button type="button" class="script-custom-open" data-custom-open data-edit-only aria-expanded="false" aria-controls="script-custom-form">Custom…</button>
-                        <div class="script-custom-form" id="script-custom-form" data-custom-form data-edit-only hidden>
+                        <div class="script-custom-form" id="script-custom-form" data-custom-form data-color-kind="text" data-edit-only hidden>
                             <input type="color" data-custom-picker value="#7e22ce" aria-label="Pick a custom text color">
                             <input type="text" data-custom-hex value="#7e22ce" maxlength="7" size="7" spellcheck="false" autocomplete="off" aria-label="Custom color as HEX, for example #1a2b3c">
                             <button type="button" data-custom-apply>Apply</button>
@@ -61,7 +61,19 @@ The element ids stay script-* because the built editor (dist/script.js) looks th
                     </div>
                 </div>
                 <div class="script-palette-wrap" data-edit-only><button type="button" data-palette="highlight" aria-label="Highlight color" aria-expanded="false" class="script-palette-trigger"><svg class="script-highlight-letter" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m14 4 6 6-9.5 9.5-6 1.5 1.5-6L14 4Z"/><path d="m11 7 6 6M4.5 19.5l4-1"/></svg><span aria-hidden="true">⌄</span></button>
-                    <div class="script-palette" data-palette-content="highlight" role="group" aria-label="Highlight color palette" hidden><button type="button" data-color-kind="highlight" data-color="" aria-label="No highlight" title="No highlight" class="script-swatch script-swatch-none">□</button>{% for color in highlight_colors %}<button type="button" data-color-kind="highlight" data-color="{{ color }}" aria-label="Highlight color {{ color }}" style="--swatch: {{ color }}" class="script-swatch"></button>{% endfor %}</div>
+                    <div class="script-palette" data-palette-content="highlight" role="group" aria-label="Highlight color palette" hidden><button type="button" data-color-kind="highlight" data-color="" aria-label="No highlight" title="No highlight" class="script-swatch script-swatch-none">□</button>{% for color in highlight_colors %}<button type="button" data-color-kind="highlight" data-color="{{ color }}" aria-label="Highlight color {{ color }}" style="--swatch: {{ color }}" class="script-swatch"></button>{% endfor %}
+                        <p class="script-palette-label" id="script-highlight-custom-label">Custom highlights (shared in this workspace)</p>
+                        <div class="script-custom-slots" data-custom-slots data-color-kind="highlight" role="group" aria-labelledby="script-highlight-custom-label">
+                            {% for slot in custom_color_slots %}<button type="button" class="script-swatch script-swatch-empty" data-custom-slot="{{ slot }}" aria-label="Custom highlight slot {{ slot }}, empty" disabled></button>{% endfor %}
+                        </div>
+                        <button type="button" class="script-custom-open" data-custom-open data-edit-only aria-expanded="false" aria-controls="script-highlight-custom-form">Custom…</button>
+                        <div class="script-custom-form" id="script-highlight-custom-form" data-custom-form data-color-kind="highlight" data-edit-only hidden>
+                            <input type="color" data-custom-picker value="#7e22ce" aria-label="Pick a custom highlight color">
+                            <input type="text" data-custom-hex value="#7e22ce" maxlength="7" size="7" spellcheck="false" autocomplete="off" aria-label="Custom highlight as HEX, for example #1a2b3c">
+                            <button type="button" data-custom-apply>Apply</button>
+                            <p class="script-custom-error" data-custom-error role="alert"></p>
+                        </div>
+                    </div>
                 </div>
                 <button type="button" data-command="bulletList" aria-label="Bullet list">• List</button>
                 <button type="button" data-command="orderedList" aria-label="Numbered list">1. List</button>

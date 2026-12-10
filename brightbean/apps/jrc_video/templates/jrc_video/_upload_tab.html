@@ -31,7 +31,7 @@
             {% endif %}
             {% if card.can_upload %}
             <div data-video-drop data-media-drop="video"{% if card.versions %} hidden{% endif %} role="group" aria-label="Drop a video file"
-                 class="jrc-video-empty-drop hidden sm:flex">Drop video here</div>
+                 class="jrc-video-empty-drop jrc-drop-zone hidden sm:flex">Drop video here</div>
             {% endif %}
             <p class="text-sm text-stone-500" data-video-no-upload{% if card.versions or card.can_upload %} hidden{% endif %}>No video yet.</p>
             <div class="hidden" data-video-player>

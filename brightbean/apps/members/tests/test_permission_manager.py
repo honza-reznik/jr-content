@@ -78,6 +78,17 @@ def matrix_data(org, changes=None):
     }
 
 
+def test_permissions_matrix_has_no_empty_role_section_and_save_below_matrix(organization):
+    owner_client = browser(user("layout-owner", organization, org_role="owner"))
+    response = owner_client.get(matrix_url(organization))
+    assert response.status_code == 200
+    page = response.content.decode()
+    assert "Manage roles" not in page
+    assert page.index('aria-label="Role permissions matrix"') < page.index("Save permissions")
+    assert 'class="permission-save-row"' in page
+    assert "New role" in page
+
+
 @pytest.fixture
 def organization():
     return Organization.objects.create(name="Studio review")

@@ -938,6 +938,12 @@ def workspace_text_colors(workspace_id):
     return list(row.colors) if row else []
 
 
+def workspace_highlight_colors(workspace_id):
+    """The independent custom highlight colors of a workspace by slot."""
+    row = WorkspaceTextColors.objects.filter(workspace_id=workspace_id).only("highlight_colors").first()
+    return list(row.highlight_colors) if row else []
+
+
 def add_workspace_text_color(workspace_id, color):
     """Store a custom color in the first free slot, or over the oldest one when all slots are used."""
     if not isinstance(color, str) or not _HEX_COLOR.fullmatch(color):
@@ -956,4 +962,25 @@ def add_workspace_text_color(workspace_id, color):
             row.cursor = (row.cursor + 1) % WorkspaceTextColors.SLOTS
         row.colors = colors
         row.save(update_fields=["colors", "cursor", "updated_at"])
+    return colors
+
+
+def add_workspace_highlight_color(workspace_id, color):
+    """Store a highlight color in its own eight slots, replacing the oldest when full."""
+    if not isinstance(color, str) or not _HEX_COLOR.fullmatch(color):
+        raise ValidationError("Enter a color as six hex digits, for example #1a2b3c.")
+    color = color.lower()
+    with transaction.atomic():
+        WorkspaceTextColors.objects.get_or_create(workspace_id=workspace_id)
+        row = WorkspaceTextColors.objects.select_for_update().get(workspace_id=workspace_id)
+        colors = list(row.highlight_colors)
+        if color in colors:
+            return colors
+        if len(colors) < WorkspaceTextColors.SLOTS:
+            colors.append(color)
+        else:
+            colors[row.highlight_cursor % WorkspaceTextColors.SLOTS] = color
+            row.highlight_cursor = (row.highlight_cursor + 1) % WorkspaceTextColors.SLOTS
+        row.highlight_colors = colors
+        row.save(update_fields=["highlight_colors", "highlight_cursor", "updated_at"])
     return colors

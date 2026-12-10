@@ -149,7 +149,7 @@ class TextVersionEvent(models.Model):
 
 
 class WorkspaceTextColors(models.Model):
-    """P2-B50: custom text colors shared by everyone working in one workspace (client).
+    """P2-B50/P2-B64: custom editor colors shared by everyone in one workspace.
 
     ``colors`` holds up to ``SLOTS`` lowercase ``#rrggbb`` values by slot position. A new color takes the
     first free slot; once all are used it replaces the oldest one (``cursor`` walks the slots in turn),
@@ -161,4 +161,6 @@ class WorkspaceTextColors(models.Model):
     workspace = models.OneToOneField("workspaces.Workspace", on_delete=models.CASCADE, related_name="jrc_text_colors")
     colors = models.JSONField(default=list)
     cursor = models.PositiveSmallIntegerField(default=0)
+    highlight_colors = models.JSONField(default=list)
+    highlight_cursor = models.PositiveSmallIntegerField(default=0)
     updated_at = models.DateTimeField(auto_now=True)

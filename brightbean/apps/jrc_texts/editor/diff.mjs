@@ -8,7 +8,7 @@
 //    Slovo se stejným textem, ale jiným formátováním (např. nově tučné) se bere jako změna.
 // 4. Výsledek se vykreslí jako HTML se značkami <ins> (přidáno) a <del> (smazáno).
 import { diffArrays } from 'diff'
-import { HIGHLIGHT_COLORS, isTextColor } from './extensions.mjs'
+import { isHighlightColor, isTextColor } from './extensions.mjs'
 
 export const MAX_COMPARE_BYTES = 250_000
 const MAX_COMPARE_MS = 1000
@@ -278,7 +278,7 @@ function renderTokens(tokens) {
       if (isTextColor(tok.color)) {
         html = `<span style="color:${tok.color}">${html}</span>`
       }
-      if (HIGHLIGHT_COLORS.includes(tok.highlight)) html = `<mark style="background-color:${tok.highlight}">${html}</mark>`
+      if (isHighlightColor(tok.highlight)) html = `<mark style="background-color:${tok.highlight}">${html}</mark>`
       if (tok.marks.includes('link') && safeHref(tok.href)) html = `<a href="${esc(tok.href)}" rel="noreferrer">${html}</a>`
       return html
     })
