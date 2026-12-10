@@ -1484,12 +1484,12 @@ def _calendar_output_action(request, workspace, action):
                 if not can_move_to_trash(None, membership):
                     raise PermissionDenied("You cannot move outputs to Trash.")
                 outputs = [pp for pp in outputs if pp.is_bulk_selectable and can_move_to_trash(pp.post, membership)]
-            elif action != "shift_date" and len(outputs) != len(ids):
+            elif len(outputs) != len(ids):
                 return JsonResponse(
                     {"error": "Some outputs are no longer available. Refresh and try again."}, status=404
                 )
             if action == "shift_date":
-                return _shift_calendar_dates(request, workspace, membership, ids, outputs, timezone.now())
+                return _shift_calendar_dates(request, workspace, membership, outputs, timezone.now())
             if action in {"date", "undo_date"}:
                 for output in outputs:
                     if refusal := drop_refusal(output, membership, date_only=True):
@@ -1547,8 +1547,8 @@ def _calendar_date_undo(request, workspace, outputs, before):
     )
 
 
-def _shift_calendar_dates(request, workspace, membership, ids, outputs, now):
-    """Apply the anchor's day offset to each eligible output in the selection."""
+def _shift_calendar_dates(request, workspace, membership, outputs, now):
+    """Apply one local-time offset to the whole selection after validating every target."""
     from django.forms.utils import from_current_timezone
     from django.utils import timezone
 
@@ -1556,44 +1556,55 @@ def _shift_calendar_dates(request, workspace, membership, ids, outputs, now):
     available = {output.pk: output for output in outputs}
     try:
         anchor = available[uuid.UUID(request.POST.get("anchor", ""))]
-        target_day = date.fromisoformat(request.POST.get("new_date", ""))
         source = calendar_output_date(anchor)
-        if source is None or date.fromisoformat(request.POST.get("source_date", "")) != source.astimezone(tz).date():
+        if source is None:
             return JsonResponse({"error": "The dragged output's date changed. Refresh and try again."}, status=409)
-        offset = target_day - source.astimezone(tz).date()
+        local_source = source.astimezone(tz).replace(tzinfo=None)
+        if "new_datetime" in request.POST:
+            seen = datetime.fromisoformat(request.POST.get("source_datetime", ""))
+            target = datetime.fromisoformat(request.POST["new_datetime"])
+            if target.tzinfo is not None:
+                raise ValueError
+            current = local_source.replace(second=0, microsecond=0)
+        else:
+            seen = date.fromisoformat(request.POST.get("source_date", ""))
+            target = date.fromisoformat(request.POST.get("new_date", ""))
+            current = local_source.date()
+        if seen != current:
+            return JsonResponse({"error": "The dragged output's date changed. Refresh and try again."}, status=409)
+        offset = target - current
     except (KeyError, ValueError):
         return JsonResponse({"error": "Choose a valid date and dragged output."}, status=400)
     changed = []
-    refused = {str(pk): "This output is no longer available." for pk in ids - available.keys()}
     if not offset:
-        return JsonResponse({"error": "Drop the selection on a different day."}, status=400)
+        return JsonResponse({"error": "Drop the selection on a different date or time."}, status=400)
     with timezone.override(tz):
         for output in outputs:
             at = calendar_output_date(output)
             if refusal := drop_refusal(output, membership, date_only=True):
-                refused[str(output.pk)] = refusal[1]
-                continue
+                status, message = refusal
+                return JsonResponse({"error": message}, status=status)
             if at is None:
-                refused[str(output.pk)] = "This output does not have a publication date."
-                continue
+                return JsonResponse({"error": "An output in the selection has no publication date."}, status=400)
             try:
                 local = at.astimezone(tz).replace(tzinfo=None)
                 target = from_current_timezone(local + offset)
             except (OverflowError, ValidationError):
-                refused[str(output.pk)] = "Choose a date and time that occurs once in the selected time zone."
-                continue
+                return JsonResponse(
+                    {"error": "Choose a date and time that occurs once in the selected time zone."}, status=400
+                )
             if reason := date_target_refusal([output], target, now, tz):
-                refused[str(output.pk)] = reason
-                continue
+                return JsonResponse({"error": reason}, status=400)
             changed.append((output, target))
 
-    moved = [output for output, _ in changed]
-    result = {"ids": [str(output.pk) for output in moved], "refused": refused}
-    if moved:
-        before = date_snapshot(moved)
-        change_output_dates_to(changed)
-        result["undo"] = _calendar_date_undo(request, workspace, moved, before)
-    return JsonResponse(result)
+    before = date_snapshot(outputs)
+    change_output_dates_to(changed)
+    return JsonResponse(
+        {
+            "ids": [str(output.pk) for output in outputs],
+            "undo": _calendar_date_undo(request, workspace, outputs, before),
+        }
+    )
 
 
 def _calendar_target_datetime(request, workspace, outputs, now):

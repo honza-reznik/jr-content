@@ -25,9 +25,8 @@ window.jrcCalendarActions = (root, { refresh }) => {
   const canPublish = output => output.dataset.canPublish === '1';
   const selectable = output => canDate(output) || canTrash(output) || canDraft(output) || canPublish(output);
   const mobile = matchMedia('(max-width: 767px)');
-  let busy = false, touchSelecting = false, press, heldOutput, lastPointerType;
+  let busy = false, touchSelecting = false, lastPointerType;
   let menuSource, menuButton, menuAnchor, dateTargets = [], dateTrigger;
-  let dragged = false, dragMarker, dropTarget, sortables = [];
   let previewActive = false, refreshDeferred = false, readVersion = 0;
   const readVersions = new WeakMap();
 
@@ -91,12 +90,6 @@ window.jrcCalendarActions = (root, { refresh }) => {
   on(grid, 'click', event => {
     const output = outputOf(event);
     if (!output) return;
-    if (dragged || heldOutput === output) {
-      heldOutput = null;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      return;
-    }
     const trigger = event.target.closest('[data-output-menu]');
     if (trigger) {
       if (!menu.hidden && menuButton === trigger) closeMenu(true);
@@ -143,30 +136,7 @@ window.jrcCalendarActions = (root, { refresh }) => {
     }
   });
 
-  function endPress() {
-    clearTimeout(press?.timer);
-    press = null;
-  }
-  on(grid, 'pointerdown', event => {
-    lastPointerType = event.pointerType;
-    heldOutput = null;
-    if (event.pointerType !== 'touch' || !event.isPrimary || event.target.closest('[data-output-menu]')) return;
-    const output = outputOf(event);
-    if (!output || !selectable(output)) return;
-    const { pointerId, clientX, clientY } = event;
-    press = { pointerId, clientX, clientY, timer: setTimeout(() => {
-      if (!output.isConnected) return;
-      touchSelecting = true;
-      selection.add(output);
-      heldOutput = output;
-    }, 450) };
-  });
-  on(window, 'pointermove', event => {
-    if (event.pointerId === press?.pointerId && Math.hypot(event.clientX - press.clientX, event.clientY - press.clientY) > 10) endPress();
-  });
-  for (const type of ['pointerup', 'pointercancel']) {
-    on(window, type, event => { if (event.pointerId === press?.pointerId) endPress(); });
-  }
+  on(grid, 'pointerdown', event => { lastPointerType = event.pointerType; });
 
   async function send(url, ids, fields) {
     const body = new URLSearchParams(fields);
@@ -207,29 +177,16 @@ window.jrcCalendarActions = (root, { refresh }) => {
     readVersion++;
   }
 
-  async function changeDate(targets, fields, finishMove) {
-    if (busy) {
-      finishMove?.(false);
-      return;
-    }
+  async function changeDate(targets, fields, fromDrag = false) {
+    if (busy) return;
     busy = true;
-    if (finishMove) startPreview();
+    if (fromDrag) startPreview();
     try {
       const ids = targets.map(target => target.dataset.calendarOutput);
       const result = await send(root.dataset.calendarDateUrl, ids,
         { date_only: '1', with_undo: '1', timezone: targets[0].dataset.outputTimezone, ...fields });
       const moved = result.ids || ids;
-      finishMove?.(moved.includes(fields.anchor || ids[0]));
       selection.clear();
-      const refused = Object.entries(result.refused || {});
-      if (refused.length) {
-        const titles = new Map(targets.map(target => [target.dataset.calendarOutput, linkOf(target).title]));
-        ui.toast({
-          tone: 'error',
-          title: refused.length === 1 ? 'One output could not be moved' : `${refused.length} outputs could not be moved`,
-          body: refused.map(([id, reason]) => `${titles.get(id) || 'Output'}: ${reason}`).join('\n'),
-        });
-      }
       if (moved.length) ui.toast({
         title: moved.length === 1 ? 'Publication date updated' : `${moved.length} publication dates updated`,
         tone: 'success',
@@ -237,14 +194,17 @@ window.jrcCalendarActions = (root, { refresh }) => {
           { date_only: '1', action: 'undo_date', token: result.undo }) }] : [],
       });
     } catch (error) {
-      finishMove?.(false);
-      ui.toast({ tone: 'error', title: 'Could not change the date', body: error.message });
-      if (!finishMove) return;
+      ui.toast({
+        tone: 'error',
+        title: fromDrag && targets.length > 1 ? 'Could not move the selection' : 'Could not change the date',
+        body: error.message,
+      });
+      if (!fromDrag) return;
     } finally {
-      if (finishMove) endPreview();
-      // Refresh after a rejected optimistic move too: filters may have changed
-      // and a lost response does not tell us whether the server saved the date.
-      if (finishMove) refreshDeferred = false;
+      if (fromDrag) {
+        endPreview();
+        refreshDeferred = false;
+      }
       busy = false;
     }
     await refresh();
@@ -349,89 +309,27 @@ window.jrcCalendarActions = (root, { refresh }) => {
     changeDate(dateTargets, { new_datetime: dateInput.value });
   });
 
-  function clearDropTarget() {
-    dropTarget?.classList.remove('cal-drop-active');
-    dropTarget = null;
-  }
-
-  function initDrag() {
-    if (!window.Sortable) return;
-    sortables = [...grid.querySelectorAll('.cal-drop')].map(cell => Sortable.create(cell, {
-      group: 'calendar',
-      draggable: '.calendar-output.is-draggable',
-      filter: '[data-output-menu]',
-      preventOnFilter: false,
-      delay: 600,
-      delayOnTouchOnly: true,
-      touchStartThreshold: 10,
-      animation: 150,
-      ghostClass: 'chip-ghost',
-      setData(dataTransfer, element) {
-        dataTransfer.setDragImage?.(element, 20, 12);
-        dataTransfer.setData('text/plain', '');
-      },
-      onChoose(event) {
-        // The hidden ghost leaves the source cell. Keep its row in place so the
-        // hour or day under the pointer does not change in the middle of the drag.
-        event.from.style.minHeight = `${event.from.getBoundingClientRect().height}px`;
-      },
-      onUnchoose(event) {
-        event.from.style.removeProperty('min-height');
-      },
-      onStart(event) {
-        dragged = true;
-        dragMarker = document.createComment('calendar drag origin');
-        event.item.after(dragMarker);
-        closeMenu();
-        document.body.classList.add('cal-dragging');
-      },
-      onMove(event) {
-        clearDropTarget();
-        if (busy || touchSelecting && lastPointerType === 'touch' && heldOutput !== event.dragged) return false;
-        if (!event.to.dataset.dropDate && !event.to.dataset.dropDatetime) return false;
-        dropTarget = event.to;
-        dropTarget.classList.add('cal-drop-active');
-        return true;
-      },
-      onEnd(event) {
-        clearDropTarget();
-        document.body.classList.remove('cal-dragging');
-        setTimeout(() => { dragged = false; }, 60);
-        const marker = dragMarker;
-        dragMarker = null;
-        const { dropDate, dropDatetime } = event.to.dataset;
-        function finishMove(saved) {
-          if (saved) marker?.remove();
-          else marker?.replaceWith(event.item);
-        }
-        if (busy || event.to === event.from || (!dropDate && !dropDatetime)) {
-          finishMove(false);
-          if (refreshDeferred && !previewActive) {
-            refreshDeferred = false;
-            refresh();
-          }
-          return;
-        }
-        const anchor = event.item;
-        const chosen = anchor.classList.contains('is-selected') ? selection.selected() : [anchor];
-        const targets = [anchor, ...chosen.filter(output => output.dataset.calendarOutput !== anchor.dataset.calendarOutput)];
-        const fields = targets.length > 1 ? {
-          action: 'shift_date',
-          anchor: anchor.dataset.calendarOutput,
-          source_date: anchor.dataset.outputDate.slice(0, 10),
-          new_date: dropDate || dropDatetime.slice(0, 10),
-        } : dropDate ? { new_date: dropDate } : { new_datetime: dropDatetime };
-        changeDate(targets, fields, finishMove);
-      },
-    }));
-  }
-
+  const drag = window.jrcCalendarDrag(grid, {
+    on, selection,
+    canStart: () => !busy,
+    onHold(output) {
+      if (!selectable(output)) return false;
+      touchSelecting = true;
+      selection.add(output);
+      return true;
+    },
+    onDrop: (targets, fields) => changeDate(targets, fields, true),
+    onCancel() {
+      if (refreshDeferred && !previewActive) {
+        refreshDeferred = false;
+        refresh();
+      }
+    },
+  });
   function beforeSwap() {
     closeMenu();
-    endPress();
+    drag.cancel();
     selection.clear();
-    sortables.forEach(sortable => sortable.destroy());
-    sortables = [];
   }
   on(root, 'htmx:beforeRequest', event => {
     if (event.detail.target === grid) readVersions.set(event.detail.xhr, readVersion);
@@ -439,14 +337,13 @@ window.jrcCalendarActions = (root, { refresh }) => {
   on(grid, 'htmx:beforeSwap', event => {
     const { target, shouldSwap, xhr } = event.detail;
     if (target !== grid || !shouldSwap) return;
-    if (dragMarker || previewActive || (readVersions.has(xhr) && readVersions.get(xhr) !== readVersion)) {
+    if (drag.active() || previewActive || (readVersions.has(xhr) && readVersions.get(xhr) !== readVersion)) {
       event.detail.shouldSwap = false;
-      if (dragMarker) refreshDeferred = true;
+      if (drag.active()) refreshDeferred = true;
       return;
     }
     beforeSwap();
   });
-  on(grid, 'htmx:afterSettle', event => { if (event.detail.target === grid && !sortables.length) initDrag(); });
   on(document.body, 'calendarRefresh', () => refresh());
   on(window, 'resize', () => closeMenu());
   on(mobile, 'change', selection.clear);
@@ -455,13 +352,9 @@ window.jrcCalendarActions = (root, { refresh }) => {
     const { left, top } = menuSource.getBoundingClientRect();
     if (left !== menuAnchor.left || top !== menuAnchor.top) closeMenu();
   }, { capture: true });
-  initDrag();
   return () => {
     toolbarSize.disconnect();
     beforeSwap();
     listeners.abort();
-    clearDropTarget();
-    dragMarker?.remove();
-    document.body.classList.remove('cal-dragging');
   };
 };

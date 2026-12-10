@@ -85,6 +85,61 @@ a.calendar-today:hover, .calendar-today:focus-visible { border-color: var(--acce
     .calendar-output--day .calendar-output-summary { flex: 1; }
 }
 .calendar-output.is-selected { outline: 2px solid var(--primary); outline-offset: 1px; }
+.calendar-output.is-draggable { cursor: grab; -webkit-touch-callout: none; user-select: none; }
+.calendar-output.is-draggable .calendar-output-link { cursor: inherit; }
+.cal-dragging, .cal-dragging .calendar-output.is-draggable { cursor: grabbing; }
+.cal-dragging .cal-add-btn, .cal-dragging .calendar-agenda-heading .calendar-slot-add { visibility: hidden; }
+.calendar-drag-origin { filter: grayscale(1); opacity: .4; }
+.cal-drop.cal-drop-active {
+    position: relative;
+    background: var(--primary-soft);
+    box-shadow: inset 0 0 0 2px var(--primary);
+}
+.calendar-drop-preview,
+.calendar-drag-count {
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 18px;
+    padding: 1px 6px;
+}
+.calendar-drop-preview {
+    position: absolute;
+    inset: auto 4px 4px auto;
+    max-width: calc(100% - 8px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background: var(--primary);
+    color: var(--accent-text);
+    pointer-events: none;
+}
+.calendar-drag-preview {
+    position: fixed;
+    z-index: 90;
+    top: 0;
+    left: 0;
+    max-width: calc(100vw - 24px);
+    pointer-events: none;
+}
+.calendar-drag-stack { position: relative; padding: 0 8px 8px 0; }
+.calendar-drag-stack .calendar-output {
+    position: absolute;
+    inset: 8px 0 0 8px;
+    box-shadow: 0 0 0 1px #fff, 0 3px 8px #29252433;
+    margin: 0;
+    overflow: hidden;
+}
+.calendar-drag-stack .calendar-output:nth-last-of-type(2) { inset: 4px 4px 4px 4px; }
+.calendar-drag-stack .calendar-output:last-of-type { position: relative; inset: auto; }
+.calendar-drag-count {
+    display: block;
+    width: fit-content;
+    max-width: 100%;
+    margin-top: 6px;
+    background: #292524;
+    color: white;
+}
 .calendar-output-menu-button { flex: none; display: grid; place-items: center; width: 23px; min-height: 26px; border-radius: 5px; color: inherit; cursor: pointer; font-size: 16px; line-height: 1; }
 .calendar-output--month .calendar-output-menu-button,
 .calendar-output--week .calendar-output-menu-button { width: 18px; }
