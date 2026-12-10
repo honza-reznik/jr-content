@@ -1,6 +1,26 @@
 <section class="channel-formats" id="formats-{{ channel.account.pk }}" data-channel-formats>
-    <p class="format-status" role="status" data-format-status aria-live="polite"></p>
     <p class="format-intro">The first format is the default for new outputs. Removing a format keeps existing outputs.</p>
-    <a class="format-reload" href="{% url 'jrc_channels:channel_settings' workspace_id=workspace.id account_id=channel.account.pk tab='formats' %}" data-format-reload hidden>Reload formats</a>
     {% include "jrc_channels/format_fields.html" %}
+    <div class="format-feedback">
+        <p class="format-status" role="status" data-format-status aria-live="polite"></p>
+        <a class="format-reload" href="{% url 'jrc_channels:channel_settings' workspace_id=workspace.id account_id=channel.account.pk tab='formats' %}" data-format-reload hidden>Reload formats</a>
+    </div>
+    <template data-format-draft-template>
+        <form method="post" action="{% url 'jrc_channels:formats' workspace_id=workspace.id account_id=channel.account.pk %}" class="format-row" data-format-draft>
+            {% csrf_token %}
+            <input type="hidden" name="revision">
+            <div class="format-identity">
+                <input class="format-name-input" name="name" aria-label="New format name" placeholder="Format name" maxlength="100" autocomplete="off" required>
+                <div class="format-meta">Custom</div>
+            </div>
+            <select class="format-type" name="allows_images" aria-label="Content type for the new format">
+                <option value="0">Video</option>
+                <option value="1">Video + images</option>
+            </select>
+            <div class="format-actions format-draft-actions">
+                <button class="profile-button primary" type="submit" name="action" value="add_custom">Add</button>
+                <button class="profile-button" type="button" data-format-cancel>Cancel</button>
+            </div>
+        </form>
+    </template>
 </section>

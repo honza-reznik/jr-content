@@ -239,6 +239,18 @@ def test_upstream_oauth_account_cannot_be_changed_via_manual_profile(editor, wor
     assert editor.post(url(workspace, "edit", account), {"name": "Changed"}).status_code == 404
 
 
+def test_sidebar_only_links_to_settings_for_channels_with_profiles(editor, workspace):
+    upstream = SocialAccount.objects.create(
+        workspace=workspace, platform="instagram", account_name="OAuth", account_platform_id="oauth"
+    )
+    manual = create_manual_channel(workspace, "instagram", "Manual")
+    response = editor.get(reverse("calendar:calendar", kwargs={"workspace_id": workspace.pk}))
+    assert response.status_code == 200
+    assert b"View OAuth content" in response.content
+    assert url(workspace, "channel_settings_default", upstream).encode() not in response.content
+    assert url(workspace, "channel_settings_default", manual).encode() in response.content
+
+
 def test_names_are_escaped(editor, workspace):
     create_manual_channel(workspace, "custom", '<script>alert("test")</script>')
     response = editor.get(url(workspace))

@@ -3,18 +3,34 @@
     scroll-margin-top: 16px;
 }
 
+.format-feedback {
+    position: sticky;
+    z-index: 2;
+    bottom: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 12px;
+    pointer-events: none;
+}
+
+.format-feedback:has(.format-status:not(:empty)) {
+    margin-top: 12px;
+    padding: 8px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface-0);
+}
+
 .format-status {
-    min-width: 0;
-    margin-left: auto;
     font-size: 13px;
     font-weight: 500;
-    text-align: right;
     color: var(--text-secondary);
 }
 
 .format-status[data-state="saved"] { color: #047857; }
 .format-status[data-state="error"] { color: #b91c1c; }
-.format-reload { display: inline-block; margin-bottom: 12px; color: var(--primary-text); text-decoration: underline; }
+.format-reload { display: inline-flex; align-items: center; min-height: 44px; color: var(--primary-text); text-decoration: underline; pointer-events: auto; }
 .format-reload[hidden] { display: none; }
 
 .format-intro { margin: 0 0 12px; font-size: 13px; }
@@ -29,14 +45,13 @@
 
 .format-row, .format-list-head {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(137px, .55fr) auto;
+    grid-template-columns: minmax(0, 1fr) minmax(137px, .55fr) 176px;
     align-items: center;
     gap: 12px;
     padding: 8px 12px;
 }
 
 .format-list-head {
-    grid-template-columns: minmax(0, 1fr) minmax(137px, .55fr) 176px;
     background: var(--surface-1, #fafaf9);
     color: var(--text-secondary);
     font-size: 12px;
@@ -112,29 +127,18 @@
 .format-remove:not(:disabled):hover { color: #b91c1c; }
 .format-icon-button:disabled { opacity: .32; cursor: default; }
 .format-additions { margin-top: 12px; }
-.format-add-form {
-    display: grid;
-    grid-template-columns: minmax(180px, 280px) minmax(0, 1fr);
-    align-items: end;
-    gap: 12px;
-}
-.format-add-select-label, .format-custom-fields > label { min-width:0; font-size:14px; font-weight:600; }
-.format-add-select-label > select, .format-custom-fields > label > :is(input,select) { display:block; margin-top:6px; font-weight:400; }
-.format-custom-fields { display:grid; grid-template-columns:minmax(0,1fr) minmax(130px,.7fr) auto; align-items:end; gap:8px; min-width:0; }
-.format-custom-fields[hidden] { display:none; }
-.format-custom-fields > button { white-space:nowrap; }
+.format-add-form { max-width: 280px; }
+.format-draft-actions { gap: 4px; }
+.format-draft-actions .profile-button { padding-inline: 12px; }
 
 @media (max-width: 700px) {
     .format-list-head { display: none; }
-    .format-row { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; padding: 8px; }
+    .format-row { grid-template-columns: minmax(0, 1fr) 160px; gap: 4px 8px; padding: 8px; }
     .format-row:first-of-type { border-top: 0; }
     .format-identity { grid-column: 1 / -1; }
     .format-row .format-type { padding-left: 6px; font-size: 13px; }
     .format-row .format-type > .jrc-select-trigger { padding-inline: 8px; gap: 4px; }
     .format-row .format-icon-button { min-width: 40px; }
-    .format-add-form { grid-template-columns:minmax(0,1fr); }
-    .format-custom-fields { grid-template-columns:minmax(0,1fr); align-items:start; }
-    .format-custom-fields > button { justify-self:start; }
 }
 
 @media (max-width: 380px) {

@@ -37,7 +37,7 @@
     for (const formats of document.querySelectorAll("[data-channel-formats]")) {
         const status = formats.querySelector("[data-format-status]");
         const reload = formats.querySelector("[data-format-reload]");
-        const summary = formats.querySelector("summary");
+        const draftTemplate = formats.querySelector("[data-format-draft-template]");
         let fields = formats.querySelector("[data-format-fields]");
         let pending = null;
         let pendingName = null;
@@ -52,9 +52,26 @@
         }
 
         function replaceFields(replacement, action) {
+            const draft = fields.querySelector("[data-format-draft]");
+            if (draft && action !== "add_custom") {
+                draft.elements.revision.value = replacement.querySelector('[name="revision"]').value;
+                replacement.querySelector("[data-format-list]").append(draft);
+            }
             fields.replaceWith(replacement);
             fields = replacement;
             window.jrcUI.refresh(fields);
+        }
+
+        function openDraft() {
+            let draft = fields.querySelector("[data-format-draft]");
+            if (!draft) {
+                draft = draftTemplate.content.firstElementChild.cloneNode(true);
+                draft.elements.revision.value = fields.querySelector('[name="revision"]').value;
+                fields.querySelector("[data-format-list]").append(draft);
+                window.jrcUI.refresh(draft);
+            }
+            // The dropdown restores focus to its trigger after dispatching change.
+            queueMicrotask(() => draft.elements.name.focus());
         }
 
         function updateName(replacement, input) {
@@ -142,10 +159,9 @@
                 if (restoreFocus && (document.activeElement === document.body || !document.activeElement)) {
                     const format = data.get("format");
                     const row = format && fields.querySelector('[data-format-row="' + CSS.escape(format) + '"]');
-                    const next = action === "add_custom" ? fields.querySelector('[data-format-focus="add"]')
-                        : (row || fields).querySelector('[data-format-focus="' + action + '"]:not(:disabled)');
+                    const next = (row || fields).querySelector('[data-format-focus="' + action + '"]:not(:disabled)');
                     focusControl(control?.isConnected && !control.hidden ? control
-                        : next || row?.querySelector("select") || summary);
+                        : next || row?.querySelector("select") || fields.querySelector('[data-format-focus="add"]'));
                 }
             }
         }
@@ -203,10 +219,7 @@
                 const rename = input ? saveName(input, false) : true;
                 const saved = await (pending || rename);
                 const unsaved = openName();
-                if (!saved && unsaved) {
-                    formats.open = true;
-                    focusControl(unsaved);
-                }
+                if (!saved && unsaved) focusControl(unsaved);
                 return saved;
             },
         });
@@ -220,6 +233,12 @@
             location.reload();
         });
         formats.addEventListener("click", async event => {
+            const cancel = event.target.closest("[data-format-cancel]");
+            if (cancel) {
+                cancel.form.remove();
+                focusControl(fields.querySelector('[data-format-focus="add"]'));
+                return;
+            }
             const button = event.target.closest("[data-format-rename]");
             if (!button || fields.disabled || !reload.hidden) return;
             const previous = openName();
@@ -248,13 +267,10 @@
         formats.addEventListener("change", event => {
             const select = event.target;
             if (select.matches("[data-format-add-built-in]")) {
-                const custom = select.value === "__custom__";
-                const customFields = select.form.querySelector("[data-format-custom-fields]");
-                customFields.hidden = !custom;
-                customFields.querySelectorAll("input,select,button").forEach(control => { control.disabled = !custom; });
-                customFields.querySelector('[name="name"]').required = custom;
-                if (custom) customFields.querySelector('[name="name"]').focus();
-                else if (select.value) saveAction(select.form, "add", select);
+                if (select.value === "__custom__") {
+                    resetSelect(select);
+                    if (!fields.disabled && reload.hidden) openDraft();
+                } else if (select.value) saveAction(select.form, "add", select);
             } else if (select.matches('[data-format-row] select[name="allows_images"]')) {
                 saveAction(select.form, "images", select);
             }

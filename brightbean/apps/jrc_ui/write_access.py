@@ -203,6 +203,8 @@ DELEGATED_WRITES = {
 # analytics), but no form/body mutation. An unsafe method gets 405 (the view only
 # reads); an endpoint in none of the three registries gets 403.
 READ_VIEWS = {
+    "jrc_channels:channel_settings",
+    "jrc_channels:channel_settings_default",
     "jrc_texts:caption_versions",
     "members:list",
     "members:legacy_list",
