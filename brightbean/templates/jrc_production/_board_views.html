@@ -25,10 +25,13 @@
       <button type="button" data-property-save="me" data-view-id="{{ preset.pk }}" data-properties="{{ preset.properties|join:' ' }}">Save for me</button>
       {% if can_share_board_view %}<button type="button" data-property-save="all" data-view-id="{{ preset.pk }}" data-preset-scope="{{ scope|lower }}" data-properties="{{ preset.properties|join:' ' }}">Save for all</button>{% endif %}
       <button type="button" data-property-save="new" data-view-id="{{ preset.pk }}" data-properties="{{ preset.properties|join:' ' }}">Save as new view</button>
+      {% if preset.owner_id == user.pk or can_share_board_view %}
       <hr>
+      <button type="button" data-view-action="update" data-view-id="{{ preset.pk }}">Save current settings</button>
       <button type="button" data-view-action="rename" data-view-id="{{ preset.pk }}" data-view-name="{{ preset.name }}">Rename</button>
       {% if default_preset.pk == preset.pk %}<button type="button" data-view-action="default" data-view-id="{{ preset.pk }}" data-enabled="0">Remove {% if not preset.owner_id %}shared {% endif %}default</button>{% else %}<button type="button" data-view-action="default" data-view-id="{{ preset.pk }}" data-enabled="1">Set as {% if not preset.owner_id %}shared {% endif %}default</button>{% endif %}
       <button type="button" data-view-action="delete" data-view-id="{{ preset.pk }}">Delete view</button>
+      {% endif %}
     </div></details>
     </span>
     {% endwith %}

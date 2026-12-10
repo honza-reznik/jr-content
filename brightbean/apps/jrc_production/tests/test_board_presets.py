@@ -64,6 +64,7 @@ def test_shared_view_management_for_team_and_client_and_read_only_for_viewer(wor
     assert b'data-preset-scope="shared"' in client.get(BOARD, {"client": workspace.pk}).content
     assert b"data-preset-properties" in owner_page
     assert b'data-view-action="rename" data-view-id=' in owner_page
+    assert f'data-view-action="update" data-view-id="{shared.pk}"'.encode() in owner_page
     assert b'aria-label="View options"' not in owner_page
     assert change(editor, shared, "rename", name="Renewed").status_code == 200
     assert change(owner, shared, "update", properties="thumbnail,channels").status_code == 200
@@ -74,12 +75,17 @@ def test_shared_view_management_for_team_and_client_and_read_only_for_viewer(wor
     assert b"Save as new view" in page.content
     assert b"Save for all" not in page.content
     assert b"Everyone in this client" not in page.content
+    assert f'data-view-action="update" data-view-id="{shared.pk}"'.encode() not in page.content
+    assert f'data-view-action="rename" data-view-id="{shared.pk}"'.encode() not in page.content
+    assert f'data-view-action="delete" data-view-id="{shared.pk}"'.encode() not in page.content
     assert b'aria-label="View options"' not in page.content
     assert change(viewer, shared, "create", scope="shared").status_code == 403
     for action in ("rename", "update", "default", "delete"):
         assert change(viewer, shared, action).status_code == 403
     personal = create_preset(viewer, workspace, "Mine", "personal")
     assert personal.owner_id == viewer_user.pk
+    viewer_page = viewer.get(BOARD)
+    assert f'data-view-action="update" data-view-id="{personal.pk}"'.encode() in viewer_page.content
     assert change(viewer, personal, "rename", name="My view").status_code == 200
     assert change(viewer, personal, "update", properties="author").status_code == 200
     assert change(viewer, personal, "default", enabled="1").status_code == 200
