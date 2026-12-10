@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 from html.parser import HTMLParser
 from unittest.mock import patch
@@ -12,6 +13,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import User
+from apps.approvals.models import PostComment
 from apps.calendar.drag import date_revision
 from apps.calendar.models import QueueEntry
 from apps.calendar.services import create_default_queue_and_slots
@@ -1451,3 +1453,239 @@ def test_client_cannot_grant_admin_cross_workspace_or_post_without_csrf(organiza
     assert client.post(url, data, HTTP_X_CSRFTOKEN=token).status_code == 302
     assert member.workspace_memberships.get().workspace_role == "editor"
     assert not Invitation.objects.filter(email="forbidden@test.invalid").exists()
+
+
+def role_change(page, person, role):
+    row = next(row for row in page.context["rows"] + page.context["unassigned"] if row["member"].user_id == person.pk)
+    return {
+        "member": str(row["member"].pk),
+        "role": role,
+        "revision": row["revision"],
+        "org_only": bool(page.context["workspace"] and row["org_only"]),
+    }
+
+
+def batch_roles(client, page, *changes):
+    return client.post(
+        page.request["PATH_INFO"],
+        {
+            "action": "save_roles",
+            "organization_id": page.context["organization"].pk,
+            "changes": json.dumps(changes),
+        },
+        HTTP_ACCEPT="application/json",
+    )
+
+
+def test_workspace_users_bulk_update_rejects_stale_rows_without_partial_writes(organization, workspace):
+    admin = user("admin", organization, org_role="admin")
+    first = user("first", organization, workspace)
+    second = user("second", organization, workspace)
+    first_ws, second_ws = first.workspace_memberships.get(), second.workspace_memberships.get()
+    first_window, second_window = browser(admin), browser(admin)
+    url = users_url(workspace)
+    stale_page, fresh_page = first_window.get(url), second_window.get(url)
+
+    response = batch_roles(second_window, fresh_page, role_change(fresh_page, second, "client"))
+    assert response.status_code == 200 and response.json()["saved"]
+    response = batch_roles(
+        first_window,
+        stale_page,
+        role_change(stale_page, first, "editor"),
+        role_change(stale_page, second, "contributor"),
+    )
+    assert response.status_code == 409
+    assert "another window" in response.json()["error"]
+    first_ws.refresh_from_db()
+    second_ws.refresh_from_db()
+    assert (first_ws.workspace_role, second_ws.workspace_role) == ("viewer", "client")
+    assert PermissionChange.objects.filter(action="workspace_role_changed", workspace=workspace).count() == 1
+
+    fresh_page = first_window.get(url)
+    assert (
+        batch_roles(
+            first_window,
+            fresh_page,
+            role_change(fresh_page, first, "editor"),
+            role_change(fresh_page, second, "contributor"),
+        ).status_code
+        == 200
+    )
+    first_ws.refresh_from_db()
+    second_ws.refresh_from_db()
+    assert (first_ws.workspace_role, second_ws.workspace_role) == ("editor", "contributor")
+
+
+def test_bulk_workspace_roles_allow_owner_handoff_but_keep_last_owner(organization, workspace):
+    actor = browser(user("org-owner", organization, org_role="owner"))
+    current = user("current", organization, workspace, "owner")
+    successor = user("successor", organization, workspace)
+    page = actor.get(users_url(workspace))
+    assert batch_roles(actor, page, role_change(page, current, "viewer")).status_code == 422
+    assert (
+        batch_roles(
+            actor, page, role_change(page, current, "viewer"), role_change(page, successor, "owner")
+        ).status_code
+        == 200
+    )
+    assert current.workspace_memberships.get().workspace_role == "viewer"
+    assert successor.workspace_memberships.get().workspace_role == "owner"
+
+
+def test_bulk_workspace_roles_do_not_replace_an_assignment_added_in_another_tab(organization, workspace):
+    actor = browser(user("org-owner", organization, org_role="owner"))
+    person = user("unassigned", organization)
+    page = actor.get(users_url(workspace))
+    change = role_change(page, person, "contributor")
+    assert change["org_only"]
+    WorkspaceMembership.objects.create(user=person, workspace=workspace, workspace_role="editor")
+    assert batch_roles(actor, page, change).status_code == 409
+    assert person.workspace_memberships.get().workspace_role == "editor"
+
+
+def test_organization_bulk_roles_use_hierarchy_and_reject_stale_rows(organization):
+    owner = user("owner", organization, org_role="owner")
+    admin = user("admin", organization, org_role="admin")
+    first = user("first", organization)
+    second = user("second", organization)
+    client = browser(owner)
+    admin_client = browser(admin)
+    url = reverse("members:organization_users")
+    page = client.get(url)
+    old_page = client.get(url)
+    assert (
+        batch_roles(client, page, role_change(page, first, "admin"), role_change(page, second, "admin")).status_code
+        == 200
+    )
+    assert first.org_memberships.get().org_role == second.org_memberships.get().org_role == "admin"
+    assert batch_roles(client, old_page, role_change(old_page, first, "admin")).status_code == 409
+    admin_page = admin_client.get(url)
+    response = batch_roles(
+        admin_client, admin_page, role_change(admin_page, first, "member"), role_change(admin_page, owner, "member")
+    )
+    assert response.status_code == 422
+    assert first.org_memberships.get().org_role == "admin"
+    assert owner.org_memberships.get().org_role == "owner"
+
+
+@pytest.mark.parametrize(
+    ("org_role", "role", "workspace_status", "org_status"),
+    [
+        ("owner", "viewer", 200, 200),
+        ("admin", "viewer", 200, 200),
+        ("member", "manager", 403, 403),
+        ("member", "client", 200, 403),
+        ("member", "viewer", 403, 403),
+    ],
+)
+def test_settings_users_navigation_and_scope(organization, workspace, org_role, role, workspace_status, org_status):
+    person = user("actor", organization, workspace, role, org_role=org_role)
+    other = Workspace.objects.create(organization=organization, name="Other private workspace")
+    other_member = user("private-person", organization, other)
+    client = browser(person)
+    workspace_url = users_url(workspace)
+    org_url = reverse("members:organization_users")
+    page = client.get(workspace_url)
+    assert page.status_code == workspace_status
+    assert client.get(org_url).status_code == org_status
+    if workspace_status == 200:
+        assert b'aria-current="page"' in page.content
+        assert b"Save role" not in page.content
+        assert page.content.count(b'form="user-roles" disabled') == 1
+        legacy = client.get(reverse("members:legacy_workspace_users", args=[workspace.pk]))
+        assert (legacy.status_code, legacy.url) == (302, workspace_url)
+    if org_role == "member" and role == "client":
+        assert client.get(users_url(other)).status_code == 404
+        assert other_member.email.encode() not in page.content
+        assert other.name.encode() not in page.content
+        assert b'name="action" value="delete"' not in page.content
+        assert workspace_url.encode() in client.get(reverse("accounts:settings")).content
+    if org_status == 200:
+        assert client.get(reverse("members:legacy_organization_users")).url == org_url
+        assert client.get(reverse("members:legacy_list")).url == workspace_url
+
+
+def test_client_bulk_roles_do_not_partly_save_for_a_protected_target(organization, workspace):
+    scoped_client = browser(user("client", organization, workspace, "client"))
+    other_client = browser(user("owner", organization, org_role="owner"))
+    member = user("member", organization, workspace)
+    manager = user("manager", organization, workspace, "manager")
+    page = scoped_client.get(users_url(workspace))
+    assert (
+        batch_roles(
+            scoped_client, page, role_change(page, member, "contributor"), role_change(page, manager, "viewer")
+        ).status_code
+        == 403
+    )
+    assert member.workspace_memberships.get().workspace_role == "viewer"
+    page = scoped_client.get(users_url(workspace))
+    assert batch_roles(scoped_client, page, role_change(page, member, "contributor")).status_code == 200
+    assert member.workspace_memberships.get().workspace_role == "contributor"
+    assert other_client.get(users_url(workspace)).status_code == 200
+
+
+def test_organization_users_removal_preserves_other_memberships_and_authored_content(organization, workspace):
+    actor = browser(user("owner", organization, org_role="owner"))
+    person = user("author", organization, workspace, "editor")
+    membership = person.org_memberships.get()
+    other = Workspace.objects.create(organization=organization, name="Other studio")
+    archived = Workspace.objects.create(organization=organization, name="Archive studio", is_archived=True)
+    foreign = Organization.objects.create(name="Foreign org")
+    foreign_ws = Workspace.objects.create(organization=foreign, name="Foreign workspace")
+    OrgMembership.objects.create(organization=foreign, user=person)
+    for item in (other, archived, foreign_ws):
+        WorkspaceMembership.objects.create(workspace=item, user=person, workspace_role="editor")
+    content = Post.objects.create(workspace=workspace, author=person, title="Retained content")
+    comment = PostComment.objects.create(post=content, author=person, body="Retained comment")
+    url = reverse("members:organization_users")
+    page = actor.get(url)
+    row = next(row for row in page.context["rows"] if row["member"].pk == membership.pk)
+    assert row["workspaces"] == [workspace, other, archived]
+    assert [item for _, item in row["removable_assignments"]] == [workspace, other]
+    assert foreign_ws.name.encode() not in page.content
+
+    data = {"organization_id": organization.pk}
+    response = actor.post(
+        url,
+        {**data, "action": "remove_workspace", "assignment": person.workspace_memberships.get(workspace=workspace).pk},
+    )
+    assert response.status_code == 302
+    assert OrgMembership.objects.filter(pk=membership.pk).exists()
+    assert set(person.workspace_memberships.values_list("workspace_id", flat=True)) == {
+        other.pk,
+        archived.pk,
+        foreign_ws.pk,
+    }
+
+    deletion = {**data, "action": "delete", "member": membership.pk, "revision": row["removal_revision"]}
+    assert actor.post(url, deletion).status_code == 422
+    page = actor.get(url)
+    row = next(row for row in page.context["rows"] if row["member"].pk == membership.pk)
+    assert actor.post(url, {**deletion, "revision": row["removal_revision"]}).status_code == 302
+    assert list(person.org_memberships.values_list("organization_id", flat=True)) == [foreign.pk]
+    assert list(person.workspace_memberships.values_list("workspace_id", flat=True)) == [foreign_ws.pk]
+    assert Post.objects.filter(pk=content.pk, author=person).exists()
+    assert PostComment.objects.filter(pk=comment.pk, author=person).exists()
+
+
+def test_admin_cannot_delete_an_organization_owner_even_with_another_owner_present(organization, workspace):
+    owner = user("owner", organization, org_role="owner")
+    second_owner = user("second-owner", organization, org_role="owner")
+    admin = user("admin", organization, org_role="admin")
+    owner_row = owner.org_memberships.get()
+    owner_client = browser(second_owner)
+    admin_client = browser(admin)
+    url = reverse("members:organization_users")
+    row = next(row for row in owner_client.get(url).context["rows"] if row["member"].pk == owner_row.pk)
+    assert not next(row for row in admin_client.get(url).context["rows"] if row["member"].pk == owner_row.pk)[
+        "can_manage_org_user"
+    ]
+    data = {
+        "organization_id": organization.pk,
+        "action": "delete",
+        "member": owner_row.pk,
+        "revision": row["removal_revision"],
+    }
+    assert admin_client.post(url, data).status_code == 403
+    assert admin_client.post(reverse("members:remove", args=[owner_row.pk]), data).status_code == 403
+    assert OrgMembership.objects.filter(pk=owner_row.pk).exists()

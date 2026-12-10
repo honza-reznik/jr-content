@@ -1,11 +1,14 @@
 """Permission management for the organization and its individual workspaces."""
 
-from uuid import uuid4
+import json
+from uuid import UUID, uuid4
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
+from django.http import Http404
 from django.shortcuts import get_object_or_404
+from django.utils.crypto import salted_hmac
 
 from apps.organizations.models import Organization
 from apps.workspaces.models import Workspace
@@ -264,17 +267,116 @@ def delete_user_account(user):
 
 @transaction.atomic
 def change_workspace_member(workspace, actor, membership_id, *, remove=False, new_role="", org_only=False):
-    from .services import update_member_org_role
-
     organization = lock_organization(workspace.organization_id)
     workspace = get_object_or_404(Workspace, pk=workspace.pk, organization=organization)
     manager = workspace_manager(actor, workspace, "remove_workspace_users" if remove else "change_workspace_roles")
+    _change_workspace_member(workspace, manager, membership_id, remove=remove, new_role=new_role, org_only=org_only)
+
+
+class RoleChangeConflictError(ValidationError):
+    def __init__(self):
+        super().__init__("User roles changed in another window. Review the current roles and try again.")
+
+
+@transaction.atomic
+def remove_workspace_assignment(organization, actor, assignment_id):
+    organization = lock_organization(organization.pk)
+    if not org_admin(actor, organization.pk):
+        raise PermissionDenied
+    assignment = get_object_or_404(
+        WorkspaceMembership.objects.select_related("workspace"), pk=assignment_id, workspace__organization=organization
+    )
+    if OrgMembership.objects.filter(
+        organization=organization, user_id=assignment.user_id, org_role__in=FULL_ACCESS_ORG_ROLES
+    ).exists():
+        raise ValidationError("This user has access through their organization role.")
+    manager = workspace_manager(actor, assignment.workspace, "remove_workspace_users")
+    _change_workspace_member(assignment.workspace, manager, assignment.pk, remove=True)
+
+
+def member_role_revision(org_member, workspace=None, target=None):
+    state = (
+        str(org_member.pk) if org_member else "",
+        org_member.org_role if org_member else "",
+        str(workspace.pk) if workspace else "",
+        str(target.pk) if target else "",
+        target.workspace_role if target else "",
+        str(target.custom_role_id) if target else "",
+    )
+    return salted_hmac("members.user-role", json.dumps(state), algorithm="sha256").hexdigest()
+
+
+def _read_role_changes(payload):
+    try:
+        changes = json.loads(payload)
+        if not isinstance(changes, list):
+            raise ValueError
+        seen = set()
+        result = []
+        for item in changes:
+            member_id = UUID(item["member"])
+            role, revision, org_only = item["role"], item["revision"], item["org_only"]
+            if (
+                member_id in seen
+                or not isinstance(role, str)
+                or not 1 <= len(role) <= 36
+                or not isinstance(revision, str)
+                or not isinstance(org_only, bool)
+            ):
+                raise ValueError
+            seen.add(member_id)
+            result.append((member_id, role, revision, org_only))
+        return result
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise ValidationError("Choose valid user roles.") from exc
+
+
+@transaction.atomic
+def save_user_roles(organization, actor, payload, *, workspace=None):
+    """Apply the submitted changes under the same lock as the single-member actions."""
+    from .services import update_member_org_role
+
+    changes = _read_role_changes(payload)
+    organization = lock_organization(organization.pk)
+    if workspace is None:
+        if not org_admin(actor, organization.pk):
+            raise PermissionDenied
+        memberships = OrgMembership.objects.filter(organization=organization).in_bulk(
+            [member_id for member_id, _, _, _ in changes]
+        )
+        for member_id, role, revision, _ in changes:
+            target = memberships.get(member_id)
+            if target is None or revision != member_role_revision(target):
+                raise RoleChangeConflictError
+            if target.user_id == actor.pk:
+                raise PermissionDenied("You cannot change your own role.")
+            update_member_org_role(organization, target, role, caller=actor)
+        return
+
+    workspace = get_object_or_404(Workspace, pk=workspace.pk, organization=organization)
+    manager = workspace_manager(actor, workspace, "change_workspace_roles")
+    # Assign new owners first so an ownership handoff can be saved on a single page.
+    for member_id, role, revision, org_only in sorted(changes, key=lambda change: change[1] != "owner"):
+        try:
+            _change_workspace_member(workspace, manager, member_id, new_role=role, org_only=org_only, revision=revision)
+        except Http404 as exc:
+            raise RoleChangeConflictError from exc
+
+
+def _change_workspace_member(
+    workspace, manager, membership_id, *, remove=False, new_role="", org_only=False, revision=None
+):
+    from .services import update_member_org_role
+
+    organization, actor = workspace.organization, manager.user
     org_members = OrgMembership.objects.filter(organization=organization).select_related("user")
     if org_only:
         if not manager.is_org_access or remove:
             raise PermissionDenied
         org_target = get_object_or_404(org_members, pk=membership_id)
         if WorkspaceMembership.objects.filter(workspace=workspace, user=org_target.user).exists():
+            if revision is not None:
+                raise RoleChangeConflictError
             raise ValidationError("This user already has a role in this workspace.")
         target = WorkspaceMembership(workspace=workspace, user=org_target.user)
     else:
@@ -282,6 +384,8 @@ def change_workspace_member(workspace, actor, membership_id, *, remove=False, ne
             WorkspaceMembership.objects.select_related("user", "custom_role"), pk=membership_id, workspace=workspace
         )
         org_target = org_members.filter(user_id=target.user_id).first()
+    if revision is not None and revision != member_role_revision(org_target, workspace, None if org_only else target):
+        raise RoleChangeConflictError
     has_org_access = org_target and org_target.org_role in FULL_ACCESS_ORG_ROLES
     admins = {target.user_id} if has_org_access else set()
     if protected_target(target, manager, admins):

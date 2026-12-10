@@ -1,0 +1,190 @@
+.users-page {
+  gap: 16px;
+  padding-top: 0;
+}
+
+.users-page h1 {
+  font-size: 20px;
+}
+
+.users-page > header > .permission-links {
+  flex: 0 1 auto;
+  margin-left: 0;
+}
+
+.users-page .permission-button,
+.users-page select {
+  min-height: 40px;
+}
+
+.users-page .permission-button {
+  border-radius: 9999px;
+  font-weight: 500;
+}
+
+.users-page .permission-button:disabled {
+  cursor: default;
+  opacity: .5;
+}
+
+.users-page select {
+  border-color: var(--border);
+  background-color: var(--surface-0);
+}
+
+.users-page .permission-links [aria-current="page"] {
+  border-color: var(--primary-text);
+  background-color: color-mix(in srgb, var(--primary) 12%, var(--surface-0));
+  color: var(--primary-text);
+}
+
+.users-list {
+  border-color: var(--border);
+  background-color: var(--surface-0);
+}
+
+.users-page .permission-users th {
+  white-space: nowrap;
+  background: var(--neutral-50);
+}
+
+.users-page .permission-users th,
+.users-page .permission-users td {
+  padding: 10px 14px;
+  border-color: var(--border);
+}
+
+.users-page .permission-users tr:last-child td {
+  border-bottom: 0;
+}
+
+.users-identity {
+  width: 38%;
+  overflow-wrap: anywhere;
+}
+
+.users-role {
+  width: 16%;
+  overflow-wrap: anywhere;
+}
+
+.users-role select,
+.users-role .jrc-select {
+  width: min(100%, 11rem);
+}
+
+.users-scope {
+  width: 18%;
+  overflow-wrap: anywhere;
+}
+
+.users-workspaces {
+  display: grid;
+  gap: 2px;
+}
+
+.users-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.users-page .permission-users th:last-child {
+  text-align: right;
+}
+
+.users-actions .permission-button {
+  white-space: nowrap;
+}
+
+.users-actions form + form {
+  margin-top: 0;
+}
+
+.users-mobile-label {
+  display: none;
+}
+
+.users-page button[form="user-roles"] {
+  min-width: 90px;
+}
+
+.users-page .users-dialog {
+  width: min(480px, calc(100vw - 32px));
+}
+
+.users-removal-scopes {
+  list-style: disc;
+  padding-inline-start: 20px;
+  margin: 8px 0;
+}
+
+.users-workspace-choice {
+  display: grid;
+  gap: 4px;
+  margin-top: 12px;
+}
+
+@media (max-width: 1000px) {
+  .users-page .permission-users,
+  .users-page .permission-users tbody,
+  .users-page .permission-users tr,
+  .users-page .permission-users td {
+    display: block;
+    width: auto;
+  }
+
+  .users-page .permission-users thead {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+
+  .users-page .users-list {
+    overflow: visible;
+    border: 0;
+    background: transparent;
+  }
+
+  .users-page .permission-users tbody {
+    display: grid;
+    gap: 12px;
+  }
+
+  .users-page .permission-users tr {
+    min-width: 0;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--surface-0);
+  }
+
+  .users-page .permission-users td {
+    padding: 0;
+    border: 0;
+  }
+
+  .users-page .permission-users td + td {
+    margin-top: 10px;
+  }
+
+  .users-page .permission-users .users-action-cell:not(:has(form)) {
+    display: none;
+  }
+
+  .users-mobile-label {
+    display: block;
+    margin-bottom: 3px;
+    color: var(--text-secondary);
+    font-size: 13px;
+  }
+
+  .users-actions {
+    justify-content: flex-start;
+  }
+
+  .users-page .permission-button,
+  .users-page .jrc-select-trigger {
+    min-height: 44px;
+  }
+}

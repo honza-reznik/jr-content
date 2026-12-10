@@ -55,7 +55,7 @@ urlpatterns = [
     # Workspaces, Team Members in the settings sidebar.
     path("organizations/api-keys/", include("apps.api_keys.urls")),
     path("workspaces/", include("apps.workspaces.urls")),
-    path("members/", include("apps.members.urls")),
+    path("", include("apps.members.urls")),
     path("settings/", include("apps.settings_manager.urls")),
     path("social-accounts/", include("apps.social_accounts.urls")),
     # Content Pipeline (Stream A)

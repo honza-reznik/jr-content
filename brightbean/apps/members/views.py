@@ -40,12 +40,16 @@ def _org_role_choices_for(membership):
 @require_org_role("admin")
 @never_cache
 @require_GET
-def member_list(request, organization_scope=False):
+def member_list(request, legacy=False, legacy_organization=False):
     """Open Users for the selected workspace or the organization."""
     from .permission_views import render_users
 
-    if organization_scope:
-        return render_users(request)
+    if legacy_organization:
+        return redirect("members:organization_users")
+    if legacy:
+        if request.workspace:
+            return redirect("members:workspace_users", workspace_id=request.workspace.pk)
+        return redirect("members:organization_users")
     return render_users(request, workspace=request.workspace, manager=request.workspace_membership)
 
 

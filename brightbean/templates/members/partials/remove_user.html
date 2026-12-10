@@ -1,14 +1,46 @@
-<form method="post" action="{% if remove_org %}{% url 'members:remove' membership_id=row.org_member.pk %}{% else %}{{ users_url }}{% endif %}" x-data @submit.prevent="$refs.confirm.showModal()">
+<form method="post" action="{% if workspace and not remove_org %}{{ users_url }}{% else %}{{ organization_users_url }}{% endif %}" x-data>
   {% csrf_token %}
   <input type="hidden" name="organization_id" value="{{ organization.pk }}">
-  <input type="hidden" name="action" value="remove">
-  <input type="hidden" name="member" value="{{ row.member.pk }}">
-  <button class="permission-button permission-button--danger">{% if remove_org %}Remove from organization{% else %}Remove{% endif %}</button>
-  <dialog x-ref="confirm" class="permission-card" aria-label="Confirm removal">
-    <p>Remove <strong>{{ row.member.user.display_name }}</strong> from {% if remove_org %}{{ organization.name }} and all its workspaces{% else %}{{ workspace.name }}{% endif %}?</p>
-    <div class="permission-toolbar">
-      <button class="permission-button" type="button" @click="$refs.confirm.close()">Cancel</button>
-      <button class="permission-button permission-button--danger" type="button" @click="$el.closest('form').submit()">Remove user</button>
+  {% if remove_org %}
+    <input type="hidden" name="action" value="delete">
+    <input type="hidden" name="member" value="{{ row.org_member.pk }}">
+    <input type="hidden" name="revision" value="{{ row.removal_revision }}">
+  {% elif workspace %}
+    <input type="hidden" name="action" value="remove">
+    <input type="hidden" name="member" value="{{ row.member.pk }}">
+  {% else %}
+    <input type="hidden" name="action" value="remove_workspace">
+  {% endif %}
+  <button type="button" class="permission-button{% if remove_org %} permission-button--danger{% endif %}" @click="$refs.confirm.showModal()">
+    {% if remove_org %}Delete{% else %}Remove from workspace{% endif %}
+  </button>
+  <dialog x-ref="confirm" class="jrc-dialog users-dialog" aria-labelledby="{% if remove_org %}delete{% else %}remove{% endif %}-{{ row.member.pk }}">
+    {% if remove_org %}
+      <h2 id="delete-{{ row.member.pk }}">Delete user</h2>
+      <p><strong>{{ row.member.user.display_name }}</strong> will lose access to these places.</p>
+      <ul class="users-removal-scopes">
+        <li>{{ organization.name }} (organization)</li>
+        {% for item in row.workspaces %}
+          <li>{{ item.name }}{% if item.is_archived %} (archived){% endif %}</li>
+        {% endfor %}
+      </ul>
+      <p>Their account, content, and comments will be kept.</p>
+    {% else %}
+      <h2 id="remove-{{ row.member.pk }}">Remove from workspace</h2>
+      {% if workspace %}
+        <p>Remove <strong>{{ row.member.user.display_name }}</strong> from <strong>{{ workspace.name }}</strong>?</p>
+      {% else %}
+        <p>Choose the workspace to remove <strong>{{ row.member.user.display_name }}</strong> from.</p>
+        <label class="users-workspace-choice">Workspace
+          <select name="assignment" required>
+            {% for assignment_id, item in row.removable_assignments %}<option value="{{ assignment_id }}">{{ item.name }}</option>{% endfor %}
+          </select>
+        </label>
+      {% endif %}
+    {% endif %}
+    <div class="jrc-dialog-actions">
+      <button class="jrc-dialog-cancel" type="button" @click="$refs.confirm.close()" autofocus>Cancel</button>
+      <button class="jrc-danger">{% if remove_org %}Delete{% else %}Remove from workspace{% endif %}</button>
     </div>
   </dialog>
 </form>

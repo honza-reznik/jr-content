@@ -1,57 +1,83 @@
-<div class="permission-scroll">
-  <table class="permission-table permission-users">
-    <thead><tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Role</th><th scope="col">Last activity</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
-    <tbody>
+<div class="permission-scroll users-list">
+  <table class="permission-table permission-users" role="table" aria-label="{{ table_label|default:'Users' }}">
+    <thead role="rowgroup">
+      <tr role="row">
+        <th scope="col" role="columnheader">User</th>
+        <th scope="col" role="columnheader">Role</th>
+        <th scope="col" role="columnheader">{% if workspace %}Last activity{% else %}Workspaces{% endif %}</th>
+        <th scope="col" role="columnheader">Actions</th>
+      </tr>
+    </thead>
+    <tbody role="rowgroup">
       {% for row in rows %}
-        <tr id="member-{{ row.member.pk }}">
-          <td>
-            {{ row.member.user.display_name }}{% if row.member.user_id == request.user.pk %} <span class="permission-muted">(you)</span>{% endif %}
+        <tr id="member-{{ row.member.pk }}" role="row">
+          <td class="users-identity" role="cell">
+            <strong>{{ row.member.user.display_name }}</strong>{% if row.member.user_id == request.user.pk %} <span class="permission-muted">(you)</span>{% endif %}
             {% if is_org_manager and row.member.user.totp_enabled %}<span class="permission-muted" title="Two-factor authentication is on" data-testid="member-2fa">2FA</span>{% endif %}
+            <div class="permission-muted permission-user-email">{{ row.member.user.email }}</div>
           </td>
-          <td class="permission-user-email">{{ row.member.user.email }}</td>
-          <td>
+          <td class="users-role" role="cell">
+            <span class="users-mobile-label" aria-hidden="true">Role</span>
             {% if permissions.change_workspace_roles and not row.protected %}
-              <form method="post" action="{% if workspace %}{{ users_url }}{% else %}{% url 'members:update_role' membership_id=row.member.pk %}{% endif %}" class="permission-form">
-                {% csrf_token %}
-                <input type="hidden" name="organization_id" value="{{ organization.pk }}">
-                <input type="hidden" name="action" value="change">
-                <input type="hidden" name="member" value="{{ row.member.pk }}">
-                {% if row.org_only %}<input type="hidden" name="org_only" value="1">{% endif %}
-                <select name="{% if workspace %}role{% else %}org_role{% endif %}" aria-label="Role for {{ row.member.user.display_name }}" required>
-                  {% if not row.role or row.role == "admin" and not is_owner %}<option value="" selected disabled>{{ row.role_name }}</option>{% endif %}
-                  {% for value, name in role_choices %}<option value="{{ value }}"{% if value == row.role %} selected{% endif %}>{{ name }}</option>{% endfor %}
-                </select>
-                <button class="permission-button">Save role</button>
-              </form>
+              <select form="user-roles" name="{% if workspace %}role{% else %}org_role{% endif %}" aria-label="Role for {{ row.member.user.display_name }}"
+                      data-member="{{ row.member.pk }}" data-role-revision="{{ row.revision }}"{% if workspace and row.org_only %} data-org-only{% endif %}>
+                {% if not row.role or row.role == "admin" and not is_owner %}<option value="" selected disabled>{{ row.role_name }}</option>{% endif %}
+                {% for value, name in role_choices %}<option value="{{ value }}"{% if value == row.role %} selected{% endif %}>{{ name }}</option>{% endfor %}
+              </select>
             {% else %}{{ row.role_name }}{% endif %}
-            {% if row.org_access %}<p class="permission-muted" data-testid="member-org-access">Full access to every workspace of the organization.</p>{% endif %}
+            {% if row.org_access and workspace %}<p class="permission-muted" data-testid="member-org-access">Full access to every workspace of the organization.</p>{% endif %}
           </td>
-          <td><span class="permission-mobile-label" aria-hidden="true">Last activity</span>{% if row.member.last_active_at %}{{ row.member.last_active_at|date:"j M Y, H:i" }}{% else %}—{% endif %}</td>
-          <td class="users-actions">
-            {% if permissions.remove_workspace_users and not row.protected and not row.org_only and not row.org_access %}
-              {% include "members/partials/remove_user.html" %}
-            {% endif %}
-            {% if row.can_manage_org_user %}
-              {% include "members/partials/remove_user.html" with remove_org=True %}
-              {% if is_owner and row.member.user.totp_enabled %}
-                <form method="post" action="{% url 'members:reset_two_factor' membership_id=row.org_member.pk %}" x-data @submit.prevent="$refs.confirm.showModal()">
-                  {% csrf_token %}
-                  <input type="hidden" name="organization_id" value="{{ organization.pk }}">
-                  <button class="permission-button">Reset 2FA</button>
-                  <dialog x-ref="confirm" class="permission-card" aria-label="Reset two-factor authentication">
-                    <p>Reset two-factor authentication for <strong>{{ row.member.user.display_name }}</strong>?</p>
-                    <div class="permission-toolbar">
-                      <button class="permission-button" type="button" @click="$refs.confirm.close()">Cancel</button>
-                      <button class="permission-button permission-button--danger" type="button" @click="$el.closest('form').submit()">Reset 2FA</button>
-                    </div>
-                  </dialog>
-                </form>
+          <td class="users-scope" role="cell">
+            {% if workspace %}
+              <span class="users-mobile-label" aria-hidden="true">Last activity</span>
+              {% if row.member.last_active_at %}{{ row.member.last_active_at|date:"j M Y, H:i" }}{% else %}—{% endif %}
+            {% else %}
+              <span class="users-mobile-label" aria-hidden="true">Workspaces</span>
+              {% if row.org_access %}
+                <span data-testid="member-org-access">All workspaces</span>
+              {% elif row.workspaces %}
+                <ul class="users-workspaces">
+                  {% for item in row.workspaces %}
+                    <li>{{ item.name }}{% if item.is_archived %} <span class="permission-muted">(archived)</span>{% endif %}</li>
+                  {% endfor %}
+                </ul>
+              {% else %}
+                <span class="permission-muted">None</span>
               {% endif %}
             {% endif %}
           </td>
+          <td class="users-action-cell" role="cell">
+            <div class="users-actions">
+              {% if workspace %}
+                {% if permissions.remove_workspace_users and not row.protected and not row.org_only and not row.org_access %}
+                  {% include "members/partials/remove_user.html" %}
+                {% endif %}
+              {% elif row.removable_assignments %}
+                {% include "members/partials/remove_user.html" %}
+              {% endif %}
+              {% if row.can_manage_org_user %}
+                {% include "members/partials/remove_user.html" with remove_org=True %}
+                {% if is_owner and row.member.user.totp_enabled %}
+                  <form method="post" action="{% url 'members:reset_two_factor' membership_id=row.org_member.pk %}" x-data>
+                    {% csrf_token %}
+                    <input type="hidden" name="organization_id" value="{{ organization.pk }}">
+                    <button class="permission-button" type="button" @click="$refs.confirm.showModal()">Reset 2FA</button>
+                    <dialog x-ref="confirm" class="jrc-dialog users-dialog" aria-label="Reset two-factor authentication">
+                      <h2>Reset two-factor authentication</h2>
+                      <p>Reset two-factor authentication for <strong>{{ row.member.user.display_name }}</strong>?</p>
+                      <div class="jrc-dialog-actions">
+                        <button class="jrc-dialog-cancel" type="button" @click="$refs.confirm.close()" autofocus>Cancel</button>
+                        <button class="jrc-danger">Reset 2FA</button>
+                      </div>
+                    </dialog>
+                  </form>
+                {% endif %}
+              {% endif %}
+            </div>
+          </td>
         </tr>
       {% empty %}
-        <tr><td colspan="5">No users are assigned to this workspace.</td></tr>
+        <tr role="row"><td role="cell" colspan="4">{% if workspace %}No users are assigned to this workspace.{% else %}No users in this organization.{% endif %}</td></tr>
       {% endfor %}
     </tbody>
   </table>
