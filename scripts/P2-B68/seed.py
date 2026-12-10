@@ -5,13 +5,14 @@ import os
 import secrets
 
 from allauth.account.models import EmailAddress
+from django.urls import reverse
+from django.utils import timezone
+
 from apps.accounts.models import User
 from apps.jrc_channels.services import change_channel_format, create_manual_channel
 from apps.members.models import OrgMembership, WorkspaceMembership
 from apps.organizations.models import Organization
 from apps.workspaces.models import Workspace
-from django.urls import reverse
-from django.utils import timezone
 
 assert os.environ["JRC_PROJECT"] == "jrc-p2b68"
 
@@ -35,7 +36,10 @@ for width in (1440, 390):
     )
     channel = create_manual_channel(workspace, "custom", "TEST P2-B68 Channel")
     instagram = create_manual_channel(
-        workspace, "instagram", "TEST P2-B68 Instagram", profile_url="https://example.invalid/ig"
+        workspace,
+        "instagram",
+        "TEST P2-B68 Instagram",
+        profile_url="https://example.invalid/ig",
     )
     change_channel_format(channel, "remove", "story")
     for number in range(1, 8):
@@ -52,9 +56,10 @@ for width in (1440, 390):
         )
         for tab in ("general", "formats", "colours")
     }
-    channels[width]["instagram_general"] = reverse(
-        "jrc_channels:channel_settings", args=[workspace.pk, instagram.pk, "general"]
-    )
+    for tab in ("general", "formats"):
+        channels[width][f"instagram_{tab}"] = reverse(
+            "jrc_channels:channel_settings", args=[workspace.pk, instagram.pk, tab]
+        )
     channels[width]["workspace"] = reverse("workspaces:settings", args=[workspace.pk])
     channels[width]["profile"] = reverse("jrc_channels:profile", args=[workspace.pk])
 

@@ -1,9 +1,12 @@
 {% extends "layouts/workspace_settings.html" %}
 {% load static %}
 {% block title %}{{ channel.profile.display_name|default:channel.account.account_name }} · Channel settings · JR Content{% endblock %}
+{% block content_container_classes %}flex flex-1 min-h-0 flex-col{% endblock %}
 {% block extra_head %}
 <link rel="stylesheet" href="{% static 'jrc_channels/formats.css' %}">
 <style>
+    .channel-settings-layout { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+    .channel-settings-scroll { position: relative; min-height: 0; overflow: hidden auto; }
     .channel-settings { max-width: 880px; min-width: 0; color: var(--text-primary); }
     .channel-settings h1 { font-size: 1.75rem; font-weight: 700; overflow-wrap: anywhere; }
     .channel-settings h2 { font-size: 1.125rem; font-weight: 650; }
@@ -30,6 +33,8 @@
 </style>
 {% endblock %}
 {% block content %}
+<div class="channel-settings-layout"{% if tab == 'formats' and can_manage_formats %} data-channel-formats{% endif %}>
+<div class="channel-settings-scroll">
 <div class="channel-settings">
     <header class="channel-settings-heading">
         {% include "jrc_channels/icon.html" with account=channel.account %}
@@ -86,6 +91,14 @@
         {% else %}<p>You can view these settings. Ask a workspace owner or manager to change the channel colour.</p>{% endif %}
     </section>
     {% endif %}
+</div>
+</div>
+{% if tab == 'formats' and can_manage_formats %}
+<div class="format-feedback">
+    <p class="format-status" role="status" data-format-status aria-live="polite"></p>
+    <a class="format-reload" href="{% url 'jrc_channels:channel_settings' workspace_id=workspace.id account_id=channel.account.pk tab='formats' %}" data-format-reload hidden>Reload formats</a>
+</div>
+{% endif %}
 </div>
 {% endblock %}
 {% block extra_js %}

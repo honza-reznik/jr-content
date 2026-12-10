@@ -31,6 +31,45 @@ async function choose(page, trigger, option) {
     await page.getByRole("option", {name: option, exact: true}).click();
 }
 
+async function assertFeedbackVisible(panel, state) {
+    const status = panel.locator(`[data-format-status][data-state="${state}"]`);
+    await status.waitFor();
+    const feedback = status.locator("..");
+    const box = await feedback.boundingBox();
+    const viewport = panel.page().viewportSize();
+    assert.ok(box && box.y >= 0 && box.y + box.height <= viewport.height,
+        `The ${state} feedback must be inside the viewport`);
+
+    // Measure the visible portion of the controls, including clipping by the scroll container.
+    const controls = panel.locator("[data-format-fields] :is(button, input:not([type=hidden]), select)");
+    const visibleBoxes = await controls.evaluateAll(elements => new Promise(resolve => {
+        const boxes = new Map();
+        const observer = new IntersectionObserver(entries => {
+            for (const entry of entries) {
+                boxes.set(entry.target, entry.intersectionRect.toJSON());
+            }
+            if (boxes.size === elements.length) {
+                observer.disconnect();
+                resolve([...boxes.values()]);
+            }
+        });
+        elements.forEach(element => observer.observe(element));
+    }));
+    for (const control of visibleBoxes) {
+        if (!control.width || !control.height) continue;
+        assert.ok(control.bottom <= box.y || control.top >= box.y + box.height
+            || control.right <= box.x || control.left >= box.x + box.width,
+            `The ${state} feedback covers a format control: ${JSON.stringify({control, box})}`);
+    }
+
+    if (state === "saved") {
+        const add = await panel.getByRole("button", {name: /^Add format/}).boundingBox();
+        const scroll = await panel.locator(".channel-settings-scroll").boundingBox();
+        assert.ok(add && scroll && add.y >= scroll.y && add.y + add.height <= scroll.y + scroll.height,
+            "Add format must be fully visible immediately after saving a custom format");
+    }
+}
+
 async function verify(page, width) {
     const urls = fixture.channels[width];
     await login(page);
@@ -67,6 +106,17 @@ async function verify(page, width) {
     await page.getByRole("button", {name: "Refresh website icon"}).waitFor();
     await shot(page, "instagram-general", width);
 
+    await page.goto(origin + urls.instagram_formats);
+    const instagramPanel = page.locator("[data-channel-formats]");
+    await instagramPanel.getByRole("button", {name: /^Add format/}).click();
+    assert.deepEqual(await page.getByRole("option").allTextContents(), ["Custom"]);
+    await page.getByRole("option", {name: "Custom", exact: true}).click();
+    const instagramDraft = instagramPanel.locator("[data-format-draft]");
+    await instagramDraft.getByRole("textbox", {name: "New format name"}).fill("TEST P2-B68 Instagram format");
+    await instagramDraft.getByRole("button", {name: "Add", exact: true}).click();
+    await assertFeedbackVisible(instagramPanel, "saved");
+    await shot(page, "instagram-formats-saved", width);
+
     await page.goto(origin + urls.general);
     await tabs.getByRole("link", {name: "Colours"}).click();
     assert.equal(page.url(), origin + urls.colours);
@@ -77,7 +127,7 @@ async function verify(page, width) {
     await tabs.getByRole("link", {name: "Formats"}).click();
     assert.equal(page.url(), origin + urls.formats);
     await shot(page, "formats", width);
-    const panel = settings.locator("[data-channel-formats]");
+    const panel = page.locator("[data-channel-formats]");
     const rows = panel.locator("[data-format-row]");
     const draft = panel.locator("[data-format-draft]");
     const draftName = draft.getByRole("textbox", {name: "New format name"});
@@ -102,33 +152,8 @@ async function verify(page, width) {
     assert.equal(await draft.locator('select[name="allows_images"]').inputValue(), "1");
     assert.equal(await draft.locator('input[name="revision"]').inputValue(), await rows.first().locator('[name="revision"]').inputValue());
     await draft.getByRole("button", {name: "Add", exact: true}).click();
-    await page.waitForFunction(() => document.querySelector("[data-format-status]")?.textContent === "Saved");
-    if (width === 390) {
-        await status.evaluate(element => {
-            let ancestor = element.parentElement;
-            while (ancestor && ancestor !== document.documentElement) {
-                const style = getComputedStyle(ancestor);
-                if (ancestor.scrollHeight > ancestor.clientHeight && /auto|scroll/.test(style.overflowY)) {
-                    ancestor.scrollTop = ancestor.scrollHeight;
-                    return;
-                }
-                ancestor = ancestor.parentElement;
-            }
-            document.scrollingElement.scrollTop = document.scrollingElement.scrollHeight;
-        });
-        const [addBox, statusBox] = await Promise.all([
-            add.boundingBox(),
-            status.boundingBox(),
-        ]);
-        assert.ok(addBox && statusBox, "Add format and save status should be present on mobile");
-        assert.equal(await status.textContent(), "Saved", "The saved state should remain available for the overlap check");
-        assert.ok(statusBox.y >= 0 && statusBox.y + statusBox.height <= 844,
-            `The save status should remain visible in the mobile viewport: ${JSON.stringify(statusBox)}`);
-        assert.ok(
-            addBox.y + addBox.height <= statusBox.y || statusBox.y + statusBox.height <= addBox.y,
-            "The save status must not cover Add format on mobile",
-        );
-    }
+    await panel.getByRole("button", {name: "Rename TEST P2-B68 Custom"}).waitFor();
+    await assertFeedbackVisible(panel, "saved");
     await shot(page, "formats-custom-saved", width);
     const savedName = panel.getByRole("button", {name: "Rename TEST P2-B68 Custom"});
     const savedId = await savedName.evaluate(button => button.form.dataset.formatRow);
@@ -151,12 +176,13 @@ async function verify(page, width) {
     await secondWindow.locator("[data-format-status][data-state=saved]").waitFor();
     await secondWindow.close();
     await panel.getByRole("button", {name: "Move Reference format 3 down"}).click();
-    await panel.locator("[data-format-status][data-state=error]").waitFor();
+    await assertFeedbackVisible(panel, "error");
     assert.match(await status.textContent(), /Formats changed in another window/);
     const reload = panel.getByRole("link", {name: "Reload formats"});
-    const scrollBeforeReloadCheck = await page.evaluate(() => window.scrollY);
+    const scroller = panel.locator(".channel-settings-scroll");
+    const scrollBeforeReloadCheck = await scroller.evaluate(element => element.scrollTop);
     await reload.click({trial: true});
-    assert.equal(await page.evaluate(() => window.scrollY), scrollBeforeReloadCheck,
+    assert.equal(await scroller.evaluate(element => element.scrollTop), scrollBeforeReloadCheck,
         "The conflict action must be clickable in the current viewport without scrolling");
     await shot(page, "formats-conflict", width);
     await Promise.all([page.waitForNavigation(), reload.click()]);

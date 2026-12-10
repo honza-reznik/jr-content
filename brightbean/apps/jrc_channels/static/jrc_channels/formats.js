@@ -3,14 +3,16 @@
 (function () {
     function openLinkedFormats() {
         const formats = document.getElementById(location.hash.slice(1));
-        if (formats?.hasAttribute("data-channel-formats")) {
+        if (formats?.matches(".channel-formats")) {
             formats.scrollIntoView({block: "start"});
         }
     }
 
-    function focusControl(control) {
+    function focusControl(control, reveal = false) {
         const trigger = control?.closest(".jrc-select")?.querySelector(".jrc-select-trigger");
-        (trigger || control)?.focus({preventScroll: true});
+        const target = trigger || control;
+        target?.focus({preventScroll: true});
+        if (reveal) target?.scrollIntoView({block: "nearest"});
     }
 
     function closeName(input, restoreFocus = false) {
@@ -160,8 +162,9 @@
                     const format = data.get("format");
                     const row = format && fields.querySelector('[data-format-row="' + CSS.escape(format) + '"]');
                     const next = (row || fields).querySelector('[data-format-focus="' + action + '"]:not(:disabled)');
-                    focusControl(control?.isConnected && !control.hidden ? control
-                        : next || row?.querySelector("select") || fields.querySelector('[data-format-focus="add"]'));
+                    const target = control?.isConnected && !control.hidden ? control
+                        : next || row?.querySelector("select") || fields.querySelector('[data-format-focus="add"]');
+                    focusControl(target, action === "add_custom");
                 }
             }
         }
