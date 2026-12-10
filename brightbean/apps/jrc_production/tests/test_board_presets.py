@@ -59,9 +59,12 @@ def test_shared_view_management_for_team_and_client_and_read_only_for_viewer(wor
     assert b"Save as new view" in client.get(BOARD, {"client": workspace.pk}).content
     owner_page = client.get(BOARD, {"client": workspace.pk}).content
     assert b'data-view-action="create"' not in owner_page
-    assert b">+</button>" not in owner_page and ">⋯</summary>".encode() not in owner_page
+    assert b">+</button>" not in owner_page and ">⋯</summary>".encode() in owner_page
     # P2-B45: board-presets.js recognises a shared view by this attribute, not by its accessible text.
     assert b'data-preset-scope="shared"' in client.get(BOARD, {"client": workspace.pk}).content
+    assert b"data-preset-properties" in owner_page
+    assert b'data-view-action="rename" data-view-id=' in owner_page
+    assert b'aria-label="View options"' not in owner_page
     assert change(editor, shared, "rename", name="Renewed").status_code == 200
     assert change(owner, shared, "update", properties="thumbnail,channels").status_code == 200
     assert change(client, shared, "default", enabled="1").status_code == 200

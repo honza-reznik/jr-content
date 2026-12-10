@@ -753,6 +753,9 @@ def test_thumbnail_tab_video_outputs_selection_and_caption_separation(client, po
     assert "No thumbnail yet." in page
     panel = page.split('id="content-tabpanel"', 1)[1]
     assert "Upload version" in panel and "+ Add" not in panel
+    thumbnail_panel = panel.split("<section data-thumbnail-tab>", 1)[1]
+    assert thumbnail_panel.index("Upload version") < thumbnail_panel.index("Versions")
+    assert 'class="thumbnail-empty">No thumbnail yet.</p>' in thumbnail_panel
     assert b"data-copy-tab-link" in response.content
     assert b"data-channel-thumbnail" not in client.get(detail(post), {"tab": "caption"}).content
     assert b"data-thumbnail" not in client.get(detail(post), {"tab": "approval"}).content

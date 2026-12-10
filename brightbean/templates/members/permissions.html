@@ -27,7 +27,6 @@
     <input type="hidden" name="revision" value="{{ revision }}">
     {% for role in roles %}{% if role.key != 'owner' %}<input type="hidden" name="columns" value="{{ role.key }}">{% endif %}{% endfor %}
     <p class="permission-muted">Greyed boxes are fixed: the owner may do everything, viewers cannot change content, and workspace users are managed only by organization owners, admins and the Client role.</p>
-    <button class="permission-button permission-button--primary">Save permissions</button>
   </form>
   <p class="permission-muted permission-scroll-hint" id="permission-scroll-hint">Scroll right for more roles. With the table focused, use the arrow keys.</p>
   <div class="permission-scroll permission-scroll--matrix" tabindex="0" role="region" aria-label="Role permissions matrix" aria-describedby="permission-scroll-hint">
@@ -53,46 +52,32 @@
       </tbody>
     </table>
   </div>
+  <div class="permission-save-row"><button class="permission-button permission-button--primary" form="permission-matrix">Save permissions</button></div>
+  {% if custom_roles %}
   <section aria-label="Manage roles">
     <h2>Manage roles</h2>
     <div class="permission-roles">
-      {% for role in roles %}{% if role.key != 'owner' %}
+      {% for role in roles %}{% if role.custom %}
         <details class="permission-card">
           <summary>{{ role.name }}</summary>
           <div class="permission-role-tools">
-            {% if role.custom %}
-              <form method="post" class="permission-form">
-                {% csrf_token %}
-                <input type="hidden" name="action" value="rename"><input type="hidden" name="role" value="{{ role.key }}">
-                <label>Role name<input type="text" name="name" value="{{ role.name }}" maxlength="100" required></label>
-                <button class="permission-button">Rename role</button>
-              </form>
-              <form method="post" class="permission-form" x-data @submit.prevent="$refs.confirm.showModal()">
-                {% csrf_token %}
-                <input type="hidden" name="action" value="delete"><input type="hidden" name="role" value="{{ role.key }}">
-                {% if role.in_use %}
-                  <label>Transfer users and pending invitations to
-                    <select name="replacement" required>
-                      <option value="">Choose a role</option>
-                      {% for value, name in role.replacements %}<option value="{{ value }}">{{ name }}</option>{% endfor %}
-                    </select>
-                  </label>
-                {% endif %}
-                <button class="permission-button permission-button--danger">Delete role</button>
-                <dialog x-ref="confirm" class="permission-card" aria-label="Confirm role deletion">
-                  <p>Delete the role <strong>{{ role.name }}</strong>?</p>
-                  <div class="permission-toolbar">
-                    <button class="permission-button" type="button" @click="$refs.confirm.close()">Cancel</button>
-                    <button class="permission-button permission-button--danger" type="button" @click="$el.closest('form').submit()">Delete role</button>
-                  </div>
-                </dialog>
-              </form>
-            {% endif %}
+            <form method="post" class="permission-form">
+              {% csrf_token %}<input type="hidden" name="action" value="rename"><input type="hidden" name="role" value="{{ role.key }}">
+              <label>Role name<input type="text" name="name" value="{{ role.name }}" maxlength="100" required></label>
+              <button class="permission-button">Rename role</button>
+            </form>
+            <form method="post" class="permission-form" x-data @submit.prevent="$refs.confirm.showModal()">
+              {% csrf_token %}<input type="hidden" name="action" value="delete"><input type="hidden" name="role" value="{{ role.key }}">
+              {% if role.in_use %}<label>Transfer users and pending invitations to<select name="replacement" required><option value="">Choose a role</option>{% for value, name in role.replacements %}<option value="{{ value }}">{{ name }}</option>{% endfor %}</select></label>{% endif %}
+              <button class="permission-button permission-button--danger">Delete role</button>
+              <dialog x-ref="confirm" class="permission-card" aria-label="Confirm role deletion"><p>Delete the role <strong>{{ role.name }}</strong>?</p><div class="permission-toolbar"><button class="permission-button" type="button" @click="$refs.confirm.close()">Cancel</button><button class="permission-button permission-button--danger" type="button" @click="$el.closest('form').submit()">Delete role</button></div></dialog>
+            </form>
           </div>
         </details>
       {% endif %}{% endfor %}
     </div>
   </section>
+  {% endif %}
   <section class="permission-card" aria-label="Recent permission changes">
     <h2>Recent changes</h2>
     {% if changes %}

@@ -19,6 +19,8 @@
 }
 .permission-page header > div { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
 .permission-toolbar { justify-content: space-between; }
+.permission-page > header { align-items: flex-start; }
+.permission-page > header > div:last-child { flex: 0 0 auto; margin-left: auto; }
 .permission-form { align-items: end; }
 .permission-form label { display: grid; gap: 4px; max-width: 100%; font-weight: 600; }
 .permission-page input:not([type="checkbox"]), .permission-page select, .permission-button {
@@ -61,6 +63,7 @@
 .permission-matrix .permission-group th:first-child, .permission-group td { background: #fafaf9; font-weight: 700; }
 .permission-matrix th:not(:first-child), .permission-matrix td { min-width: 108px; max-width: 160px; text-align: center; overflow-wrap: break-word; }
 .permission-matrix input { width: 18px; height: 18px; margin: 0; vertical-align: middle; accent-color: var(--primary, #fbbf24); }
+.permission-save-row { display: flex; justify-content: flex-end; margin-top: 12px; }
 .permission-matrix label { display: grid; min-height: 25px; place-items: center; cursor: pointer; }
 .permission-matrix tbody tr:hover td { background: #fafaf9; }
 .permission-matrix td.permission-fixed label { cursor: not-allowed; opacity: .55; }

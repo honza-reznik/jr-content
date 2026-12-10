@@ -1,8 +1,18 @@
 <div class="board-views" data-view="{{ board_view_key }}" data-client="{{ workspace.pk }}" data-save-url="{% url 'jrc_production:save_board_preset' %}" data-session-query="{{ board_session_query }}">
   <nav class="board-view-list" aria-label="Board views">
-    <a class="board-link" href="?client={{ workspace.pk }}&amp;view=board"{% if not active_preset %} aria-current="page"{% endif %}{% if default_preset.is_builtin %} aria-description="Personal default" title="Board · Personal default"{% endif %}>Board{% if default_preset.is_builtin %}<span class="board-sr"> (default)</span>{% endif %}</a>
+    <span class="board-view-item">
+      <a class="board-link" href="?client={{ workspace.pk }}&amp;view=board"{% if not active_preset %} aria-current="page"{% endif %}{% if default_preset.is_builtin %} aria-description="Personal default" title="Board · Personal default"{% endif %}>Board{% if default_preset.is_builtin %}<span class="board-sr"> (default)</span>{% endif %}</a>
+      <details class="board-view-menu"><summary class="board-secondary board-icon-button" aria-label="Options for Board" title="View options">⋯</summary><div class="board-view-options">
+        <p>Board view</p><button type="button" data-preset-properties data-view-id="board">Properties</button>
+        <button type="button" data-property-save="me" data-view-id="board">Save for me</button>
+        {% if can_share_board_view %}<button type="button" data-property-save="all" data-view-id="board">Save for all</button>{% endif %}
+        <button type="button" data-property-save="new" data-view-id="board">Save as new view</button>
+        {% if default_preset.is_builtin %}<button type="button" data-view-action="default" data-view-id="board" data-enabled="0">Remove personal default</button>{% else %}<button type="button" data-view-action="default" data-view-id="board" data-enabled="1">Set as personal default</button>{% endif %}
+      </div></details>
+    </span>
     {% for preset in board_presets %}
     {% with scope=preset.owner_id|yesno:"Personal,Shared" %}
+    <span class="board-view-item">
     <a class="board-link" href="?client={{ workspace.pk }}&amp;view={{ preset.pk }}"{% if active_preset.pk == preset.pk %} aria-current="page"{% endif %} aria-description="{{ scope }}{% if default_preset.pk == preset.pk %} default{% endif %}" data-preset-scope="{{ scope|lower }}" title="{{ preset.name }} · {{ scope }}{% if default_preset.pk == preset.pk %} · Default{% endif %}">
       <svg class="board-view-scope" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="{% if preset.owner_id %}12{% else %}9{% endif %}" cy="7" r="4"/>
@@ -10,34 +20,20 @@
       </svg>
       <span class="board-view-name">{{ preset.name }}</span>{% if default_preset.pk == preset.pk %}<span class="board-sr"> (default)</span>{% endif %}
     </a>
+    <details class="board-view-menu"><summary class="board-secondary board-icon-button" aria-label="Options for {{ preset.name }}" title="View options">⋯</summary><div class="board-view-options" data-preset-menu data-view-id="{{ preset.pk }}" data-preset-scope="{{ scope|lower }}" data-properties="{{ preset.properties|join:' ' }}">
+      <p>{{ scope }} view</p><button type="button" data-preset-properties data-view-id="{{ preset.pk }}" data-properties="{{ preset.properties|join:' ' }}">Properties</button>
+      <button type="button" data-property-save="me" data-view-id="{{ preset.pk }}" data-properties="{{ preset.properties|join:' ' }}">Save for me</button>
+      {% if can_share_board_view %}<button type="button" data-property-save="all" data-view-id="{{ preset.pk }}" data-preset-scope="{{ scope|lower }}" data-properties="{{ preset.properties|join:' ' }}">Save for all</button>{% endif %}
+      <button type="button" data-property-save="new" data-view-id="{{ preset.pk }}" data-properties="{{ preset.properties|join:' ' }}">Save as new view</button>
+      <hr>
+      <button type="button" data-view-action="rename" data-view-id="{{ preset.pk }}" data-view-name="{{ preset.name }}">Rename</button>
+      {% if default_preset.pk == preset.pk %}<button type="button" data-view-action="default" data-view-id="{{ preset.pk }}" data-enabled="0">Remove {% if not preset.owner_id %}shared {% endif %}default</button>{% else %}<button type="button" data-view-action="default" data-view-id="{{ preset.pk }}" data-enabled="1">Set as {% if not preset.owner_id %}shared {% endif %}default</button>{% endif %}
+      <button type="button" data-view-action="delete" data-view-id="{{ preset.pk }}">Delete view</button>
+    </div></details>
+    </span>
     {% endwith %}
     {% endfor %}
   </nav>
-  <div class="board-view-actions">
-    {% if not active_preset or active_preset.owner_id or can_share_board_view %}
-    <details class="board-view-menu">
-      <summary class="board-secondary board-icon-button" aria-label="View options" title="View options"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2" fill="white"/><circle cx="16" cy="12" r="2" fill="white"/><circle cx="10" cy="18" r="2" fill="white"/></svg></summary>
-      <div class="board-view-options">
-        {% if active_preset %}
-        <p>{% if active_preset.owner_id %}Personal view{% else %}Shared with this client{% endif %}</p>
-        <button type="button" data-view-action="rename">Rename</button>
-        <button type="button" data-view-action="update">Save current settings</button>
-        {% if active_preset.is_default %}
-        <button type="button" data-view-action="default" data-enabled="0">Remove {% if not active_preset.owner_id %}shared {% endif %}default</button>
-        {% else %}
-        <button type="button" data-view-action="default" data-enabled="1">Set as {% if not active_preset.owner_id %}shared {% endif %}default</button>
-        {% endif %}
-        <button type="button" data-view-action="delete">Delete view</button>
-        {% elif default_preset.is_builtin %}
-        <button type="button" data-view-action="default" data-enabled="0">Remove personal default</button>
-        {% else %}
-        <button type="button" data-view-action="default" data-enabled="1">Set as personal default</button>
-        {% endif %}
-      </div>
-    </details>
-    {% endif %}
-    <button type="button" class="board-secondary" data-open-board-panel="board-properties" aria-haspopup="dialog" aria-controls="board-properties">Properties</button>
-  </div>
 </div>
 <dialog id="board-properties" class="board-panel" aria-labelledby="board-properties-title">
   <header><h2 id="board-properties-title">Properties</h2><button type="button" class="board-link" data-close-board-panel aria-label="Close properties">×</button></header>

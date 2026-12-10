@@ -56,6 +56,7 @@ def _snapshot(
         "latest": None,
         "shown": None,
         "custom_colors": services.workspace_text_colors(post.workspace_id),
+        "custom_highlight_colors": services.workspace_highlight_colors(post.workspace_id),
     }
     if kind == TextDocument.Kind.SCRIPT:
         result["output_choices"] = services.script_output_sections(post)
@@ -147,7 +148,13 @@ def _text_editor(request, workspace_id, post_id, kind):
         # P2-B08: the editor saves automatically (no Edit, Save or drafts); the service applies the
         # version rule (same person, same device, 15 minutes) and never writes over another version.
         if data.get("action") == "custom_color":
-            # P2-B50: custom text colors belong to the whole workspace, saved by whoever may edit texts.
+            # P2-B50/P2-B64: each editor palette has independent workspace slots.
+            color_kind = data.get("kind", "text")
+            if color_kind == "highlight":
+                colors = services.add_workspace_highlight_color(post.workspace_id, data.get("color"))
+                return JsonResponse({"custom_highlight_colors": colors})
+            if color_kind != "text":
+                raise ValidationError("Choose a valid color type.")
             colors = services.add_workspace_text_color(post.workspace_id, data.get("color"))
             return JsonResponse({"custom_colors": colors})
         if data.get("action") != "autosave":

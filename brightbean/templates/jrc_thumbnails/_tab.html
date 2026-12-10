@@ -3,13 +3,6 @@
     {% if selected %}
     <div id="thumbnail-{{ selected.pk }}" data-channel-thumbnail>
         {% if can_upload %}
-        <form method="post" action="{{ upload_url }}" enctype="multipart/form-data" data-thumbnail-add-form
-              data-output="{{ selected.pk }}" data-output-title="{{ selected.output_title }}" class="jrc-media-strip-actions">
-            {% csrf_token %}<input type="hidden" name="tab" value="thumbnails">
-            <button type="button" data-thumbnail-add class="jrc-media-primary">Upload version</button>
-            <input type="file" name="image" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple data-thumbnail-add-input hidden{% if upload_error %} aria-invalid="true"{% endif %}>
-            <p role="status" aria-live="polite" data-thumbnail-add-status>{{ upload_error }}</p>
-        </form>
         <div class="jrc-media-overlay" popover="manual" data-media-overlay aria-hidden="true">
             <div class="jrc-media-drop-fields">
                 <div class="jrc-media-drop-field jrc-media-drop-wide" data-media-drop="thumbnail"><strong>Thumbnail</strong><span>Drop JPG, PNG or WebP images</span></div>
@@ -21,6 +14,13 @@
         {% if active %}
         <div class="script-layout">
             <aside class="script-sidebar script-versions" aria-label="Thumbnail versions">
+                {% if can_upload %}<form method="post" action="{{ upload_url }}" enctype="multipart/form-data" data-thumbnail-add-form
+                      data-output="{{ selected.pk }}" data-output-title="{{ selected.output_title }}">
+                    {% csrf_token %}<input type="hidden" name="tab" value="thumbnails">
+                    <button type="button" data-thumbnail-add class="jrc-media-primary">Upload version</button>
+                    <input type="file" name="image" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple data-thumbnail-add-input hidden{% if upload_error %} aria-invalid="true"{% endif %}>
+                    <p role="status" aria-live="polite" data-thumbnail-add-status>{{ upload_error }}</p>
+                </form>{% endif %}
                 <h3>Versions</h3>
                 <ol>{% for item in versions %}{% with version=item.thumbnail %}
                     <li class="jrc-version-tile">
@@ -48,11 +48,11 @@
             </div>
             {% endwith %}
         </div>
-        {% if can_upload and targets %}<dialog class="jrc-media-dialog" data-thumbnail-copy-dialog aria-labelledby="thumbnail-copy-title">
+        {% if can_upload and targets %}<dialog class="jrc-media-dialog thumbnail-copy-dialog" data-thumbnail-copy-dialog aria-labelledby="thumbnail-copy-title">
             <form method="post" data-thumbnail-copy-form>
-                {% csrf_token %}<h2 id="thumbnail-copy-title">Add to other format</h2>
+                {% csrf_token %}<header><h2 id="thumbnail-copy-title">Add to other format</h2><button type="button" class="thumbnail-copy-close" data-thumbnail-copy-cancel aria-label="Close">×</button></header>
                 <label>Format<select name="target" required>{% for target in targets %}<option value="{{ target.pk }}">{{ target.output_title }}</option>{% endfor %}</select></label>
-                <div><button type="button" data-thumbnail-copy-cancel>Cancel</button><button type="submit">Add to other format</button></div>
+                <footer><button type="button" data-thumbnail-copy-cancel>Cancel</button><button type="submit">Add to other format</button></footer>
             </form>
         </dialog>{% endif %}
         <dialog class="jrc-media-dialog thumbnail-lightbox" data-thumbnail-lightbox aria-label="Thumbnail preview">
@@ -60,7 +60,15 @@
             <p role="status" data-thumbnail-preview-status></p>
             <img alt="">
         </dialog>
-        {% else %}<p class="thumbnail-empty">No thumbnail yet.</p>{% endif %}
+        {% else %}<div class="script-layout"><aside class="script-sidebar script-versions" aria-label="Thumbnail versions">
+            {% if can_upload %}<form method="post" action="{{ upload_url }}" enctype="multipart/form-data" data-thumbnail-add-form data-output="{{ selected.pk }}" data-output-title="{{ selected.output_title }}">
+                {% csrf_token %}<input type="hidden" name="tab" value="thumbnails"><button type="button" data-thumbnail-add class="jrc-media-primary">Upload version</button>
+                <input type="file" name="image" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple data-thumbnail-add-input hidden{% if upload_error %} aria-invalid="true"{% endif %}>
+                <p role="status" aria-live="polite" data-thumbnail-add-status>{{ upload_error }}</p>
+            </form>{% endif %}
+            <h3>Versions</h3><p class="thumbnail-empty">No thumbnail yet.</p>
+        </aside></div>
+        {% endif %}
     </div>
     {% else %}<p class="thumbnail-empty">No video outputs yet. Add a video in Content first.</p>{% endif %}
 </section>

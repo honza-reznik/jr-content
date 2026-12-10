@@ -114,6 +114,7 @@ def permission_matrix(request, org_id):
         {
             "organization": organization,
             "roles": roles,
+            "custom_roles": custom_roles,
             "role_choices": choices,
             "groups": groups,
             "revision": str(policy.revision) if policy else "",

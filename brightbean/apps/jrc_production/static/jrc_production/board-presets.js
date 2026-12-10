@@ -15,7 +15,7 @@
   const csrfToken = root.querySelector('[name="csrfmiddlewaretoken"]').value;
 
   const activeLink = views.querySelector('[aria-current="page"]');
-  const list = activeLink.parentElement;
+  const list = activeLink.closest('.board-view-list');
   if (activeLink.offsetLeft + activeLink.offsetWidth > list.clientWidth + list.offsetLeft) {
     const firstLink = list.querySelector('a');
     list.scrollLeft = activeLink.offsetLeft - firstLink.offsetLeft;
@@ -68,9 +68,17 @@
     })).catch(() => {});
   });
 
-  function openViewEditor(action, scope = 'personal') {
+  let propertyTarget = view;
+  let propertyScope = activeLink.dataset.presetScope || 'personal';
+  function setPropertySelection(raw) {
+    const selected = new Set((raw || '').split(/\s+/).filter(Boolean));
+    for (const input of properties.querySelectorAll('input[type="checkbox"]')) input.checked = selected.has(input.value);
+    root.dataset.boardProperties = [...selected].join(' ');
+  }
+  function openViewEditor(action, scope = 'personal', targetView = view) {
     form.reset();
     form.dataset.action = action;
+    form.dataset.targetView = targetView;
     if (action === 'create') form.elements.name.value = '';
     const scopeField = form.querySelector('[data-view-scope]');
     scopeField.hidden = action === 'rename' || !form.querySelector('[value="shared"]');
@@ -83,20 +91,20 @@
     editor.showModal();
   }
 
-  root.querySelector('[data-property-save="me"]')?.addEventListener('click', event => {
-    save('save_personal_properties', new FormData(), event.currentTarget);
+  properties.querySelector('[data-property-save="me"]')?.addEventListener('click', event => {
+    save('save_personal_properties', new FormData(), event.currentTarget, propertyTarget);
   });
-  root.querySelector('[data-property-save="all"]')?.addEventListener('click', event => {
-    if (activeLink.dataset.presetScope === 'shared') {
-      save('update', new FormData(), event.currentTarget);
+  properties.querySelector('[data-property-save="all"]')?.addEventListener('click', event => {
+    if (propertyScope === 'shared') {
+      save('update', new FormData(), event.currentTarget, propertyTarget);
     } else {
       properties.close();
-      openViewEditor('create', 'shared');
+      openViewEditor('create', 'shared', propertyTarget);
     }
   });
-  root.querySelector('[data-property-save="new"]')?.addEventListener('click', () => {
+  properties.querySelector('[data-property-save="new"]')?.addEventListener('click', () => {
     properties.close();
-    openViewEditor('create');
+    openViewEditor('create', 'personal', propertyTarget);
   });
 
   function filterParams(advancedValues, fullSearch = false) {
@@ -147,14 +155,14 @@
   const editor = root.querySelector('#board-save-view');
   if (!editor) return;
   const form = editor.querySelector('form');
-  const menu = views.querySelector('.board-view-menu');
+  const menus = [...views.querySelectorAll('.board-view-menu')];
   const errorMessage = form.querySelector('[role="alert"]');
   const submit = form.querySelector('[type="submit"]');
   const ui = window.jrcUI;
   const actions = [...views.querySelectorAll('[data-view-action]')];
   let pending = false;
 
-  async function save(action, fields = new FormData(), propertyButton = null) {
+  async function save(action, fields = new FormData(), propertyButton = null, targetView = view) {
     if (pending) return;
     pending = true;
     submit.disabled = true;
@@ -164,7 +172,7 @@
     }
     fields.set('action', action);
     fields.set('workspace', client);
-    fields.set('id', view);
+    fields.set('id', targetView);
     if (action === 'create' || action === 'update') {
       for (const [key, value] of filterParams(appliedFilters)) fields.set(key, value);
     }
@@ -218,24 +226,72 @@
     }
   }
 
+  function placeMenu(details) {
+    const options = details.querySelector('.board-view-options');
+    const rect = details.querySelector('summary').getBoundingClientRect();
+    options.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - options.offsetWidth - 8))}px`;
+    options.style.top = `${Math.max(8, Math.min(rect.bottom + 6, innerHeight - options.offsetHeight - 8))}px`;
+  }
+  menus.forEach(details => details.addEventListener('toggle', () => {
+    if (details.open) placeMenu(details);
+  }));
   document.addEventListener('click', event => {
-    if (menu?.open && !menu.contains(event.target)) menu.open = false;
+    for (const details of menus) if (details.open && !details.contains(event.target)) details.open = false;
   });
-  menu?.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || !menu.open) return;
-    menu.open = false;
-    menu.querySelector('summary').focus();
+  views.querySelectorAll('.board-view-item > .board-link').forEach(link => link.addEventListener('contextmenu', event => {
+    event.preventDefault();
+    const details = link.parentElement.querySelector('.board-view-menu');
+    details.open = true;
+    placeMenu(details);
+    details.querySelector('summary').focus();
+  }));
+  menus.forEach(details => details.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !details.open) return;
+    details.open = false;
+    details.querySelector('summary').focus();
+  }));
+
+  views.querySelectorAll('[data-preset-properties]').forEach(button => button.addEventListener('click', () => {
+    const data = button.closest('[data-preset-menu]') || button;
+    propertyTarget = button.dataset.viewId;
+    propertyScope = data.dataset.presetScope || 'personal';
+    setPropertySelection(button.dataset.properties ?? data.dataset.properties ?? root.dataset.boardProperties);
+    propertyError.hidden = true;
+    properties.showModal();
+    button.closest('details').open = false;
+  }));
+
+  views.querySelectorAll('[data-property-save]').forEach(button => {
+    if (properties.contains(button)) return;
+    button.addEventListener('click', () => {
+      const target = button.dataset.viewId;
+      const scope = button.dataset.presetScope || 'personal';
+      setPropertySelection(button.dataset.properties || root.dataset.boardProperties);
+      const fields = new FormData();
+      fields.set('properties', enabledProperties());
+      button.closest('details').open = false;
+      if (button.dataset.propertySave === 'me') {
+        save('save_personal_properties', fields, null, target);
+      } else if (button.dataset.propertySave === 'all' && scope === 'shared') {
+        save('update', fields, null, target);
+      } else if (button.dataset.propertySave === 'all') {
+        setPropertySelection(button.dataset.properties || root.dataset.boardProperties);
+        openViewEditor('create', 'shared', target);
+      } else {
+        setPropertySelection(button.dataset.properties || root.dataset.boardProperties);
+        openViewEditor('create', 'personal', target);
+      }
+    });
   });
 
   for (const button of actions) {
     button.addEventListener('click', async () => {
       const action = button.dataset.viewAction;
-      if (menu?.open) {
-        menu.open = false;
-        menu.querySelector('summary').focus();
-      }
+      button.closest('details').open = false;
+      const target = button.dataset.viewId || view;
       if (action === 'create' || action === 'rename') {
-        openViewEditor(action);
+        openViewEditor(action, 'personal', target);
+        if (action === 'rename') form.elements.name.value = button.dataset.viewName || '';
         return;
       }
       if (action === 'delete' && !await ui.confirm('Delete this saved view?', {
@@ -243,12 +299,12 @@
       })) return;
       const fields = new FormData();
       if (action === 'default') fields.set('enabled', button.dataset.enabled);
-      save(action, fields);
+      save(action, fields, null, target);
     });
   }
   form.addEventListener('submit', event => {
     event.preventDefault();
     errorMessage.hidden = true;
-    save(form.dataset.action, new FormData(form));
+    save(form.dataset.action, new FormData(form), null, form.dataset.targetView || view);
   });
 })();

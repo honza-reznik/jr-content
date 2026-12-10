@@ -525,7 +525,7 @@
                             <input type="file" x-ref="fileInput" class="hidden" multiple
                                    accept="image/*,video/*"
                                    @change="handleFileSelect($event)">
-                            <div class="media-dropzone-inline"
+                            <div class="media-dropzone-inline jrc-drop-zone"
                                  @dragover.prevent="$el.classList.add('dragover')"
                                  @dragleave="$el.classList.remove('dragover')"
                                  @drop.prevent="handleFileDrop($event); $el.classList.remove('dragover')"

@@ -102,13 +102,14 @@ export function editorExtensions() {
 }
 
 export const HIGHLIGHT_COLORS = Object.freeze(['#fef08a', '#fed7aa', '#fecaca', '#bbf7d0', '#bae6fd', '#ddd6fe', '#fbcfe8', '#e7e5e4'])
+export const isHighlightColor = value => typeof value === 'string' && /^#[0-9a-f]{6}$/.test(value)
 const HighlightColor = Mark.create({
   name: 'highlightColor',
   addAttributes() {
     return { color: {
       default: null,
-      parseHTML: element => HIGHLIGHT_COLORS.includes(element.getAttribute('data-jrc-highlight')) ? element.getAttribute('data-jrc-highlight') : null,
-      renderHTML: attributes => HIGHLIGHT_COLORS.includes(attributes.color)
+      parseHTML: element => isHighlightColor(element.getAttribute('data-jrc-highlight')) ? element.getAttribute('data-jrc-highlight') : null,
+      renderHTML: attributes => isHighlightColor(attributes.color)
         ? { 'data-jrc-highlight': attributes.color, style: `background-color: ${attributes.color}` } : {},
     } }
   },
@@ -117,14 +118,14 @@ const HighlightColor = Mark.create({
   renderMarkdown(node, helpers) {
     const content = helpers.renderChildren(node)
     const color = node.attrs?.color
-    return HIGHLIGHT_COLORS.includes(color) ? `<mark data-jrc-highlight="${color}" style="background-color: ${color}">${content}</mark>` : content
+    return isHighlightColor(color) ? `<mark data-jrc-highlight="${color}" style="background-color: ${color}">${content}</mark>` : content
   },
   markdownTokenizer: {
     name: 'jrcHighlightColor', level: 'inline',
     start: source => source.indexOf('<mark data-jrc-highlight='),
     tokenize(source, _tokens, lexer) {
       const match = /^<mark data-jrc-highlight="(#[0-9a-f]{6})" style="background-color: \1">([\s\S]*?)<\/mark>/.exec(source)
-      if (!match || !HIGHLIGHT_COLORS.includes(match[1])) return undefined
+      if (!match || !isHighlightColor(match[1])) return undefined
       return { type: 'jrcHighlightColor', raw: match[0], color: match[1], tokens: lexer.inlineTokens(match[2]) }
     },
   },
