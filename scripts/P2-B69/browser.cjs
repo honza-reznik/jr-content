@@ -42,22 +42,32 @@ async function checkFormats(page, width) {
     await picker.waitFor();
     const dateBox = await picker.boundingBox();
     assert.ok(dateBox.height >= 44);
+    await shot("detail");
     assert.ok(await table.evaluate(element => element.getBoundingClientRect().right <= innerWidth));
     assert.ok(await table.locator(".channel-tag-format").evaluateAll(labels =>
         labels.every(label => label.scrollWidth === label.clientWidth)));
+    const reels = table.getByRole("rowheader").filter({hasText: /Reel/});
+    assert.equal(await reels.count(), 2);
+    for (const channel of ["Studio A", "Studio B"]) {
+        const label = reels.getByText(channel, {exact: true});
+        await label.waitFor();
+        const {scrollWidth, clientWidth} = await label.evaluate(element => ({
+            scrollWidth: element.scrollWidth, clientWidth: element.clientWidth,
+        }));
+        assert.ok(scrollWidth <= clientWidth, `${channel} needs ${scrollWidth}px and has ${clientWidth}px`);
+    }
     assert.ok(await table.locator(".output-date-state").evaluateAll(states => states.every(state => {
         const bounds = state.getBoundingClientRect();
         const text = state.firstElementChild.getBoundingClientRect();
         return Math.abs(bounds.x + bounds.width / 2 - text.x - text.width / 2) < 1;
     })));
-    await shot("detail");
 
     const add = page.getByRole("combobox", {name: "Add format"});
     await add.click();
     const options = page.getByRole("listbox", {name: /Outputs to add/});
     await options.getByRole("option", {name: /Story/}).first().click();
     await options.waitFor({state: "hidden"});
-    await table.locator("tbody tr").nth(2).waitFor();
+    await table.getByRole("rowheader").filter({hasText: /Story/}).waitFor();
     assert.equal(await add.getAttribute("aria-expanded"), "false");
 
     // The named form control shadows the DOM action property, as it does in production.
@@ -145,6 +155,29 @@ async function checkFormats(page, width) {
     await page.locator('[data-content-panel] [data-tab="concept"]').waitFor();
     assert.equal(page.url(), initial);
     assert.deepEqual(navigations, []);
+
+    await publish.click();
+    await panel.waitFor();
+    const publishDate = panel.locator(`#publication-date-${target}`);
+    const publishInput = publishDate.locator('input[name="scheduled_at"]');
+    await publishDate.getByText("Publication date", {exact: true}).click();
+    assert.equal(await publishInput.inputValue(), "");
+    const savedInPublish = await save(setDate(fixture.date), "propose_output_date");
+    const {revision: savedRevision} = await savedInPublish.json();
+    assert.equal(await publishInput.inputValue(), fixture.date);
+    assert.equal(await publishDate.locator('input[name="date_revision"]').inputValue(), savedRevision);
+    assert.ok(await publishInput.isVisible());
+    assert.equal(page.url(), publishURL);
+    assert.deepEqual(navigations, []);
+    await publishInput.scrollIntoViewIfNeeded();
+    await shot("publish-date-synced");
+
+    await publishInput.fill(fixture.changed_date);
+    const publishPost = page.waitForResponse(response => response.request().method() === "POST");
+    await publishDate.getByRole("button", {name: "Save proposal"}).click();
+    assert.equal((await publishPost).status(), 302);
+    await panel.waitFor();
+    assert.equal(await input.inputValue(), fixture.changed_date);
 }
 
 async function main() {

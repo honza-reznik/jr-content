@@ -24,7 +24,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from apps.approvals import comments as comment_services
 from apps.approvals.edits import review_return_hint, review_return_notice
 from apps.approvals.models import ApprovalAction, PostComment
-from apps.calendar.drag import change_output_date, date_revision, drop_refusal
+from apps.calendar.drag import change_output_date, date_revision, drop_refusal, is_clearable_date_proposal
 from apps.composer.managers import is_pending_content, pending_content, visible_content, with_content_item_counts
 from apps.composer.models import PlatformPost, Post
 from apps.jrc_texts import services as text_services
@@ -934,6 +934,7 @@ def content_detail(request, workspace_id, post_id):
                             "revision": date_revision(updated_date.output),
                             "state": updated_date.state,
                             "action": _header_date_action(updated_date),
+                            "can_clear": is_clearable_date_proposal(updated_output),
                         }
                     )
                 messages.success(
@@ -1549,7 +1550,14 @@ def _format_rows(post, membership, return_to):
         }
         links["script"] += f"#script-output-{row.output.pk}"
         tags.append(
-            {"output": row.output, "date": row, "action": action, "revision": date_revision(row.output), "links": links}
+            {
+                "output": row.output,
+                "date": row,
+                "action": action,
+                "can_clear": is_clearable_date_proposal(row.output),
+                "revision": date_revision(row.output),
+                "links": links,
+            }
         )
     return tags
 

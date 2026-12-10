@@ -161,13 +161,14 @@
     .content-header-actions > [data-stage-field], .content-header-actions > .content-trash-link { flex:1 1 0; max-width:10rem; min-width:0; }
     .formats-table th, .formats-table td { padding:.375rem .125rem; }
     .channel-tag-rename summary { min-width:22px; }
-    .format-name-column { width:30%; }
-    .format-icon-column { width:8%; }
-    .format-date-column { width:30%; }
+    .format-name-column { width:42%; }
+    .format-icon-column { width:6.2%; }
+    .format-date-column { width:27%; }
     .format-date, .format-menu { font-size:.75rem; }
     .format-menu { position:fixed; inset:auto 1rem 1rem; width:auto; }
     .channel-tag-name { gap:.2rem; padding-inline:.2rem; }
-    .format-channel-name { display:none; }
+    .channel-tag-format { flex-shrink:0; max-width:50%; }
+    .format-youtube-icon { width:18px; }
     .format-date-picker svg { display:none; }
     .format-date-input { font-size:16px; }
     /* Fit Chromium's two-column date/time picker inside the narrow viewport. */

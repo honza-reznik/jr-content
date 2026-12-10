@@ -12,12 +12,15 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.calendar.drag import date_revision
+from apps.calendar.models import QueueEntry
+from apps.calendar.services import create_default_queue_and_slots
 from apps.composer.models import PlatformPost, Post
 from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_production.models import ManualPublication, PostProduction
 from apps.jrc_production.output_dates import card_date, output_stage
 from apps.jrc_production.services import add_content_channel, create_content
 from apps.members.models import WorkspaceMembership
+from apps.members.permissions import can_unschedule
 
 
 def _at(workspace, *args):
@@ -139,6 +142,7 @@ def test_header_date_picker_saves_and_clears_inline_without_redirect(client, wor
     assert response.json()["value"] == "2035-05-22T11:30"
     assert response.json()["state"] == "proposed"
     assert response.json()["action"] == "change_proposed_output_date"
+    assert response.json()["can_clear"] is True
     assert "Proposed" in response.json()["date_html"]
     reel.refresh_from_db()
     assert reel.proposed_publish_at == _at(workspace, 2035, 5, 22, 11, 30)
@@ -158,9 +162,54 @@ def test_header_date_picker_saves_and_clears_inline_without_redirect(client, wor
     assert response.json()["value"] == ""
     assert response.json()["state"] == "no_date"
     assert response.json()["action"] == "propose_output_date"
+    assert response.json()["can_clear"] is False
     assert "No date" in response.json()["date_html"]
     reel.refresh_from_db()
     assert reel.proposed_publish_at is None
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("role", ["client", "owner"])
+def test_header_cannot_clear_a_queued_date_even_when_displayed_as_proposed(
+    client, workspace, user, four_outputs, django_user_model, role
+):
+    post, reel, *_ = four_outputs
+    plan = _at(workspace, 2035, 5, 22, 11, 30)
+    PlatformPost.objects.filter(pk=reel.pk).update(status=PlatformPost.Status.SCHEDULED, scheduled_at=plan)
+    Post.objects.filter(pk=post.pk).update(scheduled_at=plan)
+    queue = create_default_queue_and_slots(reel.social_account)
+    entry = QueueEntry.objects.create(queue=queue, post=post, platform_post=reel, assigned_slot_datetime=plan)
+    reel.refresh_from_db()
+    if role == "client":
+        user = django_user_model.objects.create_user(email="client-b69@example.invalid", tos_accepted_at=timezone.now())
+        membership = WorkspaceMembership.objects.create(workspace=workspace, user=user, workspace_role=role)
+        assert not can_unschedule(membership, post)
+    client.force_login(user)
+
+    page = _detail(client, workspace, post)
+    tag = _tag(page.content.decode(), reel)
+    assert "Proposed" in tag and "data-output-date-form" in tag
+    assert "data-clear-date hidden" in tag
+    url = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
+    fields = {"platform_post": reel.pk, "from_header": "1", "date_revision": date_revision(reel)}
+    response = client.post(url, {**fields, "action": "clear_output_date"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+    assert response.status_code == 400
+    assert response.json()["error"] == "Only a proposed date can be cleared."
+    reel.refresh_from_db()
+    post.refresh_from_db()
+    entry.refresh_from_db()
+    assert reel.status == PlatformPost.Status.SCHEDULED
+    assert reel.scheduled_at == post.scheduled_at == entry.assigned_slot_datetime == plan
+
+    response = client.post(
+        url,
+        {**fields, "action": "change_output_date", "scheduled_at": "2035-05-23T12:15"},
+        HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+    )
+    assert response.status_code == 200 and response.json()["can_clear"] is False
+    reel.refresh_from_db()
+    entry.refresh_from_db()
+    assert reel.scheduled_at == entry.assigned_slot_datetime == _at(workspace, 2035, 5, 23, 12, 15)
 
 
 @pytest.mark.django_db
@@ -371,6 +420,23 @@ def test_header_corrects_manual_publication_to_a_past_date(client, workspace, us
     before = sibling.proposed_publish_at
     client.force_login(user)
     url = reverse("jrc_production:content_detail", args=[workspace.pk, post.pk])
+    tag = _tag(client.get(url).content.decode(), reel)
+    assert "data-output-date-form" in tag and "data-clear-date hidden" in tag
+    response = client.post(
+        url,
+        {
+            "action": "clear_output_date",
+            "platform_post": reel.pk,
+            "from_header": "1",
+            "date_revision": date_revision(reel),
+        },
+        HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+    )
+    assert response.status_code == 400
+    assert response.json()["error"] == "Only a proposed date can be cleared."
+    reel.refresh_from_db()
+    assert reel.published_at == reel.jrc_publication.published_at == actual
+
     response = client.post(
         url,
         {

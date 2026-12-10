@@ -25,13 +25,40 @@
         }
     }
 
+    async function refreshPublishDate(outputId) {
+        const selector = `[data-content-panel] [data-tab="publish"][data-output="${CSS.escape(outputId)}"]`;
+        const url = location.href;
+        const dateDetails = () => document.querySelector(selector)?.querySelector(`#publication-date-${CSS.escape(outputId)}`);
+        if (!window.jrcTabs || !document.querySelector(selector)) return;
+        let open = false;
+        const refreshed = await window.jrcTabs.refresh(url, {beforeSwap: () => {
+            if (location.href !== url || !document.querySelector(selector)) return false;
+            open = dateDetails()?.open;
+            return true;
+        }});
+        if (refreshed && open) {
+            const details = dateDetails();
+            if (details) details.open = true;
+        }
+    }
+
     async function saveOutputDate(form) {
         if (form.getAttribute("aria-busy") === "true") return;
         const feedback = form.querySelector("[data-date-feedback]");
         const input = form.querySelector('input[name="scheduled_at"]');
         const action = form.querySelector("[data-date-action]");
         const revision = form.querySelector('input[name="date_revision"]');
+        const clear = form.querySelector("[data-clear-date]");
+        const row = form.closest("[data-output-tag]");
         const value = input.value;
+        if (!value && clear.hidden) {
+            input.value = input.defaultValue;
+            if (input.value) {
+                feedback.textContent = "Only a proposed date can be cleared.";
+                feedback.dataset.state = "error";
+            }
+            return;
+        }
         action.value = value ? form.dataset.dateAction : form.dataset.clearAction;
         feedback.textContent = "Saving…";
         feedback.dataset.state = "saving";
@@ -49,21 +76,24 @@
                 return;
             }
             form.querySelector(".format-date-state").innerHTML = result.date_html;
-            form.closest("[data-output-tag]").dataset.outputState = result.state;
+            row.dataset.outputState = result.state;
             const moreChanges = input.value !== value;
             if (!moreChanges) input.value = result.value;
             input.defaultValue = result.value;
             form.dataset.dateAction = result.action;
             revision.value = result.revision;
-            feedback.textContent = "Saved";
-            feedback.dataset.state = "saved";
-            const clear = form.querySelector("[data-clear-date]");
             const clearFocused = document.activeElement === clear;
-            clear.hidden = !result.value;
+            clear.hidden = !result.can_clear;
             if (clear.hidden && clearFocused) {
                 const trigger = form.querySelector(".is-enhanced [data-open-date]") || input;
                 trigger.focus();
             }
+            const message = await refreshPublishDate(row.dataset.outputTag).then(
+                () => "Saved",
+                () => "Saved. The Publish tab could not be updated."
+            );
+            feedback.textContent = message;
+            feedback.dataset.state = "saved";
         } catch {
             feedback.textContent = DATE_SAVE_ERROR;
             feedback.dataset.state = "error";

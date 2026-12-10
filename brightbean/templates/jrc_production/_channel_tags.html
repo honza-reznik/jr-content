@@ -15,13 +15,13 @@
     <tr data-output-label="{{ platform_post.output_title }}" data-output-tag="{{ platform_post.id }}" data-output-state="{{ date.state }}">
         <th scope="row" class="format-name-cell">
             <div class="channel-tag" style="background:{{ platform_post.social_account.jrc_accent_color }};color:{{ platform_post.social_account.jrc_accent_text_color }}">
-                <span class="channel-tag-name">
+                <span class="channel-tag-name" title="{{ platform_post.output_title }}">
                     {% if platform_post.social_account.platform == "youtube" %}
                     <img class="format-youtube-icon" src="{% static 'brand/youtube/icon-red.png' %}" width="1255" height="1075" alt="" aria-hidden="true">
                     {% else %}
                     {% include "jrc_channels/icon.html" with account=platform_post.social_account %}
                     {% endif %}
-                    <span class="channel-tag-format" title="{{ platform_post.output_title }}">{{ platform_post.display_name }}</span>
+                    <span class="channel-tag-format">{{ platform_post.display_name }}</span>
                     <span class="format-channel-name">{{ platform_post.social_account.jrc_channel_name|default:platform_post.social_account.jrc_platform_name }}</span>
                 </span>
                 {% if can_manage_channels %}
@@ -61,7 +61,7 @@
                     </button>
                 </div>
                 <span class="format-date-feedback" data-date-feedback role="status" aria-live="polite"></span>
-                <button type="button" class="format-date-clear" data-clear-date{% if not date.at %} hidden{% endif %}>Clear date</button>
+                <button type="button" class="format-date-clear" data-clear-date{% if not tag.can_clear %} hidden{% endif %}>Clear date</button>
             </form>
             {% else %}
             {% include "jrc_production/_output_date_text.html" %}

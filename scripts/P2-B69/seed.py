@@ -31,9 +31,14 @@ for width, accent in ((1440, "#BE185D"), (390, "#0F766E")):
     workspace = Workspace.objects.create(organization=organization, name=f"Test Studio {width}", primary_color=accent)
     WorkspaceMembership.objects.create(workspace=workspace, user=user, workspace_role="owner")
     youtube = create_manual_channel(workspace, "youtube", "Test YouTube")
-    instagram = create_manual_channel(workspace, "instagram", "Test Instagram")
+    instagram = create_manual_channel(workspace, "instagram", "Studio A")
+    second_instagram = create_manual_channel(workspace, "instagram", "Studio B")
     post = create_content(
-        workspace, "TEST P2-B69 Format table", user, stage="editing", social_account_ids=[youtube.pk, instagram.pk]
+        workspace,
+        "TEST P2-B69 Format table",
+        user,
+        stage="editing",
+        social_account_ids=[youtube.pk, instagram.pk, second_instagram.pk],
     )
     saved = post.platform_posts.get(social_account=youtube)
     target = post.platform_posts.get(social_account=instagram)
