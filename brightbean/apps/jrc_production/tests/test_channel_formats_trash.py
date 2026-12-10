@@ -77,6 +77,8 @@ def test_settings_and_creation_ui_use_channel(client, channel, workspace, user, 
     change_channel_format(channel, "remove", "short_form")
     client.force_login(user)
     response = client.get(reverse("jrc_channels:profile", args=[workspace.pk]))
+    assert b"Manage settings" in response.content
+    response = client.get(reverse("jrc_channels:channel_settings", args=[workspace.pk, channel.pk, "formats"]))
     assert b"Reel (1 existing output)" in response.content
     assert b"Content type" in response.content and b"Video + images" in response.content
     assert b"Allows images" not in response.content
@@ -129,7 +131,7 @@ def test_format_change_requires_current_count_of_outputs_with_images(client, cha
 
     response = client.post(url, {**data, "confirmed_outputs": "2"})
     assert response.status_code == 302
-    assert response["Location"].endswith(f"#formats-{channel.pk}")
+    assert response["Location"].endswith(f"/channels/{channel.pk}/settings/formats/")
     channel.refresh_from_db()
     assert ("post" in channel_formats(channel)) == (action == "images")
     assert not channel_allows_images(channel, "post")
@@ -370,12 +372,12 @@ def test_formats_endpoint_permissions(client, workspace, channel, user, django_u
 
 
 def test_format_autosave_rejects_another_windows_stale_revision(client, workspace, channel, user):
-    profile_url = reverse("jrc_channels:profile", args=[workspace.pk])
     url = reverse("jrc_channels:formats", args=[workspace.pk, channel.pk])
     client.force_login(user)
     original = formats_revision(channel.jrc_channel)
     headers = {"Accept": "application/json"}
-    response = client.get(profile_url)
+    settings_url = reverse("jrc_channels:channel_settings", args=[workspace.pk, channel.pk, "formats"])
+    response = client.get(settings_url)
     assert f'name="revision" value="{original}"'.encode() in response.content
 
     data = {"action": "add_custom", "name": "Live <Q&A>", "revision": original}

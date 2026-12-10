@@ -4,7 +4,6 @@
     function openLinkedFormats() {
         const formats = document.getElementById(location.hash.slice(1));
         if (formats?.hasAttribute("data-channel-formats")) {
-            formats.open = true;
             formats.scrollIntoView({block: "start"});
         }
     }
@@ -53,15 +52,6 @@
         }
 
         function replaceFields(replacement, action) {
-            const oldCustom = fields.querySelector("[data-format-add-custom]");
-            if (action !== "add_custom") {
-                const newCustom = replacement.querySelector("[data-format-add-custom]");
-                newCustom.open = oldCustom.open;
-                for (const name of ["name", "allows_images"]) {
-                    newCustom.querySelector('[name="' + name + '"]').value =
-                        oldCustom.querySelector('[name="' + name + '"]').value;
-                }
-            }
             fields.replaceWith(replacement);
             fields = replacement;
             window.jrcUI.refresh(fields);
@@ -152,7 +142,7 @@
                 if (restoreFocus && (document.activeElement === document.body || !document.activeElement)) {
                     const format = data.get("format");
                     const row = format && fields.querySelector('[data-format-row="' + CSS.escape(format) + '"]');
-                    const next = action === "add_custom" ? fields.querySelector('[data-format-focus="custom"]')
+                    const next = action === "add_custom" ? fields.querySelector('[data-format-focus="add"]')
                         : (row || fields).querySelector('[data-format-focus="' + action + '"]:not(:disabled)');
                     focusControl(control?.isConnected && !control.hidden ? control
                         : next || row?.querySelector("select") || summary);
@@ -258,7 +248,13 @@
         formats.addEventListener("change", event => {
             const select = event.target;
             if (select.matches("[data-format-add-built-in]")) {
-                if (select.value) saveAction(select.form, "add", select);
+                const custom = select.value === "__custom__";
+                const customFields = select.form.querySelector("[data-format-custom-fields]");
+                customFields.hidden = !custom;
+                customFields.querySelectorAll("input,select,button").forEach(control => { control.disabled = !custom; });
+                customFields.querySelector('[name="name"]').required = custom;
+                if (custom) customFields.querySelector('[name="name"]').focus();
+                else if (select.value) saveAction(select.form, "add", select);
             } else if (select.matches('[data-format-row] select[name="allows_images"]')) {
                 saveAction(select.form, "images", select);
             }

@@ -1,0 +1,102 @@
+{% extends "layouts/workspace_settings.html" %}
+{% load static %}
+{% block title %}{{ channel.profile.display_name|default:channel.account.account_name }} · Channel settings · JR Content{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{% static 'jrc_channels/formats.css' %}">
+<style>
+    .channel-settings { max-width: 880px; min-width: 0; color: var(--text-primary); }
+    .channel-settings h1 { font-size: 1.75rem; font-weight: 700; overflow-wrap: anywhere; }
+    .channel-settings h2 { font-size: 1.125rem; font-weight: 650; }
+    .channel-settings p { color: var(--text-secondary); line-height: 1.6; }
+    .channel-settings-heading { display:flex; align-items:center; gap:12px; margin-bottom:20px; }
+    .channel-settings-heading img { width:40px; height:40px; object-fit:contain; }
+    .channel-settings-tabs { display:flex; gap:4px; overflow-x:auto; border-bottom:1px solid var(--border); margin-bottom:24px; }
+    .channel-settings-tabs a { display:inline-flex; align-items:center; min-height:44px; padding:0 16px; border-bottom:2px solid transparent; color:var(--text-secondary); font-size:14px; font-weight:600; text-decoration:none; white-space:nowrap; }
+    .channel-settings-tabs a[aria-current="page"] { border-color:var(--primary); color:var(--primary-text); }
+    .channel-settings-panel { min-width:0; border:1px solid var(--border); border-radius:14px; background:var(--surface-0); padding:20px; }
+    .channel-settings-panel > p { margin:6px 0 18px; font-size:14px; }
+    .channel-settings .profile-fields { display:grid; grid-template-columns:1fr 1fr; gap:16px; margin:18px 0; }
+    .channel-settings .profile-field { min-width:0; }
+    .channel-settings .profile-field label { display:block; font-size:14px; font-weight:600; margin-bottom:7px; }
+    .channel-settings .profile-field :is(input,select) { width:100%; min-width:0; min-height:44px; padding:10px 12px; border:1px solid #a8a29e; border-radius:8px; background:var(--surface-0); font-size:16px; color:var(--text-primary); }
+    .profile-button { display:inline-flex; justify-content:center; align-items:center; min-height:44px; padding:9px 18px; border:1px solid var(--border); background:var(--surface-0); border-radius:10px; font-size:14px; font-weight:600; cursor:pointer; color:var(--text-primary); }
+    .profile-button.primary { background:var(--primary); color:var(--accent-text,white); border-color:color-mix(in srgb,var(--accent-text,white) 22%,var(--primary)); }
+    .profile-help { margin-top:6px; font-size:13px; }
+    .channel-settings :is(button,a,input,select):focus-visible { outline:3px solid var(--primary); outline-offset:3px; }
+    .channel-icon-settings { margin-top:24px; padding-top:20px; border-top:1px solid var(--border); }
+    .channel-icon-settings form { margin-top:12px; }
+    .channel-icon-settings input[type=file] { display:block; max-width:100%; margin:8px 0; }
+    @media (max-width:600px) { .channel-settings-panel { padding:16px; } .channel-settings .profile-fields { grid-template-columns:1fr; } .channel-settings h1 { font-size:1.5rem; } }
+</style>
+{% endblock %}
+{% block content %}
+<div class="channel-settings">
+    <header class="channel-settings-heading">
+        {% include "jrc_channels/icon.html" with account=channel.account %}
+        <div><p style="font-size:13px">{{ channel.account.get_platform_display }} · Channel settings</p><h1>{{ channel.profile.display_name|default:channel.account.account_name }}</h1></div>
+    </header>
+    <nav class="channel-settings-tabs" aria-label="Channel settings">
+        <a href="{% url 'jrc_channels:channel_settings' workspace_id=workspace.id account_id=channel.account.pk tab='general' %}"{% if tab == 'general' %} aria-current="page"{% endif %}>General</a>
+        <a href="{% url 'jrc_channels:channel_settings' workspace_id=workspace.id account_id=channel.account.pk tab='formats' %}"{% if tab == 'formats' %} aria-current="page"{% endif %}>Formats</a>
+        <a href="{% url 'jrc_channels:channel_settings' workspace_id=workspace.id account_id=channel.account.pk tab='colours' %}"{% if tab == 'colours' %} aria-current="page"{% endif %}>Colours</a>
+    </nav>
+    {% if tab == 'general' %}
+    <section class="channel-settings-panel" aria-labelledby="general-title">
+        <h2 id="general-title">General</h2>
+        <p>Update this channel’s name and profile link.</p>
+        {% if can_manage_channels %}
+        <form method="post" action="{% url 'jrc_channels:edit' workspace_id=workspace.id account_id=channel.account.pk %}">
+            {% csrf_token %}
+            <div class="profile-fields">{% for field in channel.form %}<div class="profile-field">{{ field.label_tag }}{{ field }}{% if field.help_text %}<p class="profile-help">{{ field.help_text }}</p>{% endif %}{{ field.errors }}</div>{% endfor %}</div>
+            <button class="profile-button primary" type="submit">Save changes</button>
+        </form>
+        {% else %}<p>You can view these settings. Ask a workspace owner or manager to make changes.</p>{% endif %}
+        {% if channel.account.platform == 'custom' and can_manage_channels %}
+        <div class="channel-icon-settings">
+            <h2>Channel icon</h2>
+            <p>The website icon is used by default. An uploaded image takes priority.</p>
+            <form method="post" action="{% url 'jrc_channels:favicon' workspace_id=workspace.id account_id=channel.account.pk %}">
+                {% csrf_token %}<button class="profile-button" type="submit" {% if not channel.profile.profile_url %}disabled{% endif %}>Refresh website icon</button>
+            </form>
+            <form method="post" enctype="multipart/form-data" action="{% url 'jrc_channels:icon' workspace_id=workspace.id account_id=channel.account.pk %}" data-channel-icon-form>
+                {% csrf_token %}<label for="icon-{{ channel.account.pk }}">Upload icon</label>
+                <input id="icon-{{ channel.account.pk }}" type="file" name="icon" accept="image/png,image/jpeg,image/webp" required aria-describedby="icon-status-{{ channel.account.pk }}">
+                <p id="icon-status-{{ channel.account.pk }}" class="profile-help" data-icon-status role="status" aria-live="polite"></p>
+                <p class="profile-help">PNG, JPG or WebP, up to 1 MB. SVG is not supported.</p>
+                <button class="profile-button" type="submit">Upload icon</button>
+            </form>
+            {% if channel.profile.icon %}<form method="post" action="{% url 'jrc_channels:icon' workspace_id=workspace.id account_id=channel.account.pk %}">{% csrf_token %}<button class="profile-button" name="remove_icon" value="1">{% if channel.profile.favicon %}Use website icon{% else %}Use default icon{% endif %}</button></form>{% endif %}
+        </div>
+        {% endif %}
+    </section>
+    {% elif tab == 'formats' %}
+    <section class="channel-settings-panel" aria-labelledby="formats-title">
+        <h2 id="formats-title">Formats</h2>
+        {% if can_manage_formats %}{% include "jrc_channels/formats.html" %}{% else %}<p>You can view these settings. Ask a workspace owner or manager to change formats.</p>{% endif %}
+    </section>
+    {% else %}
+    <section class="channel-settings-panel" aria-labelledby="colours-title">
+        <h2 id="colours-title">Colours</h2>
+        {% if can_manage_colors %}
+        {% url 'jrc_channels:channel_color' workspace_id=workspace.id account_id=channel.account.pk as channel_colour_url %}
+        {% include "jrc_channels/color_picker.html" with action=channel_colour_url form=channel.color_form current_color=channel.account.jrc_accent_color text_color=channel.account.jrc_accent_text_color preview_label=channel.profile.display_name|default:channel.account.account_name %}
+        {% else %}<p>You can view these settings. Ask a workspace owner or manager to change the channel colour.</p>{% endif %}
+    </section>
+    {% endif %}
+</div>
+{% endblock %}
+{% block extra_js %}
+<script src="{% static 'jrc_channels/icon-upload.js' %}" nonce="{{ request.csp_nonce }}"></script>
+<script src="{% static 'jrc_channels/formats.js' %}" nonce="{{ request.csp_nonce }}" defer></script>
+<script nonce="{{ request.csp_nonce }}">
+document.addEventListener('DOMContentLoaded', function () {
+    function luminance(hex) { const c=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4); return c[0]*.2126+c[1]*.7152+c[2]*.0722; }
+    document.querySelectorAll('[data-colour-control]').forEach(control=>{
+        const picker=control.querySelector('[data-colour-picker]'),hex=control.querySelector('input[name="color"]'),preview=control.querySelector('[data-colour-preview]'),value=control.querySelector('[data-colour-value]');
+        if(!picker||!hex)return;
+        picker.addEventListener('input',()=>{hex.value=picker.value.toUpperCase();hex.dispatchEvent(new Event('input',{bubbles:true}));});
+        hex.addEventListener('input',()=>{if(/^#[0-9a-f]{6}$/i.test(hex.value)){picker.value=hex.value;preview.style.backgroundColor=hex.value;const l=luminance(hex.value);preview.style.color=(1.05/(l+.05))>=((l+.05)/.05)?'#FFFFFF':'#000000';value.textContent=hex.value.toUpperCase();}});
+    });
+});
+</script>
+{% endblock %}

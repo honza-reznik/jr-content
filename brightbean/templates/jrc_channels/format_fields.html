@@ -36,35 +36,30 @@
         {% endfor %}
     </div>
     <div class="format-additions">
-        {% if channel.available_formats %}
-        <form method="post" action="{{ formats_url }}">
+        <form method="post" action="{{ formats_url }}" class="format-add-form" data-format-add-form>
             {% csrf_token %}
             <input type="hidden" name="revision" value="{{ channel.revision }}">
-            <select class="format-type" name="format" aria-label="Add built-in format" data-format-add-built-in data-format-focus="add">
-                <option value="" selected>Add built-in format</option>
+            <label class="format-add-select-label">Add format
+            <select class="format-type" name="format" aria-label="Add format" data-format-add-built-in data-format-focus="add">
+                <option value="" selected>Choose a format</option>
                 {% for row in channel.available_formats %}
                 <option value="{{ row.format }}">{{ row.name }}{% if row.used %} ({{ row.used }} existing output{{ row.used|pluralize }}){% endif %}</option>
                 {% endfor %}
+                <option value="__custom__">Custom</option>
             </select>
-        </form>
-        {% endif %}
-        <details class="format-add-custom" data-format-add-custom>
-            <summary data-format-focus="custom">Add custom format</summary>
-            <form method="post" action="{{ formats_url }}" class="format-custom-form">
-                {% csrf_token %}
-                <input type="hidden" name="revision" value="{{ channel.revision }}">
-                <label class="profile-field">Format name
-                    <input name="name" maxlength="100" required autocomplete="off" data-format-focus="custom-name">
+            </label>
+            <div class="format-custom-fields" data-format-custom-fields hidden>
+                <label class="format-custom-name">Format name
+                    <input name="name" maxlength="100" autocomplete="off" data-format-focus="custom-name" disabled>
                 </label>
-                <label class="profile-field">Content type
-                    <select class="format-type" name="allows_images" data-format-focus="custom-type">
+                <label class="format-custom-content">Content type
+                    <select class="format-type" name="allows_images" data-format-focus="custom-type" disabled>
                         <option value="0">Video</option>
                         <option value="1">Video + images</option>
                     </select>
                 </label>
-                <button class="profile-button primary" type="submit" name="action" value="add_custom" data-format-focus="add_custom">Add custom format</button>
-                <p class="profile-help">Custom formats are published manually.</p>
-            </form>
-        </details>
+                <button class="profile-button primary" type="submit" name="action" value="add_custom" data-format-focus="add_custom" disabled>Add format</button>
+            </div>
+        </form>
     </div>
 </fieldset>

@@ -241,8 +241,12 @@ def test_identity_on_board_detail_caption_publish_and_switcher(owner, user, work
         assert f'data-channel-icon="{account.pk}"' in html
     board_html = owner.get(reverse("jrc_production:board")).content.decode()
     assert f"?client={workspace.pk}&amp;channel={account.pk}" in board_html
-    assert f"#title-{account.pk}" in board_html
-    profile_html = owner.get(url(workspace, "profile")).content.decode()
+    assert f"/channels/{account.pk}/settings/" in board_html
+    colour_url = reverse(
+        "jrc_channels:channel_settings",
+        kwargs={"workspace_id": workspace.pk, "account_id": account.pk, "tab": "colours"},
+    )
+    profile_html = owner.get(colour_url).content.decode()
     assert 'type="color"' in profile_html
     assert "data-colour-picker" in profile_html
     # Known platforms retain the existing Brightbean SVG, with or without a local profile.
