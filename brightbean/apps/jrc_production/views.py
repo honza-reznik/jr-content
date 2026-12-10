@@ -933,6 +933,7 @@ def content_detail(request, workspace_id, post_id):
                             "value": local_value,
                             "revision": date_revision(updated_date.output),
                             "state": updated_date.state,
+                            "action": _header_date_action(updated_date),
                         }
                     )
                 messages.success(
@@ -1529,18 +1530,19 @@ def _channel_tags_context(post, membership, return_to):
     }
 
 
+def _header_date_action(row):
+    if row.at is None:
+        return "propose_output_date"
+    if row.output.publication_timing.proposed and not row.published:
+        return "change_proposed_output_date"
+    return "change_output_date"
+
+
 def _format_rows(post, membership, return_to):
     """Each format's destinations, date state and permitted date change."""
     tags = []
     for row in content_output_dates(post):
-        action = ""
-        if drop_refusal(row.output, membership, date_only=True) is None:
-            if row.at is None:
-                action = "propose_output_date"
-            elif row.output.publication_timing.proposed and not row.published:
-                action = "change_proposed_output_date"
-            else:
-                action = "change_output_date"
+        action = _header_date_action(row) if drop_refusal(row.output, membership, date_only=True) is None else ""
         links = {
             tab: tab_query(tab, output=row.output.pk if tab != "script" else None, return_to=return_to)
             for tab in ("script", "content", "thumbnails", "approval", "publish")

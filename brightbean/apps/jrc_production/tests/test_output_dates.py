@@ -138,6 +138,7 @@ def test_header_date_picker_saves_and_clears_inline_without_redirect(client, wor
     assert response.status_code == 200
     assert response.json()["value"] == "2035-05-22T11:30"
     assert response.json()["state"] == "proposed"
+    assert response.json()["action"] == "change_proposed_output_date"
     assert "Proposed" in response.json()["date_html"]
     reel.refresh_from_db()
     assert reel.proposed_publish_at == _at(workspace, 2035, 5, 22, 11, 30)
@@ -156,6 +157,7 @@ def test_header_date_picker_saves_and_clears_inline_without_redirect(client, wor
     assert response.status_code == 200
     assert response.json()["value"] == ""
     assert response.json()["state"] == "no_date"
+    assert response.json()["action"] == "propose_output_date"
     assert "No date" in response.json()["date_html"]
     reel.refresh_from_db()
     assert reel.proposed_publish_at is None

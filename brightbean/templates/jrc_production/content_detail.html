@@ -66,8 +66,10 @@
                 {% timezone workspace.effective_timezone %}
                 <form method="post" action="{{ detail_tab_query }}" class="pending-stage-form" data-pending-stage>{% csrf_token %}
                     <input type="hidden" name="action" value="change_pending_stage">
-                    <label class="sr-only" for="content-stage">Stage</label>
-                    <select id="content-stage" name="stage" class="content-field">{% for value, label in pending_stage_choices %}<option value="{{ value }}"{% if value == pending_stage %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+                    <div class="pending-stage-choice">
+                        <label class="content-stage-label" for="content-stage">Stage</label>
+                        <select id="content-stage" name="stage" class="content-field">{% for value, label in pending_stage_choices %}<option value="{{ value }}"{% if value == pending_stage %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+                    </div>
                     {% if can_plan_pending %}
                     <label class="pending-stage-date" data-pending-date-label>Publication date ({{ workspace.effective_timezone }})
                         <input type="datetime-local" name="publish_at" value="{{ pending_date|date:'Y-m-d\TH:i' }}" class="content-field">

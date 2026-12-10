@@ -14,46 +14,68 @@
         if (trashLabel && Number.isInteger(count)) trashLabel.textContent = `Trash (${count})`;
     };
     const CHANNEL_TABS = new Set(["content", "shotlist", "script", "thumbnails", "caption", "approval", "publish"]);
+    const DATE_SAVE_ERROR = "The date could not be saved.";
     let busy = false;
 
+    function enhanceDatePickers() {
+        if (typeof HTMLInputElement.prototype.showPicker !== "function") return;
+        for (const control of box.querySelectorAll(".format-date-control")) {
+            control.querySelector(".format-date-input").tabIndex = -1;
+            control.classList.add("is-enhanced");
+        }
+    }
+
     async function saveOutputDate(form) {
+        if (form.getAttribute("aria-busy") === "true") return;
         const feedback = form.querySelector("[data-date-feedback]");
         const input = form.querySelector('input[name="scheduled_at"]');
         const action = form.querySelector("[data-date-action]");
         const revision = form.querySelector('input[name="date_revision"]');
-        action.value = input.value ? form.dataset.dateAction : form.dataset.clearAction;
+        const value = input.value;
+        action.value = value ? form.dataset.dateAction : form.dataset.clearAction;
         feedback.textContent = "Saving…";
         feedback.dataset.state = "saving";
         form.setAttribute("aria-busy", "true");
         try {
-            const response = await fetch(form.action, {
+            const response = await fetch(form.getAttribute("action"), {
                 method: "POST", body: new FormData(form), credentials: "same-origin",
                 headers: {Accept: "application/json", "X-Requested-With": "XMLHttpRequest"},
             });
-            const result = await response.json();
-            if (!response.ok) throw new Error(result.error || "The date could not be saved.");
+            const result = await response.json().catch(() => null);
+            if (!response.ok || response.redirected || typeof result?.date_html !== "string") {
+                feedback.textContent = result?.error || DATE_SAVE_ERROR;
+                feedback.dataset.state = "error";
+                input.value = input.defaultValue;
+                return;
+            }
             form.querySelector(".format-date-state").innerHTML = result.date_html;
             form.closest("[data-output-tag]").dataset.outputState = result.state;
-            input.value = result.value;
+            const moreChanges = input.value !== value;
+            if (!moreChanges) input.value = result.value;
+            input.defaultValue = result.value;
+            form.dataset.dateAction = result.action;
             revision.value = result.revision;
             feedback.textContent = "Saved";
             feedback.dataset.state = "saved";
-            form.querySelector("[data-clear-date]")?.remove();
-            if (result.value) {
-                const clear = document.createElement("button");
-                clear.type = "button";
-                clear.className = "format-date-clear";
-                clear.dataset.clearDate = "";
-                clear.textContent = "Clear date";
-                form.append(clear);
+            const clear = form.querySelector("[data-clear-date]");
+            const clearFocused = document.activeElement === clear;
+            clear.hidden = !result.value;
+            if (clear.hidden && clearFocused) {
+                const trigger = form.querySelector(".is-enhanced [data-open-date]") || input;
+                trigger.focus();
             }
-        } catch (error) {
-            feedback.textContent = error.message || "The date could not be saved.";
+        } catch {
+            feedback.textContent = DATE_SAVE_ERROR;
             feedback.dataset.state = "error";
+            input.value = input.defaultValue;
         } finally {
             form.removeAttribute("aria-busy");
         }
+        // A picker can emit another change before the last request has finished.
+        if (form.isConnected && input.value !== input.defaultValue) saveOutputDate(form);
     }
+
+    enhanceDatePickers();
 
     function say(text, error) {
         const status = box.querySelector("[data-channel-status], [data-channel-error]");
@@ -95,6 +117,7 @@
         }
         close();
         box.innerHTML = result.html;
+        enhanceDatePickers();
         window.htmx?.process(box);
         updateTrashCount(result.trash_count);
         if (result.undo) {
@@ -143,11 +166,35 @@
     });
 
     box.addEventListener("click", (event) => {
+        const picker = event.target.closest("[data-open-date]");
+        if (picker) {
+            const control = picker.closest(".format-date-control");
+            const input = control.querySelector(".format-date-input");
+            try { input.showPicker(); }
+            catch {
+                control.classList.remove("is-enhanced");
+                input.removeAttribute("tabindex");
+                input.focus();
+            }
+            return;
+        }
         const clear = event.target.closest("[data-clear-date]");
         if (!clear) return;
         const form = clear.closest("[data-output-date-form]");
         form.querySelector('input[name="scheduled_at"]').value = "";
         form.requestSubmit();
+    });
+
+    box.addEventListener("click", (event) => {
+        const link = event.target.closest("[data-open-output-publish]");
+        if (!link || !window.jrcTabs || event.defaultPrevented || event.button !== 0 ||
+            event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        window.jrcTabs.show(link.href, {
+            push: true,
+            focus: '[data-output-link][aria-current="page"]',
+            navigateOnError: false,
+        });
     });
 
     async function add(option) {
@@ -328,6 +375,7 @@
             if (!response.ok || response.redirected) return;
             const result = await response.json();
             box.innerHTML = result.html;
+            enhanceDatePickers();
             window.htmx?.process(box);
             updateTrashCount(result.trash_count);
             // Version editors and Content refresh their own panel after a Trash action.
