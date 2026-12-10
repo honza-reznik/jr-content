@@ -452,8 +452,10 @@ def test_script_lists_every_output_by_id_even_a_single_one(client, two_outputs, 
     extra = add_content_channel(post, youtube.pk, user, "short_form")
     html = _tab(client, post, "script").content
     assert b'id="script-sections-toggle"' in html
+    assert b'data-script-platform="youtube"' in html
     state = client.get(reverse("jrc_texts:script", args=[workspace.pk, post.pk])).json()
     assert state["shown"] is None
+    assert {row["platform"] for row in state["output_choices"]} == {"youtube"}
     assert [(row["id"], row["label"]) for row in state["output_choices"]] == [
         (str(video.pk), "YouTube · Video · Ella YT"),
         (str(shorts.pk), "YouTube · Shorts 1 · Ella YT"),

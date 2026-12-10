@@ -4,7 +4,7 @@ The element ids stay script-* because the built editor (dist/script.js) looks th
 {% if text_kind == "concept" %}
 <div id="script-panel" data-noun="concept" data-empty="No concept yet. Write down the idea: the angle, the hook and the key points." data-url="{% url 'jrc_texts:concept' workspace_id=workspace.id post_id=post.id %}">
 {% else %}
-<div id="script-panel" data-noun="script" data-empty="No script yet. Add an outline, talking points or a full script." data-url="{% url 'jrc_texts:script' workspace_id=workspace.id post_id=post.id %}">
+<div id="script-panel" data-noun="script" data-outline-user="{{ request.user.pk }}" data-empty="No script yet. Add an outline, talking points or a full script." data-url="{% url 'jrc_texts:script' workspace_id=workspace.id post_id=post.id %}">
 {% endif %}
     <span data-version-name-base="{% url 'jrc_production:content_detail' workspace_id=workspace.id post_id=post.id %}"></span>
     {% csrf_token %}
@@ -16,6 +16,12 @@ The element ids stay script-* because the built editor (dist/script.js) looks th
         <div><p id="script-version" class="mt-1 text-sm text-stone-500">Loading script…</p></div>
         {% endif %}
         <div class="script-actions">
+            {% if text_kind == "script" %}
+            <button id="script-sections-toggle" type="button" aria-expanded="false" aria-controls="script-sections" class="script-popup-trigger" hidden>
+                <svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 5h16M8 12h12m-8 7h8"/></svg>
+                Contents
+            </button>
+            {% endif %}
             <button id="script-copy" type="button">Copy</button>
             <button id="script-latest" type="button" hidden>Back to latest</button>
         </div>
@@ -27,22 +33,32 @@ The element ids stay script-* because the built editor (dist/script.js) looks th
         <p id="script-status" class="jrc-save-status" role="status" aria-live="polite" data-save-status></p>
         <button id="script-reload" type="button">Reload {% if text_kind == "concept" %}concept{% else %}script{% endif %}</button>
     </div>
-    {% if text_kind == "script" %}
-    <nav id="script-sections" class="script-sections" aria-label="Script contents" hidden>
-        <button id="script-sections-toggle" type="button" aria-expanded="false" aria-controls="script-sections-menu">Format headings</button>
-        <div id="script-sections-menu" hidden>
-            <div id="script-section-links" class="script-sections-actions" role="group" aria-label="Jump to heading"></div>
-            <button id="script-section-add" type="button" aria-expanded="false" aria-controls="script-section-choices">Add format heading</button>
-            <div id="script-section-choices" class="script-sections-actions" role="group" aria-label="Choose a format" hidden></div>
-        </div>
-    </nav>
-    {% endif %}
     <noscript><p>Enable JavaScript to read and edit the {% if text_kind == "concept" %}concept{% else %}script{% endif %}.</p></noscript>
     <div class="script-layout">
+        <div class="script-writing">
+        {% if text_kind == "script" %}
+        <nav id="script-sections" aria-label="Script contents" hidden>
+            <button id="script-section-add" type="button" aria-expanded="false" aria-controls="script-format-choices" hidden>+ Format heading</button>
+            <p id="script-section-empty" class="script-outline-empty">No headings yet.</p>
+            <ol id="script-section-links" aria-label="Jump to heading"></ol>
+        </nav>
+        {% endif %}
         <div class="script-paper">
             <div id="script-toolbar" role="toolbar" aria-label="Text formatting" hidden>
                 <button type="button" data-command="paragraph" aria-label="Paragraph">Text</button>
+                {% if text_kind == "script" %}
+                <div data-edit-only>
+                    <button id="script-heading-toggle" type="button" class="script-popup-trigger" aria-expanded="false" aria-controls="script-heading-choices">Heading <span aria-hidden="true">⌄</span></button>
+                    <div id="script-heading-choices" class="jrc-version-menu" popover="auto" role="group" aria-label="Heading level">
+                        <button type="button" data-heading-level="1">H1</button>
+                        <button type="button" data-heading-level="2">H2</button>
+                        <button type="button" data-heading-level="3">H3</button>
+                        <button id="script-format-open" type="button" aria-controls="script-format-choices" aria-expanded="false">Format heading <span aria-hidden="true">›</span></button>
+                    </div>
+                </div>
+                {% else %}
                 <button type="button" data-command="h2" aria-label="Heading">Heading</button>
+                {% endif %}
                 <button type="button" data-command="bold" aria-label="Bold"><strong>B</strong></button>
                 <button type="button" data-command="italic" aria-label="Italic"><em>I</em></button>
                 <div class="script-palette-wrap"><button type="button" data-palette="text" aria-label="Text color" aria-expanded="false" class="script-palette-trigger"><span class="script-color-letter" data-edit-only>A</span><span class="script-readonly-label">Custom colors</span><span aria-hidden="true">⌄</span></button>
@@ -82,6 +98,13 @@ The element ids stay script-* because the built editor (dist/script.js) looks th
                 <button type="button" data-command="redo" aria-label="Redo">↷</button>
             </div>
             <div id="script-editor" aria-busy="true"></div>
+        </div>
+        {% if text_kind == "script" %}
+        <div id="script-format-choices" class="jrc-version-menu" popover="auto" role="group" aria-label="Choose a format"></div>
+        {% for platform in script_platforms %}
+        <template data-script-platform="{{ platform }}">{% include "partials/_platform_icon.html" with platform=platform size="sm" only %}</template>
+        {% endfor %}
+        {% endif %}
         </div>
         <aside class="script-versions script-sidebar" aria-label="{% if text_kind == "concept" %}Concept{% else %}Script{% endif %} versions"><h3>Saved versions</h3><p class="script-version-help">Choose a version to read it.</p><ol id="script-versions"></ol></aside>
         <div class="script-followup">

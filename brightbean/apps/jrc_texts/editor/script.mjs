@@ -3,7 +3,8 @@ import { Placeholder } from '@tiptap/extensions'
 import { editorExtensions } from './extensions.mjs'
 import { renderVersions as versionTiles, compareVersions, syncVersionComments, versionLabel, versionDate as date } from './version-controls.mjs'
 import { mountCaptions } from './captions.mjs'
-import { ScriptOutputHeadings, filterPastedOutputs, outputHeadings } from './output-sections.mjs'
+import { ScriptOutputHeadings, filterPastedOutputs } from './output-sections.mjs'
+import { mountScriptOutline } from './script-outline.mjs'
 
 // Script and Concept tabs (P1-B08). P2-B08: the text is edited right in place and saves automatically
 // (window.jrcAutosave, jrc_production/autosave.js); the server applies the version rule: the first edit
@@ -27,9 +28,7 @@ function mount(panel) {
 
   const editable = () => !!state?.can_edit && !selected && !busy && !destroyed
   const sections = $('sections')
-  const sectionMenu = $('sections-menu'), sectionToggle = $('sections-toggle')
-  const sectionLinks = $('section-links'), sectionAdd = $('section-add'), sectionChoices = $('section-choices')
-  let choosingOutput = false, renderedLinks = '', renderedChoices = '', loadedOutputChoices = ''
+  let outline, loadedOutputChoices = ''
   let knownOutputs = new Set()
   // Created before the editor: TipTap may report its first transaction while being constructed.
   const saver = autosave.create({
@@ -53,7 +52,11 @@ function mount(panel) {
   })
   const editor = new Editor({
     element: $('editor'),
-    extensions: [...editorExtensions(), ...(sections ? [ScriptOutputHeadings] : []), Placeholder.configure({ placeholder: panel.dataset.empty || `Write the ${noun}…` })],
+    extensions: [
+      ...editorExtensions({ focusableHeadings: !!sections }),
+      ...(sections ? [ScriptOutputHeadings] : []),
+      Placeholder.configure({ placeholder: panel.dataset.empty || `Write the ${noun}…` }),
+    ],
     content: empty,
     editable: false,
     editorProps: {
@@ -64,6 +67,7 @@ function mount(panel) {
       },
     },
     onUpdate() { if (editable()) saver.changed() },
+    onFocus() { outline?.focus() },
     onTransaction({ editor: current, transaction }) {
       for (const button of toolbar.querySelectorAll('[data-command]')) {
         const command = button.dataset.command
@@ -79,66 +83,9 @@ function mount(panel) {
           choice.setAttribute('aria-pressed', String(color === choice.dataset.color || (!color && !choice.dataset.color)))
         }
       }
-      if (transaction.docChanged) renderSections(current)
+      outline?.transaction(transaction)
     },
   })
-
-  function renderSections(current) {
-    if (!sections) return
-    const headings = outputHeadings(current.state.doc).map(({ node, pos }) => ({
-      pos, label: node.textContent.trim() || 'Untitled heading',
-    }))
-    const choices = editable() ? state.output_choices : []
-    const linksJSON = JSON.stringify(headings), choicesJSON = JSON.stringify(choices)
-    if (renderedLinks !== linksJSON) {
-      renderedLinks = linksJSON
-      const counts = new Map(), occurrences = new Map()
-      for (const { label } of headings) counts.set(label, (counts.get(label) || 0) + 1)
-      sectionLinks.replaceChildren(...headings.map(({ pos, label }) => {
-        const number = (occurrences.get(label) || 0) + 1
-        occurrences.set(label, number)
-        const title = counts.get(label) > 1 ? `${label} (${number} of ${counts.get(label)})` : label
-        return sectionButton(title, 'headingPosition', pos)
-      }))
-    }
-    if (renderedChoices !== choicesJSON) {
-      renderedChoices = choicesJSON
-      sectionChoices.replaceChildren(...choices.map(({ id, label }) => sectionButton(label, 'insertOutput', id)))
-    }
-    sectionAdd.hidden = !headings.length || !choices.length
-    sectionAdd.setAttribute('aria-expanded', String(choosingOutput))
-    sectionChoices.hidden = !choices.length || (!choosingOutput && !!headings.length)
-    sections.hidden = !headings.length && !choices.length
-  }
-
-  function sectionButton(label, key, value) {
-    const button = document.createElement('button')
-    button.type = 'button'
-    button.dataset[key] = value
-    button.textContent = label
-    return button
-  }
-
-  function openSectionMenu(open) {
-    if (!open) choosingOutput = false
-    sectionMenu.hidden = !open
-    sectionToggle.setAttribute('aria-expanded', String(open))
-    renderSections(editor)
-  }
-
-  function jumpToHeading(target) {
-    if (!target) return
-    target.focus({ preventScroll: true })
-    target.scrollIntoView({ block: 'start' })
-  }
-
-  function jumpToFormatLink() {
-    const id = location.hash.slice(1)
-    if (id.startsWith('script-output-')) {
-      const target = document.getElementById(id)
-      if (panel.contains(target)) jumpToHeading(target)
-    }
-  }
 
   function message(text, tone = 'info') {
     window.jrcUI.toast({ title: text, tone })
@@ -231,7 +178,7 @@ function mount(panel) {
     }
     toolbar.hidden = !state || busy
     renderCustomColors()
-    renderSections(editor)
+    outline?.render(state)
     $('latest').hidden = !selected
     $('reload').disabled = busy
     for (const control of $('versions').querySelectorAll('button, input')) control.disabled = busy || control.dataset.unavailable === 'true'
@@ -298,6 +245,7 @@ function mount(panel) {
         if (block.attrs?.outputId) knownOutputs.add(block.attrs.outputId)
       }
     }
+    outline?.resetCursor()
     editor.chain().setMeta('addToHistory', false).setContent(content, { emitUpdate: false }).run()
     $('editor').setAttribute('aria-busy', 'false')
     $('message').textContent = selected ? 'Reading an older saved version. Choose “Back to latest” to keep editing.'
@@ -464,46 +412,9 @@ function mount(panel) {
     if (palette) positionPalette(palette)
   })
   if (sections) {
-    on(sections, 'mousedown', event => {
-      if (editable() && event.target.closest('button')) event.preventDefault()
+    outline = mountScriptOutline(panel, editor, {
+      on, editable, rememberOutput: id => knownOutputs.add(id),
     })
-    on(sections, 'click', event => {
-      if (event.target === sectionToggle) openSectionMenu(sectionMenu.hidden)
-      if (event.target === sectionAdd) {
-        choosingOutput = !choosingOutput
-        renderSections(editor)
-      }
-      const link = event.target.closest('[data-heading-position]')
-      if (link) {
-        openSectionMenu(false)
-        jumpToHeading(editor.view.nodeDOM(Number(link.dataset.headingPosition)))
-      }
-      const choice = event.target.closest('[data-insert-output]')
-      if (choice && editable()) {
-        const output = state.output_choices.find(item => item.id === choice.dataset.insertOutput)
-        if (!output) return
-        const { $from } = editor.state.selection
-        const start = $from.depth ? $from.before(1) : $from.pos
-        const end = $from.depth ? $from.after(1) : $from.pos
-        const emptyParagraph = $from.depth === 1 && $from.parent.type.name === 'paragraph' && !$from.parent.content.size
-        const position = emptyParagraph ? { from: start, to: end }
-          : $from.depth === 1 && $from.parentOffset === 0 ? start : end
-        knownOutputs.add(output.id)
-        editor.chain().insertContentAt(position, [
-          { type: 'heading', attrs: { level: 2, outputId: output.id, outputLabel: output.label },
-            content: [{ type: 'text', text: output.label }] },
-          { type: 'paragraph' },
-        ]).focus().run()
-        openSectionMenu(false)
-      }
-    })
-    on(sections, 'keydown', event => {
-      if (event.key === 'Escape' && !sectionMenu.hidden) {
-        openSectionMenu(false)
-        sectionToggle.focus()
-      }
-    })
-    on(window, 'hashchange', jumpToFormatLink)
   }
   // "Use as script draft" leaves the page: the concept reaches the server first.
   const toScript = panel.querySelector('.script-to-script')
@@ -540,6 +451,7 @@ function mount(panel) {
     destroyed = true
     clearInterval(refresh)
     saver.stop()
+    outline?.destroy()
     for (const [element, type, handler] of listeners) element.removeEventListener(type, handler)
     editor.destroy()
   }
@@ -547,7 +459,7 @@ function mount(panel) {
   api().then(next => {
     if (destroyed) return
     showText(next)
-    if (sections) jumpToFormatLink()
+    outline?.jumpToFormatLink()
   }).catch(error => { $('editor').setAttribute('aria-busy', 'false'); $('message').textContent = ''; message(error.message, 'error') })
   return destroy
 }
