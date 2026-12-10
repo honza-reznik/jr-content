@@ -59,7 +59,7 @@ def _snapshot(
         "custom_highlight_colors": services.workspace_highlight_colors(post.workspace_id),
     }
     if kind == TextDocument.Kind.SCRIPT:
-        result["output_choices"] = services.script_output_sections(post)
+        result["output_choices"] = services.script_output_sections(post, include_icons=True)
     document = TextDocument.objects.filter(post=post, kind=kind, platform_post=platform_post).first()
     if document is None:
         if selected or compare_old or compare_new:

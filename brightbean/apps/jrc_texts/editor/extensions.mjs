@@ -90,9 +90,12 @@ const OutputHeading = Extension.create({
   },
 })
 
-export function editorExtensions() {
+export function editorExtensions({ focusableHeadings = false } = {}) {
   return [
-    StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: false }),
+    StarterKit.configure({
+      heading: { levels: [1, 2, 3], HTMLAttributes: focusableHeadings ? { tabindex: '-1' } : {} },
+      link: false,
+    }),
     OutputHeading,
     TextColor,
     HighlightColor,

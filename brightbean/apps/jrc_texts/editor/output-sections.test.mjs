@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { getSchema } from '@tiptap/core'
-import { EditorState } from '@tiptap/pm/state'
+import { EditorState, TextSelection } from '@tiptap/pm/state'
 import { editorExtensions } from './extensions.mjs'
 import { contentToMarkdown, validateContent } from './content.mjs'
 import { filterPastedOutputs, outputHeadingDecorations, outputHeadings, ScriptOutputHeadings } from './output-sections.mjs'
+import { formatHeadingInsertion, scriptHeadings, setHeadingLevel } from './script-outline.mjs'
 
 const first = '12345678-0000-0000-0000-000000000001'
 const second = '12345678-0000-0000-0000-000000000002'
@@ -12,7 +13,7 @@ const schema = getSchema(editorExtensions())
 const heading = (id, label) => ({
   type: 'heading', attrs: { level: 2, outputId: id, outputLabel: label }, content: [{ type: 'text', text: label }],
 })
-const paragraph = text => ({ type: 'paragraph', content: [{ type: 'text', text }] })
+const paragraph = text => text ? { type: 'paragraph', content: [{ type: 'text', text }] } : { type: 'paragraph' }
 const documentWith = (...content) => ({ type: 'doc', content })
 
 test('the contents includes repeated headings in document order and a format link has one anchor', () => {
@@ -64,4 +65,58 @@ test('a manually edited heading keeps its custom status when typed back to the o
   assert.equal(restored.doc.firstChild.textContent, 'Reel')
   assert.equal(restored.doc.firstChild.attrs.outputLabel, '')
   assert.equal(restored.doc.firstChild.attrs.outputId, first)
+})
+
+test('the script outline reads plain, nested and format headings in document order', () => {
+  const doc = schema.nodeFromJSON(documentWith(
+    { ...heading(null, 'Outline'), attrs: { level: 1 } },
+    paragraph('Introduction'),
+    { type: 'blockquote', content: [{ ...heading(null, 'Quote'), attrs: { level: 3 } }] },
+    heading(first, 'Reel'),
+    { type: 'heading', attrs: { level: 2 } },
+  ))
+  const entries = scriptHeadings(doc)
+  assert.deepEqual(entries.map(({ level, label }) => [level, label]), [
+    [1, 'Outline'], [3, 'Quote'], [2, 'Reel'], [2, 'Untitled heading'],
+  ])
+  for (const { pos, level } of entries) assert.equal(doc.nodeAt(pos).attrs.level, level)
+})
+
+test('format insertion keeps the cursor position and avoids splitting another format heading', () => {
+  const doc = schema.nodeFromJSON(documentWith(heading(first, 'Reel'), paragraph('Beginning and end')))
+  const secondHeading = heading(second, 'Story')
+  const output = { id: second, label: 'Story' }
+  const start = doc.firstChild.nodeSize
+  assert.deepEqual(formatHeadingInsertion(doc, doc.resolve(start + 10), output), {
+    position: start + 10, content: [secondHeading],
+  })
+  assert.deepEqual(formatHeadingInsertion(doc, doc.resolve(2), output), {
+    position: start, content: [secondHeading, paragraph()],
+  })
+  assert.deepEqual(formatHeadingInsertion(doc, null, output), {
+    position: doc.content.size, content: [secondHeading, paragraph()],
+  })
+  const blank = schema.nodeFromJSON(documentWith(paragraph()))
+  assert.deepEqual(formatHeadingInsertion(blank, null, output), {
+    position: { from: 0, to: blank.content.size }, content: [secondHeading, paragraph()],
+  })
+})
+
+test('changing the level of several headings keeps each heading linked to its own format', () => {
+  const doc = schema.nodeFromJSON(documentWith(heading(first, 'Reel'), paragraph('Lines'), heading(second, 'Story')))
+  const selection = TextSelection.create(doc, 1, doc.content.size - 1)
+  const tr = EditorState.create({ schema, doc, selection }).tr
+  assert.ok(setHeadingLevel(tr, 3))
+  assert.deepEqual(scriptHeadings(tr.doc).map(({ label, level }) => [label, level]), [
+    ['Reel', 3], ['Lines', 3], ['Story', 3],
+  ])
+  assert.deepEqual(outputHeadings(tr.doc).map(({ node }) => node.attrs.outputId), [first, second])
+})
+
+test('ordinary script headings can receive focus from the outline without entering the tab order', () => {
+  const scriptSchema = getSchema(editorExtensions({ focusableHeadings: true }))
+  const node = scriptSchema.nodeFromJSON({ type: 'heading', attrs: { level: 1 } })
+  const [tag, attrs] = node.type.spec.toDOM(node)
+  assert.equal(tag, 'h1')
+  assert.equal(attrs.tabindex, '-1')
 })

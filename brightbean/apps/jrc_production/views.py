@@ -27,6 +27,7 @@ from apps.approvals.models import ApprovalAction, PostComment
 from apps.calendar.drag import change_output_date, date_revision, drop_refusal
 from apps.composer.managers import is_pending_content, pending_content, visible_content, with_content_item_counts
 from apps.composer.models import PlatformPost, Post
+from apps.credentials.models import PlatformCredential
 from apps.jrc_texts import services as text_services
 from apps.jrc_texts.editor_colors import HIGHLIGHT_COLORS, TEXT_COLORS
 from apps.jrc_texts.models import (
@@ -1422,6 +1423,7 @@ def content_detail(request, workspace_id, post_id):
             "can_approve_stage": not pending and can_approve_now(post, membership, stage_moves),
             "active_tab": active_tab,
             "text_colors": TEXT_COLORS,
+            "script_platforms": PlatformCredential.Platform.values if active_tab == "script" else (),
             "custom_color_slots": range(1, WorkspaceTextColors.SLOTS + 1),
             "highlight_colors": HIGHLIGHT_COLORS,
             "custom_highlight_colors": text_services.workspace_highlight_colors(workspace.pk),

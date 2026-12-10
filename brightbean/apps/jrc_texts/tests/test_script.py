@@ -73,6 +73,21 @@ def test_read_never_creates_document_and_detail_loads_local_bundle(http, post):
         assert color in detail.content
 
 
+def test_format_picker_receives_custom_logo_when_a_format_is_added(http, post, user):
+    assert http.get(url(post)).json()["output_choices"] == []
+    account = create_manual_channel(post.workspace, "custom", "Local magazine")
+    profile = account.jrc_channel
+    profile.icon = f"jrc_channel_icons/{account.pk}/logo.png"
+    profile.save(update_fields=["icon"])
+    output = add_content_channel(post, account.pk, user)
+
+    (choice,) = http.get(url(post)).json()["output_choices"]
+    assert choice["id"] == str(output.pk)
+    assert choice["label"] == output.output_title
+    assert choice["platform"] == "custom"
+    assert choice["icon_url"] == profile.icon.url
+
+
 def test_autosave_history_and_reading_an_older_version(http, post):
     saved = autosave(http, post, "Updated outline").json()
     assert saved["saved"]["created"] and len(saved["versions"]) == 1

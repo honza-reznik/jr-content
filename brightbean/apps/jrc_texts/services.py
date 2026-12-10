@@ -51,7 +51,13 @@ def can_edit_text(post, membership):
     )
 
 
-def script_output_sections(post, *, include_trashed=False):
+def _script_output_icon(account):
+    profile = getattr(account, "jrc_channel", None)
+    icon = profile.effective_icon if account.platform == "custom" and profile else None
+    return {"platform": account.platform, "icon_url": icon.url if icon else ""}
+
+
+def script_output_sections(post, *, include_trashed=False, include_icons=False):
     return [
         {
             "id": str(output.pk),
@@ -62,6 +68,7 @@ def script_output_sections(post, *, include_trashed=False):
             )
             if output.output_format in OutputFormat.values
             else (),
+            **(_script_output_icon(output.social_account) if include_icons else {}),
         }
         for output in ordered_outputs(post, include_trashed=include_trashed)
     ]
