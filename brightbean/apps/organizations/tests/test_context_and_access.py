@@ -18,6 +18,7 @@ from apps.composer.models import Post
 from apps.jrc_channels.services import create_manual_channel
 from apps.jrc_video.models import VideoProject
 from apps.members.models import Invitation, OrgMembership, WorkspaceMembership
+from apps.members.permission_management import member_role_revision
 from apps.organizations.models import Organization
 from apps.workspaces.models import Workspace
 
@@ -116,6 +117,8 @@ def test_role_matrix(role, access, client, name, method, ids, data):
     if method == "post":
         # Every organization form names the organization it was rendered for.
         data = {**data, "organization_id": str(org.pk)}
+    if name == "members:update_role":
+        data["revision"] = member_role_revision(member)
     response = getattr(client, method)(reverse(name, kwargs=kwargs), data)
     if allowed:
         if (

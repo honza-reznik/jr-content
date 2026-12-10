@@ -4,6 +4,7 @@ import logging
 from datetime import timedelta
 
 from django.conf import settings
+from django.core.exceptions import PermissionDenied
 from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
 from django.db.models import Case, DateTimeField, F, Q, Value, When
@@ -666,8 +667,17 @@ def _revoke_invitation(invitation, actor):
     )
 
 
+def removal_revision(membership, workspaces):
+    from django.utils.crypto import salted_hmac
+
+    scopes = ",".join(sorted(str(workspace_id) for workspace_id in workspaces))
+    return salted_hmac(
+        "members.remove", f"{membership.pk}:{membership.org_role}:{scopes}", algorithm="sha256"
+    ).hexdigest()
+
+
 @transaction.atomic
-def remove_member(org, membership, removed_by):
+def remove_member(org, membership, removed_by, *, revision=None):
     """Remove a member from the organization and all its workspaces.
 
     Args:
@@ -688,11 +698,26 @@ def remove_member(org, membership, removed_by):
     )
 
     org = lock_organization(org.pk)
-    membership = OrgMembership.objects.select_related("user").get(pk=membership.pk, organization=org)
+    membership = OrgMembership.objects.select_related("user").filter(pk=membership.pk, organization=org).first()
+    if membership is None:
+        raise ValueError("This user is no longer in the organization.")
     if membership.user_id == removed_by.id:
         raise ValueError("You cannot remove yourself from the organization.")
+    caller_level = _inviter_org_level(removed_by, org)
+    if caller_level < max(ORG_ROLE_LEVEL["admin"], ORG_ROLE_LEVEL.get(membership.org_role, 0)):
+        raise PermissionDenied("You cannot remove this user from the organization.")
 
     assignments = WorkspaceMembership.objects.filter(user_id=membership.user_id, workspace__organization=org)
+    if revision is not None:
+        from .access import FULL_ACCESS_ORG_ROLES
+
+        workspaces = (
+            org.workspaces.values_list("pk", flat=True)
+            if membership.org_role in FULL_ACCESS_ORG_ROLES
+            else assignments.values_list("workspace_id", flat=True)
+        )
+        if revision != removal_revision(membership, workspaces):
+            raise ValueError("Workspace access changed. Review the current workspaces before deleting this user.")
     try:
         ensure_organization_owner_remains(membership, "Cannot remove the last organization owner.")
         for assignment in assignments.filter(workspace_role=WorkspaceMembership.WorkspaceRole.OWNER):
@@ -728,7 +753,7 @@ def role_value(membership):
 
 
 @transaction.atomic
-def update_member_org_role(org, membership, new_role, *, caller=None):
+def update_member_org_role(org, membership, new_role, *, caller=None, revision=None):
     """Update a member's organization role.
 
     Raises:
@@ -737,10 +762,18 @@ def update_member_org_role(org, membership, new_role, *, caller=None):
     """
     from django.core.exceptions import ValidationError
 
-    from .permission_management import audit, ensure_organization_owner_remains, lock_organization
+    from .permission_management import (
+        RoleChangeConflictError,
+        audit,
+        ensure_organization_owner_remains,
+        lock_organization,
+        member_role_revision,
+    )
 
     org = lock_organization(org.pk)
     membership = OrgMembership.objects.select_related("user").get(pk=membership.pk, organization=org)
+    if revision is not None and revision != member_role_revision(membership):
+        raise RoleChangeConflictError
     if new_role == OrgMembership.OrgRole.OWNER:
         raise ValueError("Cannot promote to owner. Transfer ownership instead.")
 

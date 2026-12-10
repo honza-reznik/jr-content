@@ -131,7 +131,7 @@ _rules("jrc_thumbnails", "upload copy trash latest", domain="service")
 _rules("organizations", "settings", domain="organization", org_role="admin")
 _rules(
     "members",
-    "invite resend_invite revoke_invite update_role remove manage_workspaces",
+    "invite resend_invite revoke_invite update_role remove manage_workspaces organization_users",
     domain="organization",
     org_role="admin",
 )
@@ -163,6 +163,7 @@ DELEGATED_WRITES = {
     "members:accept_invite": "invitation token and matching email; P1-B24",
     "members:permissions": "organization owner/admin of the URL organization",
     "members:workspace_users": "organization owner/admin or scoped workspace client; action checked in the service",
+    "members:legacy_workspace_users": "same checks as members:workspace_users for already open forms",
     "workspaces:settings": "workspace owner/manager; P1-B23",
     "workspaces:approvals_settings": "workspace owner/manager; P1-B23",
     "settings_manager:index": "staff only",
@@ -204,7 +205,8 @@ DELEGATED_WRITES = {
 READ_VIEWS = {
     "jrc_texts:caption_versions",
     "members:list",
-    "members:organization_users",
+    "members:legacy_list",
+    "members:legacy_organization_users",
     "social_accounts:oauth_callback",
     "composer:idea_board",
     "composer:media_picker",

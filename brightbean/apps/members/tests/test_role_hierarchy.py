@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from apps.accounts.models import User
 from apps.members.models import Invitation, OrgMembership, WorkspaceMembership
+from apps.members.permission_management import member_role_revision
 from apps.members.views import _org_role_choices_for
 from apps.organizations.models import Organization
 from apps.workspaces.models import Workspace
@@ -257,7 +258,9 @@ class UpdateMemberRoleHierarchyTests(TestCase):
     def test_admin_cannot_demote_owner(self):
         _login(self.client, self.admin)
         url = reverse("members:update_role", kwargs={"membership_id": self.other_owner_membership.id})
-        response = self.client.post(url, data={"org_role": "admin"})
+        response = self.client.post(
+            url, data={"org_role": "admin", "revision": member_role_revision(self.other_owner_membership)}
+        )
         self.assertEqual(response.status_code, 422)
         self.other_owner_membership.refresh_from_db()
         self.assertEqual(self.other_owner_membership.org_role, "owner")
@@ -268,7 +271,7 @@ class UpdateMemberRoleHierarchyTests(TestCase):
         membership = OrgMembership.objects.create(user=member, organization=self.org, org_role="member")
         _login(self.client, self.admin)
         url = reverse("members:update_role", kwargs={"membership_id": membership.id})
-        response = self.client.post(url, data={"org_role": "admin"})
+        response = self.client.post(url, data={"org_role": "admin", "revision": member_role_revision(membership)})
         self.assertEqual(response.status_code, 422)
         membership.refresh_from_db()
         self.assertEqual(membership.org_role, "member")

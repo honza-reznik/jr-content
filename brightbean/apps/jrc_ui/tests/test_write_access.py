@@ -250,6 +250,7 @@ def test_reviewed_read_views_refuse_every_unsafe_method(user):
 ORG_WRITES = {
     # Independent expectations (P1-B23 views): minimum org role or org permission.
     "organizations:settings": "admin",
+    "members:organization_users": "admin",
     "members:invite": "admin",
     "members:resend_invite": "admin",
     "members:revoke_invite": "admin",

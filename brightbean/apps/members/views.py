@@ -14,6 +14,7 @@ from django_ratelimit.decorators import ratelimit
 
 from apps.workspaces.models import Workspace
 
+from . import permission_management as management
 from . import services
 from .decorators import require_org_role
 from .middleware import activate_organization
@@ -40,12 +41,16 @@ def _org_role_choices_for(membership):
 @require_org_role("admin")
 @never_cache
 @require_GET
-def member_list(request, organization_scope=False):
+def member_list(request, legacy=False, legacy_organization=False):
     """Open Users for the selected workspace or the organization."""
     from .permission_views import render_users
 
-    if organization_scope:
-        return render_users(request)
+    if legacy_organization:
+        return redirect("members:organization_users")
+    if legacy:
+        if request.workspace:
+            return redirect("members:workspace_users", workspace_id=request.workspace.pk)
+        return redirect("members:organization_users")
     return render_users(request, workspace=request.workspace, manager=request.workspace_membership)
 
 
@@ -290,10 +295,14 @@ def update_member_role(request, membership_id):
     new_role = request.POST.get("org_role")
 
     try:
-        services.update_member_org_role(request.org, membership, new_role, caller=request.user)
+        membership = services.update_member_org_role(
+            request.org, membership, new_role, caller=request.user, revision=request.POST.get("revision", "")
+        )
+    except management.RoleChangeConflictError as exc:
+        return HttpResponse(format_html('<div class="text-red-600 text-sm">{}</div>', exc.messages[0]), status=409)
     except ValueError as e:
         return HttpResponse(
-            f'<div class="text-red-600 text-sm">{e}</div>',
+            format_html('<div class="text-red-600 text-sm">{}</div>', e),
             status=422,
         )
 
@@ -315,6 +324,7 @@ def update_member_role(request, membership_id):
                     "membership": membership,
                     "user": membership.user,
                     "workspace_memberships": list(ws_memberships),
+                    "role_revision": management.member_role_revision(membership),
                 },
                 "is_admin": True,
                 "current_user": request.user,
@@ -395,6 +405,7 @@ def reset_member_two_factor(request, membership_id):
                     "membership": membership,
                     "user": membership.user,
                     "workspace_memberships": list(ws_memberships),
+                    "role_revision": management.member_role_revision(membership),
                 },
                 "is_admin": True,
                 "current_user": request.user,
@@ -456,6 +467,7 @@ def manage_workspaces(request, membership_id):
                         "membership": membership,
                         "user": membership.user,
                         "workspace_memberships": list(ws_memberships),
+                        "role_revision": management.member_role_revision(membership),
                     },
                     "is_admin": True,
                     "current_user": request.user,

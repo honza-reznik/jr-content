@@ -1,4 +1,4 @@
-{% load static jrc_new_content workspace_access %}
+{% load static jrc_new_content %}
 {% comment %}JR Content: upraveno 2026-10-23 (blok F2-B10), AGPL-3.0.{% endcomment %}
 {% comment %}JR Content: upraveno 2026-11-13 (blok P2-B03), AGPL-3.0: + New vede na nový obsah a okno New idea.{% endcomment %}
 {% comment %}JR Content: upraveno 2026-10-23 (blok F2-B08), AGPL-3.0.{% endcomment %}
@@ -752,12 +752,6 @@
                 {% endif %}
 
                 {% if request.workspace %}
-                {% if jrc_app_name and request.workspace_membership|may_manage_workspace_users %}
-                <a href="{% url 'members:workspace_users' workspace_id=request.workspace.pk %}" class="mb-1 sidebar-nav-item {% if request.resolver_match.view_name == 'members:workspace_users' %}active{% endif %}">
-                    <svg aria-hidden="true" class="flex-shrink-0" width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2M19 8v6m-3-3h6"/></svg>
-                    <span class="sidebar-nav-label">Users</span>
-                </a>
-                {% endif %}
                 {% if jrc_app_name and can_manage_workspace %}
                 <a href="{% url 'jrc_channels:profile' workspace_id=request.workspace.id %}" class="mb-1 sidebar-nav-item {% if request.resolver_match.app_name == 'jrc_channels' %}active{% endif %}">
                     <svg class="flex-shrink-0" width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0116 0v2"/></svg>
@@ -943,17 +937,6 @@
                         </select>
                         <button type="submit" class="mt-2 w-full min-h-11 px-4 py-2 rounded-lg text-sm font-semibold text-white transition-colors" style="background:var(--primary);color:var(--accent-text)">Switch organization</button>
                     </form>
-                    {% endif %}
-                    {% if can_manage_organization %}
-                    <!-- Users -->
-                    <div class="px-4 pb-3">
-                        <a href="{% url 'members:list' %}"
-                           class="w-full flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-stone-700 bg-white border border-stone-200 rounded-lg hover:bg-black/[0.04] transition-colors">
-                            <svg class="w-4 h-4 text-stone-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg>
-                            Users
-                        </a>
-                    </div>
-
                     {% endif %}
                     <div class="border-t border-stone-100">
                         <a href="{% url 'notifications:preferences' %}"

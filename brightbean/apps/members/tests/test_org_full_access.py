@@ -252,7 +252,7 @@ def test_members_page_does_not_list_the_access_as_a_membership(org, ella):
     assert html.count('data-testid="member-org-access"') == 2
     row = html.split(f'id="member-{OrgMembership.objects.get(user=admin).pk}"', 1)[1].split("</tr>", 1)[0]
     assert "Full access to every workspace of the organization." in row
-    assert "Ella" not in row  # no workspace badge: it is not a membership
+    assert "Ella" not in row.split("<dialog", 1)[0]  # No workspace badge outside the Delete confirmation.
     assert not WorkspaceMembership.objects.filter(user=admin).exists()
 
 

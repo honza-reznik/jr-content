@@ -1,17 +1,26 @@
-{% extends "base.html" %}
+{% extends settings_layout %}
 {% load static %}
 {% block title %}Users · JR Content{% endblock %}
-{% block page_header %}{% endblock %}
-{% block extra_head %}<link rel="stylesheet" href="{% static 'members/permissions.css' %}">{% endblock %}
+{% block extra_head %}
+  <link rel="stylesheet" href="{% static 'members/permissions.css' %}">
+  <link rel="stylesheet" href="{% static 'members/users.css' %}">
+{% endblock %}
+{% block extra_js %}<script src="{% static 'members/users.js' %}" defer></script>{% endblock %}
 {% block content %}
 {% if workspace %}{% url 'members:workspace_users' workspace_id=workspace.pk as users_url %}{% endif %}
-<section class="permission-page" x-data>
+{% url 'members:organization_users' as organization_users_url %}
+<section class="permission-page users-page" x-data>
   <header>
     <div><h1>Users</h1><p>{% if workspace %}{{ workspace.name }}{% if workspace.is_archived %} · Archived{% endif %}{% else %}{{ organization.name }}{% endif %}</p></div>
-    {% if matrix_url %}<a class="permission-button" href="{{ matrix_url }}">Permissions</a>{% endif %}
-    {% if can_invite %}
-      <button type="button" class="permission-button permission-button--primary" @click="$refs.invite.showModal()">Invite</button>
-    {% endif %}
+    <div class="permission-links">
+      {% if matrix_url and workspace %}<a class="permission-button" href="{{ matrix_url }}">Permissions</a>{% endif %}
+      {% if can_invite %}
+        <button type="button" class="permission-button" @click="$refs.invite.showModal()">Invite</button>
+      {% endif %}
+      {% if permissions.change_workspace_roles %}
+        <button type="submit" class="permission-button permission-button--primary" form="user-roles" disabled>Save</button>
+      {% endif %}
+    </div>
   </header>
   {% if org_workspaces %}
     <nav class="permission-links" aria-label="User scopes">
@@ -25,7 +34,7 @@
     {% if not invite_error or not can_invite %}<p role="alert" class="permission-alert">{{ error }}</p>{% endif %}
   {% endif %}
   {% if can_invite %}
-    <dialog x-ref="invite" class="permission-card users-invite" aria-labelledby="invite-heading"{% if invite_error %} x-init="$el.showModal()"{% endif %}>
+    <dialog x-ref="invite" class="jrc-dialog users-dialog users-invite" aria-labelledby="invite-heading"{% if invite_error %} x-init="$el.showModal()"{% endif %}>
       <h2 id="invite-heading">Invite user</h2>
       {% if invite_error %}<p role="alert" class="permission-alert">{{ error }}</p>{% endif %}
       <form method="post" action="{% if workspace %}{{ users_url }}{% else %}{% url 'members:invite' %}{% endif %}" class="permission-form">
@@ -49,18 +58,35 @@
             {% endfor %}
           </select>
         </label>
-        <div class="permission-toolbar">
-          <button type="button" class="permission-button" @click="$refs.invite.close()">Cancel</button>
-          <button class="permission-button permission-button--primary">Send invitation</button>
+        <div class="jrc-dialog-actions">
+          <button type="button" class="jrc-dialog-cancel" @click="$refs.invite.close()">Cancel</button>
+          <button class="jrc-primary">Send invitation</button>
         </div>
       </form>
+    </dialog>
+  {% endif %}
+  {% if permissions.change_workspace_roles %}
+    <form id="user-roles" method="post" action="{{ users_url|default:organization_users_url }}" hidden>
+      {% csrf_token %}
+      <input type="hidden" name="organization_id" value="{{ organization.pk }}">
+      <input type="hidden" name="action" value="save_roles">
+    </form>
+    <p id="user-roles-error" class="permission-alert" role="alert" hidden></p>
+    <dialog id="user-roles-leave" class="jrc-dialog users-dialog" aria-labelledby="users-leave-heading">
+      <h2 id="users-leave-heading">Unsaved role changes</h2>
+      <p>Save your changes before leaving Users?</p>
+      <div class="jrc-dialog-actions">
+        <button type="button" class="jrc-dialog-cancel" data-leave-choice="stay" autofocus>Stay</button>
+        <button type="button" class="jrc-dialog-cancel" data-leave-choice="discard">Leave without saving</button>
+        <button type="button" class="jrc-primary" data-leave-choice="save">Save changes</button>
+      </div>
     </dialog>
   {% endif %}
   {% include "members/partials/users_table.html" %}
   {% if unassigned %}
     <details class="permission-card">
       <summary>{% if permissions.change_workspace_roles %}Add existing users{% else %}Other organization users{% endif %}</summary>
-      {% include "members/partials/users_table.html" with rows=unassigned %}
+      {% include "members/partials/users_table.html" with rows=unassigned table_label="Other organization users" allow_unassigned=True %}
     </details>
   {% endif %}
   {% if pending %}
