@@ -51,6 +51,7 @@
         function showStatus(message, state) {
             status.textContent = message;
             status.dataset.state = state;
+            formats.classList.toggle("has-format-feedback", Boolean(message));
         }
 
         function replaceFields(replacement, action) {

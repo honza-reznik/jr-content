@@ -67,6 +67,12 @@ async function assertFeedbackVisible(panel, state) {
         const scroll = await panel.locator(".channel-settings-scroll").boundingBox();
         assert.ok(add && scroll && add.y >= scroll.y && add.y + add.height <= scroll.y + scroll.height,
             "Add format must be fully visible immediately after saving a custom format");
+        if (viewport.width <= 700) {
+            const bottomSpace = await panel.locator(".channel-settings").evaluate(element =>
+                Number.parseFloat(getComputedStyle(element).paddingBottom));
+            assert.ok(bottomSpace >= 80,
+                `The mobile format list must reserve space below Add format while save feedback is visible (got ${bottomSpace}px)`);
+        }
     }
 }
 
