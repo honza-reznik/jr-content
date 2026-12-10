@@ -251,7 +251,7 @@
         holder.removeAttribute("aria-busy");
         holder.inert = false;
     }
-    async function loadPanel(url, {push = false, focus = false, refresh = false, beforeSwap} = {}) {
+    async function loadPanel(url, {push = false, focus = false, refresh = false, beforeSwap, navigateOnError = true} = {}) {
         url = detailURL(url);
         if (loading) loading.abort();
         const controller = new AbortController();
@@ -277,7 +277,8 @@
                 loading = null;
                 clearPanelBusy();
                 if (refresh) throw new Error("The changes were saved, but the tab could not be updated.");
-                window.location.assign(url);
+                if (navigateOnError) window.location.assign(url);
+                else window.jrcUI.toast({title: "The tab could not be opened. Try again.", tone: "error"});
                 return false;
             }
         }

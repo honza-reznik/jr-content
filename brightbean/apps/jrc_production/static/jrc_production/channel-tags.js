@@ -14,7 +14,98 @@
         if (trashLabel && Number.isInteger(count)) trashLabel.textContent = `Trash (${count})`;
     };
     const CHANNEL_TABS = new Set(["content", "shotlist", "script", "thumbnails", "caption", "approval", "publish"]);
+    const DATE_SAVE_ERROR = "The date could not be saved.";
     let busy = false;
+
+    function enhanceDatePickers() {
+        if (typeof HTMLInputElement.prototype.showPicker !== "function") return;
+        for (const control of box.querySelectorAll(".format-date-control")) {
+            control.querySelector(".format-date-input").tabIndex = -1;
+            control.classList.add("is-enhanced");
+        }
+    }
+
+    async function refreshPublishDate(outputId) {
+        const selector = `[data-content-panel] [data-tab="publish"][data-output="${CSS.escape(outputId)}"]`;
+        const url = location.href;
+        const dateDetails = () => document.querySelector(selector)?.querySelector(`#publication-date-${CSS.escape(outputId)}`);
+        if (!window.jrcTabs || !document.querySelector(selector)) return;
+        let open = false;
+        const refreshed = await window.jrcTabs.refresh(url, {beforeSwap: () => {
+            if (location.href !== url || !document.querySelector(selector)) return false;
+            open = dateDetails()?.open;
+            return true;
+        }});
+        if (refreshed && open) {
+            const details = dateDetails();
+            if (details) details.open = true;
+        }
+    }
+
+    async function saveOutputDate(form) {
+        if (form.getAttribute("aria-busy") === "true") return;
+        const feedback = form.querySelector("[data-date-feedback]");
+        const input = form.querySelector('input[name="scheduled_at"]');
+        const action = form.querySelector("[data-date-action]");
+        const revision = form.querySelector('input[name="date_revision"]');
+        const clear = form.querySelector("[data-clear-date]");
+        const row = form.closest("[data-output-tag]");
+        const value = input.value;
+        if (!value && clear.hidden) {
+            input.value = input.defaultValue;
+            if (input.value) {
+                feedback.textContent = "Only a proposed date can be cleared.";
+                feedback.dataset.state = "error";
+            }
+            return;
+        }
+        action.value = value ? form.dataset.dateAction : form.dataset.clearAction;
+        feedback.textContent = "Saving…";
+        feedback.dataset.state = "saving";
+        form.setAttribute("aria-busy", "true");
+        try {
+            const response = await fetch(form.getAttribute("action"), {
+                method: "POST", body: new FormData(form), credentials: "same-origin",
+                headers: {Accept: "application/json", "X-Requested-With": "XMLHttpRequest"},
+            });
+            const result = await response.json().catch(() => null);
+            if (!response.ok || response.redirected || typeof result?.date_html !== "string") {
+                feedback.textContent = result?.error || DATE_SAVE_ERROR;
+                feedback.dataset.state = "error";
+                input.value = input.defaultValue;
+                return;
+            }
+            form.querySelector(".format-date-state").innerHTML = result.date_html;
+            row.dataset.outputState = result.state;
+            const moreChanges = input.value !== value;
+            if (!moreChanges) input.value = result.value;
+            input.defaultValue = result.value;
+            form.dataset.dateAction = result.action;
+            revision.value = result.revision;
+            const clearFocused = document.activeElement === clear;
+            clear.hidden = !result.can_clear;
+            if (clear.hidden && clearFocused) {
+                const trigger = form.querySelector(".is-enhanced [data-open-date]") || input;
+                trigger.focus();
+            }
+            const message = await refreshPublishDate(row.dataset.outputTag).then(
+                () => "Saved",
+                () => "Saved. The Publish tab could not be updated."
+            );
+            feedback.textContent = message;
+            feedback.dataset.state = "saved";
+        } catch {
+            feedback.textContent = DATE_SAVE_ERROR;
+            feedback.dataset.state = "error";
+            input.value = input.defaultValue;
+        } finally {
+            form.removeAttribute("aria-busy");
+        }
+        // A picker can emit another change before the last request has finished.
+        if (form.isConnected && input.value !== input.defaultValue) saveOutputDate(form);
+    }
+
+    enhanceDatePickers();
 
     function say(text, error) {
         const status = box.querySelector("[data-channel-status], [data-channel-error]");
@@ -56,6 +147,7 @@
         }
         close();
         box.innerHTML = result.html;
+        enhanceDatePickers();
         window.htmx?.process(box);
         updateTrashCount(result.trash_count);
         if (result.undo) {
@@ -81,8 +173,11 @@
     box.addEventListener("submit", async (event) => {
         const form = event.target.closest("form");
         if (!form || !box.contains(form)) return;
-        // P2-B48: an output's date is saved by the detail page itself, which reloads with the new date.
-        if (form.matches("[data-output-date-form]")) return;
+        if (form.matches("[data-output-date-form]")) {
+            event.preventDefault();
+            if (!busy) saveOutputDate(form);
+            return;
+        }
         event.preventDefault();
         if (busy) return;
         const data = new FormData(form);
@@ -95,14 +190,50 @@
         change(data, removing);
     });
 
+    box.addEventListener("change", (event) => {
+        const input = event.target.closest('[data-output-date-form] input[name="scheduled_at"]');
+        if (input) input.form.requestSubmit();
+    });
+
+    box.addEventListener("click", (event) => {
+        const picker = event.target.closest("[data-open-date]");
+        if (picker) {
+            const control = picker.closest(".format-date-control");
+            const input = control.querySelector(".format-date-input");
+            try { input.showPicker(); }
+            catch {
+                control.classList.remove("is-enhanced");
+                input.removeAttribute("tabindex");
+                input.focus();
+            }
+            return;
+        }
+        const clear = event.target.closest("[data-clear-date]");
+        if (!clear) return;
+        const form = clear.closest("[data-output-date-form]");
+        form.querySelector('input[name="scheduled_at"]').value = "";
+        form.requestSubmit();
+    });
+
+    box.addEventListener("click", (event) => {
+        const link = event.target.closest("[data-open-output-publish]");
+        if (!link || !window.jrcTabs || event.defaultPrevented || event.button !== 0 ||
+            event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        window.jrcTabs.show(link.href, {
+            push: true,
+            focus: '[data-output-link][aria-current="page"]',
+            navigateOnError: false,
+        });
+    });
+
     async function add(option) {
         const field = box.querySelector("[data-channel-field]");
         const data = new FormData();
         data.set("csrfmiddlewaretoken", field.dataset.csrf);
         data.set("action", "add_channel");
         data.set("channel", option.dataset.value);
-        // Notion keeps the list open for the next tag; so does the field, when anything is left to add.
-        if (await change(data, false)) open();
+        await change(data, false);
     }
 
     function activate(option, scroll = true) {
@@ -181,26 +312,26 @@
     box.addEventListener("click", (event) => {
         const option = event.target.closest("#channel-options [role=option]");
         if (option) { add(option); return; }
-        if (event.target.closest("#channel-options, .channel-tag-remove, .channel-tag-rename, .channel-tag-date")) return;
+        if (event.target.closest("#channel-options, .channel-tag-remove, .channel-tag-rename")) return;
         if (event.target.closest("[data-channel-field].is-editable")) open();
     });
     box.addEventListener("toggle", event => {
         const picker = event.target;
-        if (!picker.matches(".channel-tag-date[open], .channel-tag-rename[open]")) return;
-        box.querySelectorAll(".channel-tag-date[open], .channel-tag-rename[open]").forEach(other => {
+        if (!picker.matches(".channel-tag-rename[open]")) return;
+        box.querySelectorAll(".channel-tag-rename[open]").forEach(other => {
             if (other !== picker) other.open = false;
         });
         picker.querySelector("input")?.focus();
     }, true);
     box.addEventListener("keydown", event => {
-        const picker = event.target.closest(".channel-tag-date[open], .channel-tag-rename[open]");
+        const picker = event.target.closest(".channel-tag-rename[open]");
         if (event.key === "Escape" && picker) {
             picker.open = false;
             picker.querySelector("summary").focus();
         }
     });
     document.addEventListener("click", event => {
-        box.querySelectorAll(".channel-tag-date[open], .channel-tag-rename[open]").forEach(picker => {
+        box.querySelectorAll(".channel-tag-rename[open]").forEach(picker => {
             if (!picker.contains(event.target)) picker.open = false;
         });
     });
@@ -274,6 +405,7 @@
             if (!response.ok || response.redirected) return;
             const result = await response.json();
             box.innerHTML = result.html;
+            enhanceDatePickers();
             window.htmx?.process(box);
             updateTrashCount(result.trash_count);
             // Version editors and Content refresh their own panel after a Trash action.

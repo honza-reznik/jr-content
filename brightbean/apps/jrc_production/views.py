@@ -24,7 +24,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from apps.approvals import comments as comment_services
 from apps.approvals.edits import review_return_hint, review_return_notice
 from apps.approvals.models import ApprovalAction, PostComment
-from apps.calendar.drag import change_output_date, date_revision, drop_refusal
+from apps.calendar.drag import change_output_date, date_revision, drop_refusal, is_clearable_date_proposal
 from apps.composer.managers import is_pending_content, pending_content, visible_content, with_content_item_counts
 from apps.composer.models import PlatformPost, Post
 from apps.credentials.models import PlatformCredential
@@ -855,7 +855,13 @@ def content_detail(request, workspace_id, post_id):
     date_target = ""
     date_error = ""
     action = request.POST.get("action")
-    date_actions = {"set_date", "change_proposed_output_date", "change_output_date", "propose_output_date"}
+    date_actions = {
+        "set_date",
+        "change_proposed_output_date",
+        "change_output_date",
+        "propose_output_date",
+        "clear_output_date",
+    }
     if request.method == "POST" and action == "change_pending_stage":
         try:
             new_content_drafts.change_stage(request, workspace_id, post_id)
@@ -884,11 +890,15 @@ def content_detail(request, workspace_id, post_id):
         date_form = PublicationDateForm(
             request.POST, auto_id=f"date-{variant.pk}-%s", require_future=action == "set_date"
         )
-        with timezone.override(ZoneInfo(workspace.effective_timezone)):
-            valid = date_form.is_valid()
+        clearing = action == "clear_output_date"
+        if clearing:
+            valid = True
+        else:
+            with timezone.override(ZoneInfo(workspace.effective_timezone)):
+                valid = date_form.is_valid()
         if valid:
             try:
-                value = date_form.cleaned_data["scheduled_at"]
+                value = None if clearing else date_form.cleaned_data["scheduled_at"]
                 if action == "set_date":
                     set_publication_date(
                         post,
@@ -910,6 +920,24 @@ def content_detail(request, workspace_id, post_id):
             except ValidationError as exc:
                 date_error = " ".join(exc.messages)
             else:
+                if from_header and request.headers.get("X-Requested-With") == "XMLHttpRequest":
+                    updated_output = PlatformPost.objects.get(pk=variant.pk, post=post)
+                    updated_date = output_date(updated_output)
+                    with timezone.override(ZoneInfo(workspace.effective_timezone)):
+                        local_value = (
+                            timezone.localtime(updated_date.at).strftime("%Y-%m-%dT%H:%M") if updated_date.at else ""
+                        )
+                        date_html = render_to_string("jrc_production/_output_date_text.html", {"date": updated_date})
+                    return JsonResponse(
+                        {
+                            "date_html": date_html,
+                            "value": local_value,
+                            "revision": date_revision(updated_date.output),
+                            "state": updated_date.state,
+                            "action": _header_date_action(updated_date),
+                            "can_clear": is_clearable_date_proposal(updated_output),
+                        }
+                    )
                 messages.success(
                     request,
                     "Manual scheduling recorded."
@@ -921,6 +949,9 @@ def content_detail(request, workspace_id, post_id):
                 if from_header:
                     return redirect(header_return)
                 return redirect(request.path + tab_query("publish", output=variant.pk, return_to=return_to))
+        if from_header and request.headers.get("X-Requested-With") == "XMLHttpRequest":
+            error = date_error or " ".join(date_form.errors.get("scheduled_at", ["Choose a valid date and time."]))
+            return JsonResponse({"error": error}, status=400)
         if from_header:
             error = date_error or " ".join(date_form.errors.get("scheduled_at", ["Choose a valid date and time."]))
             messages.error(request, f"{variant.output_title}: {error}")
@@ -1502,25 +1533,33 @@ def _channel_tags_context(post, membership, return_to):
     }
 
 
+def _header_date_action(row):
+    if row.at is None:
+        return "propose_output_date"
+    if row.output.publication_timing.proposed and not row.published:
+        return "change_proposed_output_date"
+    return "change_output_date"
+
+
 def _format_rows(post, membership, return_to):
     """Each format's destinations, date state and permitted date change."""
     tags = []
     for row in content_output_dates(post):
-        action = ""
-        if drop_refusal(row.output, membership, date_only=True) is None:
-            if row.at is None:
-                action = "propose_output_date"
-            elif row.output.publication_timing.proposed and not row.published:
-                action = "change_proposed_output_date"
-            else:
-                action = "change_output_date"
+        action = _header_date_action(row) if drop_refusal(row.output, membership, date_only=True) is None else ""
         links = {
             tab: tab_query(tab, output=row.output.pk if tab != "script" else None, return_to=return_to)
             for tab in ("script", "content", "thumbnails", "approval", "publish")
         }
         links["script"] += f"#script-output-{row.output.pk}"
         tags.append(
-            {"output": row.output, "date": row, "action": action, "revision": date_revision(row.output), "links": links}
+            {
+                "output": row.output,
+                "date": row,
+                "action": action,
+                "can_clear": is_clearable_date_proposal(row.output),
+                "revision": date_revision(row.output),
+                "links": links,
+            }
         )
     return tags
 

@@ -178,6 +178,15 @@ def date_revision(output):
     return f"{output.status}|{output.publication_timing.proposed}|{original}|{recorded or ''}"
 
 
+def is_clearable_date_proposal(output):
+    """Only uncommitted proposals can be removed with the date editor."""
+    return (
+        output.publication_timing.proposed
+        and output.status != PlatformPost.Status.SCHEDULED
+        and output.status not in PlatformPost.PROTECTED_STATUSES
+    )
+
+
 def change_output_date(output, membership, new_dt, *, proposal_only=False, undated=False, revision=None):
     """Update an existing date from Publish, with the same rights as a drop."""
     from zoneinfo import ZoneInfo
@@ -203,8 +212,12 @@ def change_output_date(output, membership, new_dt, *, proposal_only=False, undat
             or (proposal_only and (publication or not locked.publication_timing.proposed))
         ):
             raise ValidationError("This output's publication date changed. Refresh and try again.")
-        if refusal := date_target_refusal(
-            [locked], new_dt, timezone.now(), ZoneInfo(locked.post.workspace.effective_timezone)
+        if new_dt is None and not is_clearable_date_proposal(locked):
+            raise ValidationError("Only a proposed date can be cleared.")
+        if new_dt is not None and (
+            refusal := date_target_refusal(
+                [locked], new_dt, timezone.now(), ZoneInfo(locked.post.workspace.effective_timezone)
+            )
         ):
             raise ValidationError(refusal)
         change_output_dates([locked], new_dt)

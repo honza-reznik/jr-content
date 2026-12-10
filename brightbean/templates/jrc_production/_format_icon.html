@@ -1,5 +1,5 @@
 {% if link %}
-<td class="format-icon"><a href="{{ detail_url }}{{ link }}" aria-label="{{ label }} · {{ platform_post.display_name }}" title="{{ label }}">{{ icon }}</a></td>
+<td class="format-icon"><a href="{{ detail_url }}{{ link }}"{% if open_publish %} data-open-output-publish{% endif %} aria-label="{{ label }} · {{ platform_post.display_name }}" title="{{ label }}">{{ icon }}</a></td>
 {% else %}
-<th scope="col" class="format-icon" title="{{ label }}"><span aria-hidden="true">{{ icon }}</span><span class="sr-only">{{ label }}</span></th>
+<th scope="col" class="format-icon format-heading" title="{{ label }}"><span aria-hidden="true">{{ icon }}</span><span class="format-heading-label">{{ label }}</span></th>
 {% endif %}
