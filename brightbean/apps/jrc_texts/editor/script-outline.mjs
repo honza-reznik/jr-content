@@ -52,6 +52,7 @@ export function mountScriptOutline(panel, editor, { on, editable, rememberOutput
   const levelButtons = [...headingMenu.querySelectorAll('[data-heading-level]')]
   const platformIcons = new Map([...panel.querySelectorAll('[data-script-platform]')].map(template =>
     [template.dataset.scriptPlatform, template.content]))
+  const narrow = matchMedia('(max-width: 1023px)')
   const key = `jrc:script-contents:${panel.dataset.outlineUser}:${panel.dataset.url}`
   let expanded = false, remembered = false, hasCursor = false
   let headings = [], buttons = [], active = null, choices = [], formatAnchor = null
@@ -71,7 +72,24 @@ export function mountScriptOutline(panel, editor, { on, editable, rememberOutput
   }
 
   function renderVisibility() {
-    nav.hidden = !expanded
+    if (narrow.matches) {
+      nav.setAttribute('popover', 'auto')
+      toggle.setAttribute('popovertarget', nav.id)
+      nav.hidden = false
+      if (expanded && !toggle.hidden) {
+        if (!nav.matches(':popover-open')) nav.showPopover({ source: toggle })
+        positionMenu(nav, toggle)
+      } else {
+        nav.hidePopover()
+      }
+    } else {
+      if (nav.matches(':popover-open')) nav.hidePopover()
+      nav.removeAttribute('popover')
+      toggle.removeAttribute('popovertarget')
+      nav.style.removeProperty('left')
+      nav.style.removeProperty('top')
+      nav.hidden = !expanded
+    }
     toggle.setAttribute('aria-expanded', String(expanded))
   }
 
@@ -109,6 +127,7 @@ export function mountScriptOutline(panel, editor, { on, editable, rememberOutput
     }
     empty.hidden = headings.length > 0
     if (!remembered && headings.length) setExpanded(true)
+    else if (!layoutSame && nav.matches(':popover-open')) updateViewport()
   }
 
   function updateSelection() {
@@ -190,13 +209,22 @@ export function mountScriptOutline(panel, editor, { on, editable, rememberOutput
     showMenu(formats, anchor)
   }
 
-  on(toggle, 'click', () => {
+  on(toggle, 'click', event => {
+    event.preventDefault()
     formats.hidePopover()
     setExpanded(!expanded)
   })
+  on(nav, 'beforetoggle', event => {
+    if (!narrow.matches || event.newState !== 'closed') return
+    // A mobile dismissal only closes this instance. The Contents button saves the preference.
+    expanded = false
+    toggle.setAttribute('aria-expanded', 'false')
+  })
   on(links, 'click', event => {
     const button = event.target.closest('[data-heading-index]')
-    if (button) jumpToHeading(Number(button.dataset.headingIndex))
+    if (!button) return
+    if (narrow.matches) nav.hidePopover()
+    jumpToHeading(Number(button.dataset.headingIndex))
   })
   on(headingToggle, 'click', () => {
     if (!editable()) return
@@ -245,9 +273,10 @@ export function mountScriptOutline(panel, editor, { on, editable, rememberOutput
     frame = requestAnimationFrame(() => {
       frame = 0
       if (!panel.isConnected) return
+      if (nav.matches(':popover-open')) positionMenu(nav, toggle)
       if (headingMenu.matches(':popover-open')) positionMenu(headingMenu, headingToggle)
       if (formats.matches(':popover-open')) positionMenu(formats, formatAnchor)
-      if (nav.hidden || editor.view.dom.contains(document.activeElement) || !headings.length) return
+      if (!expanded || editor.view.dom.contains(document.activeElement) || !headings.length) return
       const top = Math.max(0, scrollContainer?.getBoundingClientRect().top || 0)
       // When reading, keep the heading nearest the top of the visible document selected.
       const index = headings.findLastIndex(({ pos }) => editor.view.nodeDOM(pos)?.getBoundingClientRect().top <= top + 64)
@@ -255,6 +284,7 @@ export function mountScriptOutline(panel, editor, { on, editable, rememberOutput
     })
   }
   if (scrollContainer) on(scrollContainer, 'scroll', updateViewport)
+  on(narrow, 'change', renderVisibility)
   on(window, 'resize', updateViewport)
   renderVisibility()
   return {
@@ -276,6 +306,7 @@ export function mountScriptOutline(panel, editor, { on, editable, rememberOutput
       openFormats.disabled = !choices.length
       add.title = openFormats.title = choices.length || !available ? '' : 'Add a format to this post first'
       if (!available) headingMenu.hidePopover()
+      renderVisibility()
     },
     jumpToFormatLink,
     destroy() { cancelAnimationFrame(frame) },

@@ -30,9 +30,12 @@ after(async () => {
   server?.close()
 })
 
-async function openScript(t, user, path) {
+async function openScript(t, user, path, mobile = false) {
   assert.ok(path.startsWith('/jrc/'))
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const context = await browser.newContext({
+    viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+    isMobile: mobile, hasTouch: mobile, reducedMotion: 'reduce',
+  })
   t.after(() => context.close())
   await context.route(/^https?:\/\/(?!127\.0\.0\.1:13966\/)/, route => route.abort())
   const page = await context.newPage()
@@ -75,6 +78,55 @@ test('choosing H2 again preserves every selected format heading and its link', a
   await page.locator('#script-heading-choices [data-heading-level="2"]').click()
   assert.deepEqual(await formatAttributes(page), expected)
   for (const { outputId } of expected) await page.locator(`#script-output-${outputId}`).waitFor()
+  const contents = page.locator('#script-sections')
+  const sidebar = await contents.boundingBox()
+  assert.ok(sidebar.x + sidebar.width <= (await page.locator(editor).boundingBox()).x)
+  await contents.locator('[data-heading-index]').first().click()
+  assert.equal(await page.evaluate(() => document.activeElement.id), `script-output-${expected[0].outputId}`)
+  assert.ok(await contents.isVisible())
+})
+
+test('mobile contents overlays the editor and closes from the toggle, outside and on a jump', async t => {
+  const page = await openScript(t, seed.first, seed.sameLevel, true)
+  const toggle = page.locator('#script-sections-toggle')
+  const contents = page.locator('#script-sections')
+  const headings = contents.locator('[data-heading-index]')
+  const centerToolbar = () => page.locator('#script-toolbar').evaluate(element => element.scrollIntoView({ block: 'center' }))
+  await contents.waitFor()
+  await centerToolbar()
+  const editorBox = () => page.locator(editor).boundingBox()
+  const openBox = await editorBox()
+
+  await toggle.tap()
+  await contents.waitFor({ state: 'hidden' })
+  assert.deepEqual(await editorBox(), openBox, 'closing the overlay must not move or resize the editor')
+  await toggle.tap()
+  await contents.waitFor()
+  assert.deepEqual(await editorBox(), openBox, 'opening the overlay must not move or resize the editor')
+
+  await contents.locator('#script-section-add').tap()
+  const picker = page.locator(formatMenu)
+  await picker.waitFor()
+  assert.ok(await contents.isVisible())
+  await page.keyboard.press('Escape')
+  await picker.waitFor({ state: 'hidden' })
+  assert.ok(await contents.isVisible())
+
+  const overlay = await contents.boundingBox()
+  await page.touchscreen.tap(overlay.x - 2, overlay.y + 10)
+  await contents.waitFor({ state: 'hidden' })
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  assert.deepEqual(await editorBox(), openBox)
+
+  await toggle.tap()
+  const target = `script-output-${(await formatAttributes(page))[1].outputId}`
+  await headings.nth(1).tap()
+  await contents.waitFor({ state: 'hidden' })
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(await page.evaluate(() => document.activeElement.id), target)
+  await centerToolbar()
+  await toggle.tap()
+  await contents.locator('[aria-current=location][data-heading-index="1"]').waitFor()
 })
 
 test('a concurrent save leaves the open format picker attached to the original cursor', async t => {

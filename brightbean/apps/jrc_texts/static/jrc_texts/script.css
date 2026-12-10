@@ -118,11 +118,15 @@
   .script-writing:has(#script-sections:not([hidden])) #script-toolbar { --script-toolbar-button-inset: .45rem; gap: .2rem; }
 }
 @media (max-width: 1023px) {
-  #script-sections { padding: .5rem; margin-bottom: .75rem; max-height: 36dvh; overflow-y: auto; border: 1px solid #e7e5e4; border-radius: .75rem; }
+  #script-sections[popover] {
+    position: fixed; inset: auto; margin: 0; width: min(22rem, calc(100vw - 16px)); max-height: 50dvh;
+    padding: .5rem; overflow-y: auto; overscroll-behavior: contain; border: 1px solid #d6d3d1;
+    border-radius: .6rem; box-shadow: 0 8px 30px #0002; background: white; color: inherit;
+  }
   #script-panel #script-section-links button { min-height: 44px; }
 }
 @media (max-width: 1023px) and (prefers-reduced-motion: no-preference) {
-  #script-sections:not([hidden]) { animation: script-contents-open 160ms ease-out; }
+  #script-sections:popover-open { animation: script-contents-open 160ms ease-out; }
   @keyframes script-contents-open { from { opacity: 0; transform: translateY(-.35rem); } }
 }
 @media (max-width: 639px) {
