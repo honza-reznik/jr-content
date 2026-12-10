@@ -14,7 +14,7 @@
           <td class="users-identity" role="cell">
             <strong>{{ row.member.user.display_name }}</strong>{% if row.member.user_id == request.user.pk %} <span class="permission-muted">(you)</span>{% endif %}
             {% if is_org_manager and row.member.user.totp_enabled %}<span class="permission-muted" title="Two-factor authentication is on" data-testid="member-2fa">2FA</span>{% endif %}
-            <div class="permission-muted permission-user-email">{{ row.member.user.email }}</div>
+            <div class="permission-muted permission-user-email" title="{{ row.member.user.email }}">{{ row.member.user.email }}</div>
           </td>
           <td class="users-role" role="cell">
             <span class="users-mobile-label" aria-hidden="true">Role</span>

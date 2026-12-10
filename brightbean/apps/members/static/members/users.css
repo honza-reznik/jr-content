@@ -48,6 +48,10 @@
   background: var(--neutral-50);
 }
 
+.users-page table.permission-table.permission-users {
+  table-layout: fixed;
+}
+
 .users-page .permission-users th,
 .users-page .permission-users td {
   padding: 10px 14px;
@@ -59,7 +63,7 @@
 }
 
 .users-identity {
-  width: 38%;
+  width: 30%;
   overflow-wrap: anywhere;
 }
 
@@ -74,8 +78,19 @@
 }
 
 .users-scope {
-  width: 18%;
+  width: 20%;
   overflow-wrap: anywhere;
+}
+
+.users-page .permission-users th:last-child,
+.users-action-cell {
+  width: 30%;
+}
+
+.permission-user-email {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .users-workspaces {
@@ -85,7 +100,7 @@
 
 .users-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: flex-end;
   gap: 8px;
 }
@@ -180,6 +195,7 @@
   }
 
   .users-actions {
+    flex-wrap: wrap;
     justify-content: flex-start;
   }
 
