@@ -1,6 +1,12 @@
 from django import template
 
-from apps.calendar.drag import can_bulk_draft, can_bulk_publish, drop_refusal, output_trash_refusal
+from apps.calendar.drag import (
+    calendar_date_revision,
+    can_bulk_draft,
+    can_bulk_publish,
+    drop_refusal,
+    output_trash_refusal,
+)
 
 register = template.Library()
 
@@ -31,3 +37,8 @@ def publication_date(output):
     from apps.jrc_production.output_dates import output_date
 
     return output_date(output)
+
+
+@register.filter
+def calendar_revision(at):
+    return calendar_date_revision(at)

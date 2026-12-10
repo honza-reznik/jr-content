@@ -1,9 +1,11 @@
 import json
+import re
 from datetime import UTC, date, datetime, timedelta
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
+from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
@@ -1304,6 +1306,50 @@ def test_calendar_hourly_drag_keeps_each_outputs_minutes_and_can_be_undone(clien
     sibling.refresh_from_db()
     assert reel.proposed_publish_at == first
     assert sibling.proposed_publish_at == second
+
+
+@pytest.mark.django_db
+def test_calendar_group_drag_revision_preserves_microseconds_from_rendered_calendar(client, workspace, user, outputs):
+    _, anchor, sibling = outputs
+    first = datetime(2035, 5, 8, 10, 25, 30, 123456, tzinfo=UTC)
+    second = first + timedelta(days=1, microseconds=654321)
+    PlatformPost.objects.filter(pk=anchor.pk).update(proposed_publish_at=first)
+    PlatformPost.objects.filter(pk=sibling.pk).update(proposed_publish_at=second)
+    client.force_login(user)
+    calendar = client.get(
+        reverse("calendar:calendar", args=[workspace.pk]),
+        {"mode": "calendar", "view": "week", "date": first.date(), "tz": "UTC"},
+    )
+    assert calendar.status_code == 200
+    html = calendar.content.decode()
+    revisions = {
+        str(output.pk): re.search(
+            rf'data-calendar-output="{output.pk}".*?data-output-date-revision="([^"]+)"', html, re.S
+        ).group(1)
+        for output in (anchor, sibling)
+    }
+    assert revisions == {str(anchor.pk): first.isoformat(), str(sibling.pk): second.isoformat()}
+
+    client = Client()
+    with patch("django.utils.timezone.now", return_value=first - timedelta(days=1)):
+        client.force_login(user)
+        response = client.post(
+            reverse("calendar:reschedule", args=[workspace.pk]),
+            {
+                "date_only": "1",
+                "action": "shift_date",
+                "anchor": anchor.pk,
+                "platform_post_ids": [anchor.pk, sibling.pk],
+                "source_revisions": json.dumps(revisions),
+                "new_date": "2035-05-10",
+                "timezone": "UTC",
+            },
+        )
+    assert response.status_code == 200, response.content
+    anchor.refresh_from_db()
+    sibling.refresh_from_db()
+    assert anchor.proposed_publish_at == first + timedelta(days=2)
+    assert sibling.proposed_publish_at == second + timedelta(days=2)
 
 
 @pytest.mark.django_db

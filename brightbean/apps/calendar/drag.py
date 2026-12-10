@@ -173,9 +173,14 @@ def can_bulk_publish(output, membership):
 def date_revision(output):
     """Compare the date and state the user saw when opening the form."""
     at = calendar_output_date(output)
-    original = at.astimezone(UTC).isoformat() if at else ""
+    original = calendar_date_revision(at)
     recorded = output.manual_schedule_recorded_at if output.manually_scheduled else None
     return f"{output.status}|{output.publication_timing.proposed}|{original}|{recorded or ''}"
+
+
+def calendar_date_revision(at):
+    """Serialize an output instant exactly as the calendar drag endpoint compares it."""
+    return at.astimezone(UTC).isoformat() if at else ""
 
 
 def is_clearable_date_proposal(output):

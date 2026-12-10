@@ -4,7 +4,7 @@ import calendar as cal_mod
 import json
 import uuid
 from collections import defaultdict
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from django.contrib.auth.decorators import login_required
@@ -1552,6 +1552,8 @@ def _shift_calendar_dates(request, workspace, membership, outputs, now):
     from django.forms.utils import from_current_timezone
     from django.utils import timezone
 
+    from apps.calendar.drag import calendar_date_revision
+
     tz = ZoneInfo(_coerce_timezone(request.POST.get("timezone"), workspace.effective_timezone))
     dates = {}
     for output in outputs:
@@ -1568,7 +1570,7 @@ def _shift_calendar_dates(request, workspace, membership, outputs, now):
         if (
             source is None
             or any(at is None for at in dates.values())
-            or revisions != {output_id: at.astimezone(UTC).isoformat() for output_id, at in dates.items()}
+            or revisions != {output_id: calendar_date_revision(at) for output_id, at in dates.items()}
         ):
             return JsonResponse(
                 {"error": "A date in the selection changed. Refresh the calendar and try again."}, status=409
