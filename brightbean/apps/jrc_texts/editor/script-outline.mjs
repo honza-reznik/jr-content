@@ -207,9 +207,7 @@ export function mountScriptOutline(panel, editor, { on, editable, rememberOutput
     const level = event.target.closest('[data-heading-level]')?.dataset.headingLevel
     if (!level || !editable()) return
     headingMenu.hidePopover()
-    const value = Number(level)
-    editor.chain().focus().command(({ tr, commands }) => setHeadingLevel(tr, value) ||
-      commands.setHeading({ level: value })).run()
+    editor.chain().focus().command(({ tr }) => setHeadingLevel(tr, Number(level))).run()
   })
   on(openFormats, 'click', () => showFormats(headingToggle))
   on(add, 'click', () => showFormats(add))
@@ -266,6 +264,7 @@ export function mountScriptOutline(panel, editor, { on, editable, rememberOutput
     },
     focus() { hasCursor = true },
     resetCursor() { hasCursor = false },
+    isMenuOpen() { return headingMenu.matches(':popover-open') || formats.matches(':popover-open') },
     render(state) {
       toggle.hidden = !state
       const available = editable()

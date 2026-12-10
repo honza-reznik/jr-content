@@ -435,7 +435,8 @@ function mount(panel) {
       const changed = (latest?.id || null) !== base || (latest && latest.revision !== revision)
       const outputsChanged = sections && loadedOutputChoices !== JSON.stringify(next.output_choices)
       if ((!changed && !outputsChanged) || selected) { state = next; renderMeta(); return }
-      if ($('editor').contains(document.activeElement)) {
+      // The heading menus take focus while their commands still use the current selection.
+      if ($('editor').contains(document.activeElement) || outline?.isMenuOpen()) {
         if (changed && latest) {
           notice(`${latest.author} saved ${versionLabel(latest)}. Reload the ${noun} to see it; your next change starts a new version.`)
         }
