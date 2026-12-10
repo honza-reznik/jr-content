@@ -12,6 +12,7 @@ from django.utils import timezone
 from apps.accounts.models import User
 from apps.composer.models import PlatformPost
 from apps.jrc_channels.services import create_manual_channel
+from apps.jrc_production.models import ManualPublication
 from apps.jrc_production.services import create_content
 from apps.members.models import OrgMembership, WorkspaceMembership
 from apps.organizations.models import Organization
@@ -31,6 +32,7 @@ first = (today + timedelta(days=32)).replace(day=1)
 monday = first + timedelta(days=(-first.weekday()) % 7)
 anchor_day = monday + timedelta(days=1)
 other_day = monday + timedelta(days=2)
+past_day = today.replace(day=1) - timedelta(days=14)
 fixtures = {}
 for width, accent in ((1440, "#BE185D"), (390, "#0F766E")):
     workspace = Workspace.objects.create(organization=organization, name=f"Test Studio {width}", primary_color=accent)
@@ -38,11 +40,15 @@ for width, accent in ((1440, "#BE185D"), (390, "#0F766E")):
     youtube = create_manual_channel(workspace, "youtube", "Test YouTube")
     instagram = create_manual_channel(workspace, "instagram", "Test Instagram")
 
-    def output(label, day, hour, minute, channel, studio=workspace):
+    def output(label, day, hour, minute, channel, *, published=False, studio=workspace):
         post = create_content(studio, f"TEST P2-B67 {label}", user, stage="editing", social_account_ids=[channel.pk])
         copy = post.platform_posts.get()
         at = datetime.combine(day, time(hour, minute), tzinfo=UTC)
-        PlatformPost.objects.filter(pk=copy.pk).update(proposed_publish_at=at)
+        if published:
+            PlatformPost.objects.filter(pk=copy.pk).update(status=PlatformPost.Status.PUBLISHED, published_at=at)
+            ManualPublication.objects.create(platform_post=copy, published_by=user, published_at=at)
+        else:
+            PlatformPost.objects.filter(pk=copy.pk).update(proposed_publish_at=at)
         return {"id": str(copy.pk), "at": at.isoformat(timespec="minutes")[:16]}
 
     fixtures[width] = {
@@ -50,9 +56,12 @@ for width, accent in ((1440, "#BE185D"), (390, "#0F766E")):
         "board": reverse("jrc_production:board") + f"?client={workspace.pk}",
         "anchor": output("Trail review", anchor_day, 10, 25, youtube),
         "other": output("Field notes", other_day, 11, 40, instagram),
+        "late_week": output("Trail update", other_day + timedelta(days=1), 12, 35, youtube),
+        "friday": output("Friday field notes", monday + timedelta(days=4), 11, 40, instagram),
+        "saturday": output("Saturday route", monday + timedelta(days=5), 10, 25, youtube),
         "same_day": output("Weekend route", anchor_day, 9, 15, instagram),
-        "invalid": output("Morning guide", today + timedelta(days=1), 9, 15, youtube),
-        "valid": output("Packing list", today + timedelta(days=3), 10, 30, instagram),
+        "reject_other": output("Morning guide", past_day, 9, 15, youtube),
+        "reject_anchor": output("Packing list", past_day + timedelta(days=2), 10, 30, instagram, published=True),
     }
 
 print(json.dumps({"email": email, "password": password, "cases": fixtures}))

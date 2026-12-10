@@ -17,15 +17,20 @@ const position = async locator => {
 
 async function checkCalendar(page, width) {
     const mobile = width === 390;
-    const { anchor, other, same_day: sameDay, valid, invalid, calendar, board } = fixture.cases[width];
+    const {
+        anchor, other, late_week: lateWeek, friday, saturday, same_day: sameDay,
+        reject_anchor: rejectAnchor, reject_other: rejectOther, calendar, board,
+    } = fixture.cases[width];
     const shot = name => page.screenshot({path: `/shots/${width}-${name}.png`});
     const card = item => page.locator(`[data-calendar-output="${item.id}"]:visible`);
     const chip = item => card(item).locator(".calendar-output-link");
     const cell = (at, hourly) => page.locator(hourly ?
         `[data-drop-datetime="${at.slice(0, 13)}:00"]:visible` : `[data-drop-date="${day(at)}"]:visible`);
+    const bar = page.locator("[data-calendar-bulk]");
     const isMove = request => request.method() === "POST" && request.url().includes("/reschedule/");
+    const calendarUrl = (view, date) => origin + calendar + `?mode=calendar&view=${view}&date=${date}&tz=UTC`;
     const load = async (view, date = day(anchor.at)) => {
-        await page.goto(origin + calendar + `?mode=calendar&view=${view}&date=${date}&tz=UTC`);
+        await page.goto(calendarUrl(view, date));
         await page.locator("#calendar-content .cal-drop:visible").first().waitFor();
         await page.evaluate(() => document.fonts.ready);
     };
@@ -61,32 +66,68 @@ async function checkCalendar(page, width) {
         await page.getByText(`${items.length} selected`, {exact: true}).waitFor();
     }
 
-    async function drag(from, to, hourly, shifted, { cancel, reject, name, scroll = false } = {}) {
+    async function drag(from, to, hourly, shifted, { cancel, reject, name, scroll, bottomTarget, outside = [] } = {}) {
         const before = requests;
         await chip(from).scrollIntoViewIfNeeded();
         await cell(to, hourly).scrollIntoViewIfNeeded();
+        if (mobile && outside.length) {
+            await cell(to, hourly).evaluate(element => element.scrollIntoView({block: "center", behavior: "instant"}));
+        }
+        const barBox = await bar.boundingBox();
+        assert.ok(barBox);
+        if (bottomTarget) {
+            await cell(bottomTarget, hourly).evaluate((element, y) => {
+                element.closest("main").scrollTop += element.getBoundingClientRect().bottom - y;
+            }, barBox.y + 38);
+        }
         const start = await position(chip(from));
-        const end = await position(cell(to, hourly));
         if (mobile) {
             await touch("touchStart", start);
             await page.waitForTimeout(510);
             // The first move crosses the native touch slop.
             await touch("touchMove", {x: start.x + 14, y: start.y});
-            await touch("touchMove", end);
+            await touch("touchMove", await position(cell(to, hourly)));
         } else {
+            const end = await position(cell(to, hourly));
             await page.mouse.move(start.x, start.y);
             await page.mouse.down();
             await page.mouse.move(end.x, end.y, {steps: 12});
         }
         const stack = page.locator(".calendar-drag-preview");
         await stack.waitFor();
+        assert.equal(await bar.isVisible(), false);
         const count = await page.locator(".calendar-drag-origin:visible").count();
         assert.equal(count, shifted.length);
         const box = await stack.boundingBox();
         assert.ok(box.x >= 0 && box.x + box.width <= width);
         assert.ok(box.y >= 0 && box.y + box.height <= page.viewportSize().height);
         assert.equal((await stack.locator(".calendar-drag-count").textContent()).split(" · ")[0], `${count} outputs`);
-        for (const [, at] of shifted) assert.match(await cell(at, hourly).getAttribute("class"), /cal-drop-active/);
+        for (const [item, at] of shifted) {
+            if (outside.includes(item)) {
+                assert.equal(await cell(at, hourly).count(), 0);
+                const time = stack.locator(`.calendar-drag-outside time[datetime="${at}"]`);
+                await time.waitFor();
+                const date = new Intl.DateTimeFormat("en", {
+                    month: "short", day: "numeric", year: "numeric", timeZone: "UTC",
+                }).format(new Date(at + "Z"));
+                assert.equal(await time.textContent(), `${date} · ${at.slice(11)}`);
+                const title = await card(item).locator(".calendar-output-title").textContent();
+                assert.ok((await time.locator("..").textContent()).includes(title));
+            } else {
+                assert.match(await cell(at, hourly).getAttribute("class"), /cal-drop-active/);
+            }
+        }
+        assert.equal(await stack.locator(".calendar-drag-outside li").count(), outside.length);
+        if (bottomTarget) {
+            const lowerCell = cell(bottomTarget, hourly);
+            const marker = await lowerCell.locator(".calendar-drop-preview").boundingBox();
+            const point = {x: Math.round(marker.x + marker.width / 2), y: Math.round(marker.y + marker.height / 2)};
+            assert.ok(point.y > barBox.y && point.y < barBox.y + barBox.height);
+            assert.ok(point.x > barBox.x && point.x < barBox.x + barBox.width);
+            assert.ok(marker.y + marker.height <= page.viewportSize().height);
+            assert.equal(await lowerCell.evaluate((node, {x, y}) =>
+                document.elementFromPoint(x, y)?.closest(".cal-drop") === node, point), true);
+        }
         if (scroll) {
             const main = page.locator("main[data-jrc-app-main]");
             const originalTop = await main.evaluate(element => element.scrollTop);
@@ -103,6 +144,7 @@ async function checkCalendar(page, width) {
                 await page.mouse.up();
             }
             await stack.waitFor({state: "detached"});
+            await bar.waitFor({state: "visible"});
             assert.equal(requests, before);
             assert.equal(await page.locator(".cal-drop-active, .calendar-drag-origin").count(), 0);
             return;
@@ -114,6 +156,9 @@ async function checkCalendar(page, width) {
         assert.equal(response.status(), reject ? 400 : 200);
         const submitted = new URLSearchParams(response.request().postData());
         assert.deepEqual(new Set(submitted.getAll("platform_post_ids")), new Set(shifted.map(([item]) => item.id)));
+        assert.deepEqual(JSON.parse(submitted.get("source_revisions")), Object.fromEntries(
+            shifted.map(([item]) => [item.id, `${item.at}:00+00:00`])
+        ));
         if (reject) {
             await page.getByText("Could not move the selection", {exact: true}).waitFor();
             await page.getByText(/the date is in the past/).waitFor();
@@ -121,7 +166,15 @@ async function checkCalendar(page, width) {
             await shot("rejected");
             return;
         }
-        for (const [item, at] of shifted) await card(item).and(page.locator(`[data-output-date="${at}"]`)).waitFor();
+        for (const [item, at] of shifted) {
+            if (outside.includes(item)) {
+                const nextWeek = await page.request.get(calendarUrl("week", day(at)));
+                assert.ok(nextWeek.ok());
+                assert.match(await nextWeek.text(), new RegExp(`data-calendar-output="${item.id}"[^>]+data-output-date="${at}"`));
+            } else {
+                await card(item).and(page.locator(`[data-output-date="${at}"]`)).waitFor();
+            }
+        }
         const undone = page.waitForResponse(response => isMove(response.request()));
         await page.getByRole("button", {name: "Undo", exact: true}).click();
         assert.equal((await undone).status(), 200);
@@ -136,24 +189,33 @@ async function checkCalendar(page, width) {
     assert.equal(requests, 0);
     const monthShift = [[anchor, shift(anchor.at, 2)], [other, shift(other.at, 2)]];
     await drag(anchor, monthShift[0][1], false, monthShift, {cancel: true});
-    await drag(anchor, monthShift[0][1], false, monthShift, {name: "month-drag"});
+    await drag(anchor, monthShift[0][1], false, monthShift, {
+        name: "month-drag", bottomTarget: mobile ? monthShift[1][1] : null,
+    });
 
     await load("week");
     const weekShift = [[anchor, shift(anchor.at, 1, mobile ? 0 : 1)], [other, shift(other.at, 1, mobile ? 0 : 1)]];
     await select([anchor, other]);
     await drag(anchor, weekShift[0][1], !mobile, weekShift, {name: "week-drag", scroll: !mobile});
 
+    await load("week");
+    const crossing = [lateWeek, friday, saturday].map(item => [item, shift(item.at, 3, mobile ? 0 : 1)]);
+    await select([lateWeek, friday, saturday]);
+    await drag(lateWeek, crossing[0][1], !mobile, crossing, {name: "week-boundary", outside: [friday, saturday]});
+
     await load("day");
     const dayShift = [[anchor, shift(anchor.at, 0, 1)], [sameDay, shift(sameDay.at, 0, 1)]];
     await select([anchor, sameDay]);
     await drag(anchor, dayShift[0][1], true, dayShift, {name: "day-drag"});
 
-    await load("month", day(invalid.at));
-    const rejected = [[valid, shift(valid.at, -2)], [invalid, shift(invalid.at, -2)]];
-    if (await card(valid).count() && await cell(rejected[1][1], false).count()) {
-        await select([valid, invalid]);
-        await drag(valid, rejected[0][1], false, rejected, {reject: true});
+    await load("month", day(rejectAnchor.at));
+    const rejected = [rejectAnchor, rejectOther].map(item => [item, shift(item.at, -2)]);
+    for (const [item, at] of rejected) {
+        await card(item).waitFor();
+        await cell(at, false).waitFor();
     }
+    await select([rejectAnchor, rejectOther]);
+    await drag(rejectAnchor, rejected[0][1], false, rejected, {reject: true});
 }
 
 async function main() {

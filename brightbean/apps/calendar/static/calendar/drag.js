@@ -5,6 +5,7 @@ window.jrcCalendarDrag = (grid, { on, selection, canStart, onHold, onDrop, onCan
   const wallTime = value => Date.parse(`${value.length === 10 ? value + 'T00:00' : value}Z`);
   const dateTime = value => new Date(value).toISOString().slice(0, 16);
   const cellDate = cell => cell.dataset.dropDate || cell.dataset.dropDatetime;
+  const dateLabel = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
   let press, drag, suppressClick = false;
 
   function startDrag() {
@@ -17,12 +18,12 @@ window.jrcCalendarDrag = (grid, { on, selection, canStart, onHold, onDrop, onCan
       .filter(output => ids.has(output.dataset.calendarOutput));
     const preview = document.createElement('div');
     preview.className = 'calendar-drag-preview';
-    preview.inert = true;
     preview.setAttribute('aria-hidden', 'true');
     const box = card.getBoundingClientRect();
     preview.style.width = `${Math.min(box.width, 272)}px`;
     const stack = document.createElement('div');
     stack.className = 'calendar-drag-stack';
+    stack.inert = true;
     preview.append(stack);
     // A compact stack stays usable on a phone even for selections spanning many days.
     for (const output of cards.slice(0, 3).reverse()) {
@@ -33,17 +34,22 @@ window.jrcCalendarDrag = (grid, { on, selection, canStart, onHold, onDrop, onCan
       stack.append(copy);
     }
     const label = document.createElement('span');
+    const outside = document.createElement('ul');
     if (cards.length > 1) {
       label.className = 'calendar-drag-count';
       label.textContent = `${cards.length} outputs`;
-      preview.append(label);
+      outside.className = 'calendar-drag-outside';
+      outside.hidden = true;
+      outside.tabIndex = -1;
+      preview.append(label, outside);
     }
     document.body.append(preview);
     originals.forEach(output => output.classList.add('calendar-drag-origin'));
     const layout = source.closest('.calendar-desktop-grid, .calendar-mobile-agenda') || grid;
     const cells = new Map([...layout.querySelectorAll(dropSelector)].map(cell => [cellDate(cell), cell]));
+    const revisions = Object.fromEntries(cards.map(output => [output.dataset.calendarOutput, output.dataset.outputDateRevision]));
     drag = {
-      card, cards, originals, source, cells, preview, label, highlights: [], target: null, fields: null,
+      card, cards, originals, source, cells, preview, label, outside, revisions, highlights: [], target: null, fields: null,
     };
     suppressClick = true;
     grid.classList.add('cal-dragging');
@@ -63,7 +69,9 @@ window.jrcCalendarDrag = (grid, { on, selection, canStart, onHold, onDrop, onCan
     clearTargets();
     drag.target = target;
     drag.fields = null;
-    const { card, cards, cells, source, label } = drag;
+    const { card, cards, cells, source, label, outside, revisions } = drag;
+    outside.replaceChildren();
+    outside.hidden = true;
     if (cards.length > 1) label.textContent = `${cards.length} outputs`;
     if (!target || target === source) return;
     const { dropDate, dropDatetime } = target.dataset;
@@ -81,21 +89,30 @@ window.jrcCalendarDrag = (grid, { on, selection, canStart, onHold, onDrop, onCan
     const anchorTime = dateTime(wallTime(sourceTime) + delta);
     drag.fields = {
       action: 'shift_date', anchor: card.dataset.calendarOutput,
-      ...(dropDate ? { source_date: sourceTime.slice(0, 10), new_date: anchorTime.slice(0, 10) }
-        : { source_datetime: sourceTime, new_datetime: anchorTime }),
+      source_revisions: JSON.stringify(revisions),
+      ...(dropDate ? { new_date: anchorTime.slice(0, 10) } : { new_datetime: anchorTime }),
     };
 
     const destinations = new Map();
-    let outside = 0;
     for (const output of cards) {
-      const shifted = dateTime(wallTime(output.dataset.outputDate) + delta);
+      const shiftedTime = wallTime(output.dataset.outputDate) + delta;
+      const shifted = dateTime(shiftedTime);
       const key = dropDate ? shifted.slice(0, 10) : shifted.slice(0, 13) + ':00';
       const cell = cells.get(key);
-      if (!cell) { outside++; continue; }
-      if (!destinations.has(cell)) destinations.set(cell, []);
       const format = output.querySelector('.calendar-format-label').textContent;
       const title = output.querySelector('.calendar-output-title').textContent;
-      destinations.get(cell).push(`${format} · ${title}`);
+      const description = `${format} · ${title}`;
+      if (!cell) {
+        const item = document.createElement('li');
+        const time = document.createElement('time');
+        time.dateTime = shifted;
+        time.textContent = `${dateLabel.format(shiftedTime)} · ${shifted.slice(11)}`;
+        item.append(description, time);
+        outside.append(item);
+        continue;
+      }
+      if (!destinations.has(cell)) destinations.set(cell, []);
+      destinations.get(cell).push(description);
     }
     for (const [cell, titles] of destinations) {
       const marker = document.createElement('span');
@@ -106,11 +123,15 @@ window.jrcCalendarDrag = (grid, { on, selection, canStart, onHold, onDrop, onCan
       cell.append(marker);
       drag.highlights.push([cell, marker]);
     }
-    if (outside) label.textContent += ` · ${outside} outside this view`;
+    if (outside.childElementCount) {
+      label.textContent += ` · ${outside.childElementCount} outside this view`;
+      outside.hidden = false;
+    }
   }
 
   function targetAt(x, y) {
-    const cell = document.elementFromPoint(x, y)?.closest(dropSelector);
+    const underneath = document.elementsFromPoint(x, y).find(element => !drag.preview.contains(element));
+    const cell = underneath?.closest(dropSelector);
     return cell && drag.cells.get(cellDate(cell)) === cell ? cell : null;
   }
 

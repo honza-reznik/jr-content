@@ -89,6 +89,7 @@ a.calendar-today:hover, .calendar-today:focus-visible { border-color: var(--acce
 .calendar-output.is-draggable .calendar-output-link { cursor: inherit; }
 .cal-dragging, .cal-dragging .calendar-output.is-draggable { cursor: grabbing; }
 .cal-dragging .cal-add-btn, .cal-dragging .calendar-agenda-heading .calendar-slot-add { visibility: hidden; }
+.cal-dragging ~ .calendar-bulk { visibility: hidden; }
 .calendar-drag-origin { filter: grayscale(1); opacity: .4; }
 .cal-drop.cal-drop-active {
     position: relative;
@@ -140,6 +141,26 @@ a.calendar-today:hover, .calendar-today:focus-visible { border-color: var(--acce
     background: #292524;
     color: white;
 }
+.calendar-drag-preview:has(.calendar-drag-outside:not([hidden])) { min-width: 220px; }
+.calendar-drag-outside {
+    max-height: 45vh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    margin-top: 4px;
+    padding: 2px 8px;
+    border: 1px solid #e7e5e4;
+    border-radius: 6px;
+    background: white;
+    color: #292524;
+    box-shadow: 0 3px 8px #29252433;
+    font-size: 11px;
+    line-height: 1.4;
+    pointer-events: auto;
+    overflow-wrap: anywhere;
+}
+.calendar-drag-outside li { padding-block: 4px; }
+.calendar-drag-outside li + li { border-top: 1px solid #e7e5e4; }
+.calendar-drag-outside time { display: block; font-weight: 600; }
 .calendar-output-menu-button { flex: none; display: grid; place-items: center; width: 23px; min-height: 26px; border-radius: 5px; color: inherit; cursor: pointer; font-size: 16px; line-height: 1; }
 .calendar-output--month .calendar-output-menu-button,
 .calendar-output--week .calendar-output-menu-button { width: 18px; }

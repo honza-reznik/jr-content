@@ -4,7 +4,7 @@ import calendar as cal_mod
 import json
 import uuid
 from collections import defaultdict
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from django.contrib.auth.decorators import login_required
@@ -1553,25 +1553,35 @@ def _shift_calendar_dates(request, workspace, membership, outputs, now):
     from django.utils import timezone
 
     tz = ZoneInfo(_coerce_timezone(request.POST.get("timezone"), workspace.effective_timezone))
-    available = {output.pk: output for output in outputs}
+    dates = {}
+    for output in outputs:
+        if refusal := drop_refusal(output, membership, date_only=True):
+            status, message = refusal
+            return JsonResponse({"error": message}, status=status)
+        dates[str(output.pk)] = calendar_output_date(output)
+
     try:
-        anchor = available[uuid.UUID(request.POST.get("anchor", ""))]
-        source = calendar_output_date(anchor)
-        if source is None:
-            return JsonResponse({"error": "The dragged output's date changed. Refresh and try again."}, status=409)
+        anchor = str(uuid.UUID(request.POST.get("anchor", "")))
+        source = dates[anchor]
+        revisions = json.loads(request.POST.get("source_revisions", "{}"))
+        # Compare the exact source instants while the selected outputs are locked.
+        if (
+            source is None
+            or any(at is None for at in dates.values())
+            or revisions != {output_id: at.astimezone(UTC).isoformat() for output_id, at in dates.items()}
+        ):
+            return JsonResponse(
+                {"error": "A date in the selection changed. Refresh the calendar and try again."}, status=409
+            )
         local_source = source.astimezone(tz).replace(tzinfo=None)
         if "new_datetime" in request.POST:
-            seen = datetime.fromisoformat(request.POST.get("source_datetime", ""))
             target = datetime.fromisoformat(request.POST["new_datetime"])
             if target.tzinfo is not None:
                 raise ValueError
             current = local_source.replace(second=0, microsecond=0)
         else:
-            seen = date.fromisoformat(request.POST.get("source_date", ""))
             target = date.fromisoformat(request.POST.get("new_date", ""))
             current = local_source.date()
-        if seen != current:
-            return JsonResponse({"error": "The dragged output's date changed. Refresh and try again."}, status=409)
         offset = target - current
     except (KeyError, ValueError):
         return JsonResponse({"error": "Choose a valid date and dragged output."}, status=400)
@@ -1580,12 +1590,7 @@ def _shift_calendar_dates(request, workspace, membership, outputs, now):
         return JsonResponse({"error": "Drop the selection on a different date or time."}, status=400)
     with timezone.override(tz):
         for output in outputs:
-            at = calendar_output_date(output)
-            if refusal := drop_refusal(output, membership, date_only=True):
-                status, message = refusal
-                return JsonResponse({"error": message}, status=status)
-            if at is None:
-                return JsonResponse({"error": "An output in the selection has no publication date."}, status=400)
+            at = dates[str(output.pk)]
             try:
                 local = at.astimezone(tz).replace(tzinfo=None)
                 target = from_current_timezone(local + offset)
