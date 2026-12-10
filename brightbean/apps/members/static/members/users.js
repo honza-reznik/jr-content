@@ -53,17 +53,17 @@
                 throw new Error(result.error || "Could not save your role changes. Check your access and try again.");
             }
             for (const field of fields) originalRoles.set(field, field.value);
-            syncControls();
-            continueWith();
         } catch (failure) {
             error.textContent = failure.message;
             error.hidden = false;
             error.scrollIntoView({block: "nearest"});
+            return;
         } finally {
             saving = false;
             for (const field of fields) field.disabled = false;
             syncControls();
         }
+        continueWith();
     }
 
     function confirmLeaving(continueWith) {

@@ -34,20 +34,26 @@ async function chooseRole(page, row, role) {
     await page.getByRole("option", {name: role, exact: true}).click();
 }
 
+async function openUsers(t, viewport) {
+    const mobile = viewport.width === 390;
+    const context = await browser.newContext({viewport, isMobile: mobile, hasTouch: mobile});
+    t.after(() => context.close());
+    await context.route(/^https?:\/\//, route =>
+        new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    const page = await context.newPage();
+    page.setDefaultTimeout(10000);
+    await page.goto(origin + "/jrc/accounts/login/");
+    await page.locator('input[name="login"]').fill(fixture.email);
+    await page.locator('input[name="password"]').fill(fixture.password);
+    await Promise.all([page.waitForNavigation(), page.locator('button[type="submit"]').click()]);
+    assert.equal((await page.goto(usersUrl)).status(), 200);
+    return page;
+}
+
 for (const viewport of [{width: 1440, height: 900}, {width: 390, height: 844}]) {
     test(`Users keeps role drafts during Create Idea and skips Unassigned at ${viewport.width}px`, async t => {
         const mobile = viewport.width === 390;
-        const context = await browser.newContext({viewport, isMobile: mobile, hasTouch: mobile});
-        t.after(() => context.close());
-        await context.route(/^https?:\/\//, route =>
-            new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
-        const page = await context.newPage();
-        page.setDefaultTimeout(10000);
-        await page.goto(origin + "/jrc/accounts/login/");
-        await page.locator('input[name="login"]').fill(fixture.email);
-        await page.locator('input[name="password"]').fill(fixture.password);
-        await Promise.all([page.waitForNavigation(), page.locator('button[type="submit"]').click()]);
-        assert.equal((await page.goto(usersUrl)).status(), 200);
+        const page = await openUsers(t, viewport);
 
         const save = page.getByRole("button", {name: "Save", exact: true});
         const leave = page.getByRole("dialog", {name: "Unsaved role changes"});
@@ -99,5 +105,51 @@ for (const viewport of [{width: 1440, height: 900}, {width: 390, height: 844}]) 
         assert.equal(await assignedRole.inputValue(), newRole.toLowerCase());
         await page.getByText("Add existing users", {exact: true}).click();
         assert.equal(await unassignedRole.inputValue(), "");
+    });
+
+    test(`Save changes persists the role and follows a link or submits a form at ${viewport.width}px`, async t => {
+        const page = await openUsers(t, viewport);
+        const assigned = page.getByRole("row").filter({has: page.getByText("Assigned Member", {exact: true})});
+        const assignedRole = assigned.locator("select[data-role-revision]");
+        const saveChanges = page.getByRole("dialog", {name: "Unsaved role changes"})
+            .getByRole("button", {name: "Save changes", exact: true});
+        const originalRole = await assignedRole.inputValue();
+        const newRole = originalRole === "editor" ? "Viewer" : "Editor";
+        const savedRoles = () => page.waitForResponse(response =>
+            response.request().method() === "POST" && response.url() === usersUrl);
+
+        await chooseRole(page, assigned, newRole);
+        const organizationLink = page.getByRole("navigation", {name: "User scopes"})
+            .getByRole("link", {name: "Organization", exact: true});
+        const organizationUrl = new URL(await organizationLink.getAttribute("href"), origin).href;
+        await organizationLink.click();
+        const [linkSave] = await Promise.all([
+            savedRoles(),
+            page.waitForURL(organizationUrl),
+            saveChanges.click(),
+        ]);
+        assert.equal(linkSave.status(), 200);
+        assert.equal((await page.goto(usersUrl)).status(), 200);
+        assert.equal(await assignedRole.inputValue(), newRole.toLowerCase());
+
+        await chooseRole(page, assigned, originalRole === "editor" ? "Editor" : "Viewer");
+        if (viewport.width === 390) await page.getByRole("button", {name: "Open navigation"}).click();
+        const profileButton = page.locator(".sidebar-org-expanded button").first();
+        await profileButton.click();
+        const switchForm = page.locator(`form[action="${fixture.switchPath}"]`);
+        await chooseRole(page, switchForm, fixture.otherOrganization);
+        await switchForm.getByRole("button", {name: "Switch organization"}).click();
+        const [formSave, switched] = await Promise.all([
+            savedRoles(),
+            page.waitForResponse(response => response.request().method() === "POST"
+                && new URL(response.url()).pathname === fixture.switchPath, {timeout: 10000}),
+            page.waitForNavigation({timeout: 10000}),
+            saveChanges.click(),
+        ]);
+        assert.equal(formSave.status(), 200);
+        assert.equal(switched.status(), 302);
+        await profileButton.getByText(fixture.otherOrganization, {exact: true}).waitFor({state: "attached"});
+        assert.equal((await page.goto(usersUrl)).status(), 200);
+        assert.equal(await assignedRole.inputValue(), originalRole);
     });
 }

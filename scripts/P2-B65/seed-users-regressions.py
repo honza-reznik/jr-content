@@ -26,6 +26,10 @@ owner = User.objects.create_user(
 EmailAddress.objects.create(user=owner, email=owner.email, verified=True, primary=True)
 OrgMembership.objects.create(organization=organization, user=owner, org_role="owner")
 WorkspaceMembership.objects.create(workspace=workspace, user=owner, workspace_role="owner")
+other_organization = Organization.objects.create(name="TEST P2-B65 Switch destination")
+other_workspace = Workspace.objects.create(organization=other_organization, name="Switch destination")
+OrgMembership.objects.create(organization=other_organization, user=owner, org_role="owner")
+WorkspaceMembership.objects.create(workspace=other_workspace, user=owner, workspace_role="owner")
 
 for name in ("Assigned Member", "Unassigned Member"):
     member = User.objects.create_user(email=f"p2b65-{secrets.token_hex(8)}@example.invalid", name=name)
@@ -39,6 +43,8 @@ print(
             "email": owner.email,
             "password": password,
             "usersPath": reverse("members:workspace_users", args=[workspace.pk]),
+            "otherOrganization": other_organization.name,
+            "switchPath": reverse("organizations:switch"),
         }
     )
 )
