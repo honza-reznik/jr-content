@@ -149,7 +149,21 @@ window.jrcCalendarDrag = (grid, { on, selection, canStart, onHold, onDrop, onCan
     const heading = touch ? target?.querySelector('.calendar-agenda-heading') : null;
     const upperEdge = heading ? Math.min(y - 16, heading.getBoundingClientRect().top - 8) : y - 16;
     const above = upperEdge - height;
-    const top = above >= 8 ? above : y + 24;
+    let top = above >= 8 ? above : y + 24;
+    if (touch && target?.classList.contains('cal-drop-active')) {
+      const markers = [...grid.querySelectorAll('.calendar-drop-preview')]
+        .map(marker => marker.getBoundingClientRect());
+      const previewLeft = Math.max(8, Math.min(left, innerWidth - width - 8));
+      const overlapsMarker = candidate => markers.some(marker =>
+        previewLeft < marker.right && previewLeft + width > marker.left
+        && candidate < marker.bottom && candidate + height > marker.top);
+      if (overlapsMarker(top)) {
+        const bounds = target.getBoundingClientRect();
+        const candidates = [bounds.top - height - 8, bounds.bottom + 8, 8, innerHeight - height - 8]
+          .filter(candidate => candidate >= 8 && candidate + height <= innerHeight && !overlapsMarker(candidate));
+        if (candidates.length) top = candidates.sort((a, b) => Math.abs(a - top) - Math.abs(b - top))[0];
+      }
+    }
     preview.style.transform = `translate(${Math.max(8, Math.min(left, innerWidth - width - 8))}px, ${Math.max(8, Math.min(top, innerHeight - height - 8))}px)`;
   }
 

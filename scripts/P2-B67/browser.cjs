@@ -136,6 +136,23 @@ async function checkCalendar(page, width) {
             await main.evaluate((element, top) => { element.scrollTop = top; }, originalTop);
             await cell(to, hourly).locator(".calendar-drop-preview").waitFor();
         }
+        if (mobile && name === "day-drag") {
+            const previewBox = await stack.boundingBox();
+            const markers = page.locator(".calendar-drop-preview");
+            assert.ok(await markers.count() > 0, "day drag should show destination labels");
+            for (const marker of await markers.all()) {
+                const markerBox = await marker.boundingBox();
+                assert.ok(markerBox, "destination label should be visible");
+                assert.equal(
+                    previewBox.x < markerBox.x + markerBox.width
+                        && previewBox.x + previewBox.width > markerBox.x
+                        && previewBox.y < markerBox.y + markerBox.height
+                        && previewBox.y + previewBox.height > markerBox.y,
+                    false,
+                    "floating drag stack must not cover a mobile day destination label",
+                );
+            }
+        }
         if (name) await shot(name);
         if (cancel) {
             if (mobile) await touch("touchCancel");
